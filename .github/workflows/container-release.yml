@@ -1,0 +1,269 @@
+# Docker qualification and release.
+#
+# proof    - runs on a v* tag ref (its push, or a manual run on it): looks for
+#            a successful pull-request or manual run of this workflow on a
+#            commit with the tag's tree (the candidate, #1041). Found, the tag
+#            push publishes what already qualified (a manual run on the tag
+#            then does nothing); not found, or the lookup fails, qualify runs
+#            as before.
+# qualify  - every pull request and manual run on a branch, and every run on
+#            a v* tag without proof: the backend and frontend gates, a native
+#            image build and the real-browser onboarding/restore drill, on
+#            amd64 AND arm64 runners. A pull request is qualified at its head commit, so the
+#            tree a run qualified is the tree of its head_sha.
+# build    - v* tags only: each architecture's image is built natively on its
+#            own runner (no emulation) and pushed by digest, with SBOM and
+#            max-mode provenance attestations.
+# publish  - joins the two digests into one multi-architecture tag,
+#            ghcr.io/mlamoure/purser:<tag> (for example v2026.10.0).
+#
+# Gate: build and publish run only in mlamoure/purser, on the push of a v*
+# tag, when the repository variable PURSER_PUBLICATION_ENABLED is 'true'
+# (Settings -> Secrets and variables -> Actions -> Variables). Unset, nothing
+# is published, and a manual run never publishes, not even on a tag. The tag
+# must equal "v" + the version in pyproject.toml.
+#
+# Actions are pinned by full commit SHA; the comment names the release.
+name: Docker qualification and release
+
+on:
+  workflow_dispatch:
+  pull_request:
+  push:
+    tags: ['v*']
+
+permissions: {}
+
+env:
+  IMAGE: ghcr.io/mlamoure/purser
+
+jobs:
+  proof:
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      run: ${{ steps.find.outputs.run }}
+    steps:
+      # Prints nothing unless a run proves the tree; any error leaves the
+      # output empty, and qualify runs.
+      - name: Find a qualification of this tree
+        id: find
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tree=$(gh api "repos/$GITHUB_REPOSITORY/git/commits/$GITHUB_SHA" --jq .tree.sha)
+          test -n "$tree"
+          run=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/container-release.yml/runs?status=success&per_page=100" \
+            --jq "[.workflow_runs[]
+                   | select(.event == \"pull_request\" or .event == \"workflow_dispatch\")
+                   | select(.conclusion == \"success\")
+                   | select(.head_repository.full_name == \"$GITHUB_REPOSITORY\")
+                   | select(.head_commit.tree_id == \"$tree\")][0].html_url // empty")
+          if [ -n "$run" ]; then
+            echo "::notice::tree $tree qualified by $run; not qualifying it again"
+            echo "run=$run" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::no successful qualification of tree $tree; qualifying"
+          fi
+
+  qualify:
+    needs: proof
+    # proof is skipped on pull requests and manual runs on a branch: qualify
+    # always runs there. On a tag ref (push or manual run) it runs unless proof
+    # succeeded and named a run (the result first: a skipped job's outputs are
+    # not something to compare).
+    if: ${{ !cancelled() && (needs.proof.result != 'success' || !needs.proof.outputs.run) }}
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: amd64
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # A pull request's head, not GitHub's merge with the base: what
+          # qualifies is the tree a tag can name (empty: the event's commit).
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '26'
+      - name: Backend gates
+        run: |
+          uv sync --frozen --group e2e
+          uv run ruff format --check .
+          uv run ruff check .
+          uv run mypy purser/
+          uv run pytest tests/ -q
+      - name: Frontend tests
+        run: |
+          npm --prefix frontend ci
+          # Gate on what ships in the image. Dev-only build tools (the
+          # openapi-typescript codegen chain) are reported but do not block.
+          npm --prefix frontend audit --omit=dev --audit-level=moderate
+          npm --prefix frontend audit --audit-level=moderate || true
+          npm --prefix frontend test
+      - name: Audit locked Python runtime dependencies
+        run: bash scripts/audit_python.sh
+      - name: Build native image and verify architecture
+        env:
+          EXPECTED_ARCH: ${{ matrix.arch }}
+        run: |
+          docker build -t purser:qualification .
+          test "$(docker image inspect purser:qualification --format '{{.Architecture}}')" = "$EXPECTED_ARCH"
+      - name: Scan native image
+        run: bash scripts/scan_image.sh purser:qualification
+      - name: Keep security evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: qualification-security-${{ matrix.arch }}
+          path: security-reports/
+          retention-days: 30
+      - name: Real-browser onboarding and restore drill
+        run: |
+          uv run --group e2e playwright install --with-deps chromium
+          uv run --group e2e python tests/e2e/run_docker.py --image purser:qualification --feed-failures
+      - name: Upgrade from the previous public release and restore its backup
+        run: |
+          uv run --group e2e python tests/e2e/run_upgrade.py \
+            --old-image ghcr.io/mlamoure/purser:v2026.12.1 --new-image purser:qualification
+
+  build:
+    needs: [proof, qualify]
+    # Qualified in this run, or skipped because proof named a run. Only the
+    # tag's own push publishes: a manual run on a tag never republishes it.
+    if: >-
+      !cancelled() &&
+      github.repository == 'mlamoure/purser' &&
+      github.event_name == 'push' &&
+      startsWith(github.ref, 'refs/tags/v') &&
+      vars.PURSER_PUBLICATION_ENABLED == 'true' &&
+      (needs.qualify.result == 'success' ||
+       (needs.qualify.result == 'skipped' && needs.proof.result == 'success' &&
+        needs.proof.outputs.run))
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: amd64
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Tag matches the package version
+        run: |
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')
+          test "$GITHUB_REF_NAME" = "v$version" || { echo "::error::tag $GITHUB_REF_NAME != v$version"; exit 1; }
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          echo "BUILD_TIME=$(date -u +%FT%TZ)" >> "$GITHUB_ENV"
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build natively and push by digest
+        id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          platforms: linux/${{ matrix.arch }}
+          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
+          provenance: mode=max
+          sbom: true
+          # GET /healthz and `purser --version` report the commit and build time.
+          build-args: |
+            PURSER_BUILD_COMMIT=${{ github.sha }}
+            PURSER_BUILD_TIME=${{ env.BUILD_TIME }}
+          labels: |
+            org.opencontainers.image.title=Purser
+            org.opencontainers.image.description=The finance backend for the personal agent stack
+            org.opencontainers.image.source=https://github.com/mlamoure/purser
+            org.opencontainers.image.licenses=PolyForm-Noncommercial-1.0.0
+            org.opencontainers.image.version=${{ env.VERSION }}
+            org.opencontainers.image.revision=${{ github.sha }}
+      # Qualification and publishing are separate builds. Scan the bytes
+      # actually pushed before allowing the multi-architecture release tag.
+      - name: Scan the exact publication digest
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          docker pull "$IMAGE@$DIGEST"
+          bash scripts/scan_image.sh "$IMAGE@$DIGEST"
+      - name: Keep publication security evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: publication-security-${{ matrix.arch }}
+          path: security-reports/
+          retention-days: 30
+      - name: Record the digest
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/digests"
+          touch "$RUNNER_TEMP/digests/${DIGEST#sha256:}"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: digest-${{ matrix.arch }}
+          path: ${{ runner.temp }}/digests/*
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    needs: build
+    # qualify is skipped when proof names a run; the implicit success() would
+    # skip this job for that skipped ancestor.
+    if: ${{ !cancelled() && needs.build.result == 'success' }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: ${{ runner.temp }}/digests
+          pattern: digest-*
+          merge-multiple: true
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Publish the multi-architecture tag
+        working-directory: ${{ runner.temp }}/digests
+        run: |
+          set -euo pipefail
+          digests=(*)
+          test "${#digests[@]}" -eq 2
+          sources=()
+          for digest in "${digests[@]}"; do sources+=("$IMAGE@sha256:$digest"); done
+          docker buildx imagetools create --tag "$IMAGE:$GITHUB_REF_NAME" "${sources[@]}"
+      - name: Verify both architectures
+        run: |
+          set -euo pipefail
+          docker buildx imagetools inspect "$IMAGE:$GITHUB_REF_NAME"
+          platforms=$(docker buildx imagetools inspect "$IMAGE:$GITHUB_REF_NAME" --format '{{json .Manifest}}' \
+            | jq -r '[.manifests[].platform | select(.os != "unknown") | .os + "/" + .architecture] | sort | join(",")')
+          test "$platforms" = "linux/amd64,linux/arm64" || { echo "::error::platforms: $platforms"; exit 1; }

@@ -1,0 +1,215 @@
+import { useId, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { configQuery } from "../../lib/config";
+import { QueryState } from "../../components/QueryState";
+import { Button, Card, CardTitle, ErrorText, Input, Label } from "../../components/ui";
+import { Saved, selectClass, useSaveConfig, type ConfigOut } from "./saveConfig";
+import Reachability from "./Reachability";
+import AttentionWindowCard from "./AttentionWindow";
+
+/** IANA zones the browser knows, for the time zone suggestions. UTC first:
+ * some engines leave it out of supportedValuesOf. */
+function knownTimeZones(): string[] {
+  const zones = typeof Intl.supportedValuesOf === "function" ? Intl.supportedValuesOf("timeZone") : [];
+  return ["UTC", ...zones.filter((z) => z !== "UTC")];
+}
+
+function browserTimeZone(): string | null {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || null;
+  } catch {
+    return null;
+  }
+}
+
+function TimeZoneCard({ initial }: { initial: ConfigOut }) {
+  const [zone, setZone] = useState(initial.values.timezone);
+  const [error, setError] = useState<string | null>(null);
+  const save = useSaveConfig(setError);
+  const browserZone = browserTimeZone();
+  const trimmed = zone.trim();
+
+  return (
+    <Card>
+      <CardTitle>Time zone</CardTitle>
+      <p className="mb-4 text-sm text-muted-foreground">
+        The household's time zone decides what "today" is: when a bill is due or late, the
+        week of upcoming bills, net worth for today, and when a price or a bank feed is stale.
+        The Purser UI also shows times (sign-ins, fetches, the audit log) in it. Scheduled
+        jobs keep running at their UTC times, and timestamps are stored in UTC.
+      </p>
+      <div className="flex flex-wrap items-end gap-2">
+        <div className="min-w-48 flex-1 space-y-1">
+          <Label htmlFor="household-timezone">Household time zone</Label>
+          <Input
+            id="household-timezone"
+            list="household-timezone-options"
+            value={zone}
+            onChange={(e) => setZone(e.target.value)}
+            placeholder="e.g. America/New_York"
+          />
+          <datalist id="household-timezone-options">
+            {knownTimeZones().map((z) => (
+              <option key={z} value={z} />
+            ))}
+          </datalist>
+        </div>
+        {browserZone && browserZone !== trimmed && (
+          <Button variant="outline" onClick={() => setZone(browserZone)}>
+            Use {browserZone}
+          </Button>
+        )}
+        <Button
+          disabled={save.isPending || !trimmed}
+          onClick={() => {
+            setError(null);
+            save.mutate({ timezone: trimmed });
+          }}
+        >
+          Save
+        </Button>
+      </div>
+      <Saved visible={save.isSuccess} />
+      <ErrorText>{error}</ErrorText>
+    </Card>
+  );
+}
+
+type AutoMatch = ConfigOut["values"]["auto_match"];
+
+function MatchingCard({ initial }: { initial: ConfigOut }) {
+  const [mode, setMode] = useState<AutoMatch>(initial.values.auto_match);
+  const [windowDays, setWindowDays] = useState(initial.values.transfer_window_days);
+  const [error, setError] = useState<string | null>(null);
+  const save = useSaveConfig(setError);
+  const modeId = useId();
+  const windowId = useId();
+
+  return (
+    <Card>
+      <CardTitle>When a bank row arrives for something Purser already recorded</CardTitle>
+      <p className="mb-4 text-sm text-muted-foreground">
+        The other side of a transfer, a scheduled bill, a transaction you entered by hand, a split
+        entry. A match is certain when nothing else reads the row another way: for a transfer, the
+        exact opposite amount with a transfer word or a rule; for a scheduled bill, the payee, the
+        date and an amount the schedule&apos;s &quot;Amount may differ&quot; allows (the exact
+        amount for a fixed bill unless you change it, any amount for an estimate); for a
+        transaction you entered by hand, the payee, the date and the exact amount. A different
+        amount waits as a card that says the amount changed. Every match made on its own is listed
+        under Done for you or in the register, with Undo. A bank row for a transfer you recorded
+        yourself is added to it when it is the only row of that amount within the transfer window;
+        under Recommend it waits for your approval too.
+      </p>
+      <p className="mb-4 text-sm text-muted-foreground">
+        Two bank rows of exactly opposite amounts on two of your accounts are paired as a transfer
+        when they are at most this many days apart (5 by default): linked on their own when
+        certain, otherwise recommended. Rows up to 7 days apart are recommended, not linked on
+        their own, unless a transfer rule you made covers them. In the register you can link any
+        two rows yourself, whatever their dates.
+      </p>
+      <div className="flex flex-wrap items-end gap-2">
+        <div className="space-y-1">
+          <Label htmlFor={modeId}>Matching</Label>
+          <select
+            id={modeId}
+            className={selectClass}
+            value={mode}
+            onChange={(e) => setMode(e.target.value as AutoMatch)}
+          >
+            <option value="when_certain">Match on its own when certain</option>
+            <option value="recommend">Recommend (needs approval)</option>
+          </select>
+        </div>
+        <div className="space-y-1">
+          <Label htmlFor={windowId}>Transfer window</Label>
+          <select
+            id={windowId}
+            className={selectClass}
+            value={windowDays}
+            onChange={(e) => setWindowDays(Number(e.target.value))}
+          >
+            {[0, 1, 2, 3, 4, 5, 6, 7].map((n) => (
+              <option key={n} value={n}>
+                {n === 0 ? "same day" : n === 1 ? "up to 1 day apart" : `up to ${n} days apart`}
+              </option>
+            ))}
+          </select>
+        </div>
+        <Button
+          disabled={save.isPending}
+          onClick={() => {
+            setError(null);
+            save.mutate({ auto_match: mode, transfer_window_days: windowDays });
+          }}
+        >
+          Save
+        </Button>
+      </div>
+      <Saved visible={save.isSuccess} />
+      <ErrorText>{error}</ErrorText>
+    </Card>
+  );
+}
+
+function LinksCard({ initial }: { initial: ConfigOut }) {
+  const [grafanaUrl, setGrafanaUrl] = useState(initial.values.grafana_url ?? "");
+  const [error, setError] = useState<string | null>(null);
+  const save = useSaveConfig(setError);
+  const grafanaId = useId();
+
+  return (
+    <Card>
+      <CardTitle>Links</CardTitle>
+      <p className="mb-4 text-sm text-muted-foreground">
+        Grafana base URL for dashboard deep links on tool responses. Leave blank to omit links.
+      </p>
+      <div className="flex flex-wrap items-end gap-2">
+        <div className="min-w-48 flex-1 space-y-1">
+          <Label htmlFor={grafanaId}>Grafana URL</Label>
+          <Input
+            id={grafanaId}
+            type="url"
+            value={grafanaUrl}
+            onChange={(e) => setGrafanaUrl(e.target.value)}
+            placeholder="https://grafana.example.com"
+          />
+        </div>
+        <Button
+          disabled={save.isPending}
+          onClick={() => {
+            setError(null);
+            save.mutate({ grafana_url: grafanaUrl.trim() || null });
+          }}
+        >
+          Save
+        </Button>
+      </div>
+      <Saved visible={save.isSuccess} />
+      <ErrorText>{error}</ErrorText>
+    </Card>
+  );
+}
+
+
+/** Settings -> General (#542): how Purser is reached (first: it decides who
+ * can open Purser at all, #771), then how the household's ledger behaves and
+ * how it is shown. Admin-only, like every GET/PUT /config section. */
+export default function General() {
+  const config = useQuery(configQuery);
+
+  return (
+    <div className="space-y-6">
+      <Reachability />
+      {config.data ? (
+        <>
+          <TimeZoneCard initial={config.data} />
+          <MatchingCard initial={config.data} />
+          <AttentionWindowCard initial={config.data} />
+          <LinksCard initial={config.data} />
+        </>
+      ) : (
+        <QueryState query={config} what="settings" />
+      )}
+    </div>
+  );
+}

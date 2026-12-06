@@ -1,0 +1,202 @@
+# A supported deployment, beside Docker Compose: every release is tested on
+# Kubernetes with this chart (tests/e2e/run_helm_drill.py). The defaults below
+# are secure-by-default; the how-to says what the release test covers.
+
+image:
+  # The published image. To run your own build instead, point this at the
+  # registry you push it to.
+  repository: ghcr.io/mlamoure/purser
+  # Empty means "v" + the chart's appVersion, the tag the release workflow
+  # publishes (e.g. v2026.10.0).
+  tag: ""
+  # Optional "sha256:..." digest. When set the image is pinned to it; the tag
+  # stays in the reference for readability only.
+  digest: ""
+  pullPolicy: IfNotPresent
+
+imagePullSecrets: []
+
+# Secrets. Either name an existing Secret (recommended), or let the chart
+# create one from `secrets`. The chart refuses to render without an
+# encryption key and a database URL; it ships no default for either.
+#
+# An existing Secret must carry PURSER_ENCRYPTION_KEY and PURSER_DATABASE_URL.
+# Every other key in it reaches the pods as an environment variable too, so
+# PURSER_OIDC_CLIENT_SECRET or PURSER_AI_API_KEY can live there.
+existingSecret: ""
+secrets:
+  # REQUIRED unless existingSecret is set. Generate with `purser keygen` and
+  # record it somewhere safe: encrypted data is unrecoverable without it.
+  encryptionKey: ""
+  # REQUIRED unless existingSecret is set or postgres.mode=bundled (then the
+  # chart derives it). Form: postgresql+psycopg://USER:PASSWORD@HOST:5432/DB
+  databaseUrl: ""
+  # Further secret environment variables, e.g. PURSER_OIDC_CLIENT_SECRET,
+  # PURSER_AI_API_KEY. Rendered into the chart's Secret, never into env.
+  extra: {}
+
+# Plain (non-secret) settings, passed to both Deployments. A key set here
+# always wins over a value the chart would derive (PURSER_PUBLIC_URL from the
+# ingress, PURSER_DISABLE_SCHEDULER for the worker split). The chart refuses
+# secret-shaped keys (…SECRET, …PASSWORD, …TOKEN, …API_KEY, the encryption key,
+# the database URL): those belong in secrets.extra or existingSecret.
+env:
+  PURSER_LOG_LEVEL: INFO
+  # Reading a Quicken for Mac data file uses the API pod's memory
+  # (api.resources.limits.memory): see "What reading the file costs" in the
+  # docs' Move from Quicken for Mac.
+  # External URL of the instance: secure cookies (https), the OIDC redirect
+  # URI, and the MCP endpoint's Host/Origin allowlist (/mcp answers 421 to any
+  # other host). With ingress.enabled the chart derives
+  # https://INGRESS_HOST; set it here when users reach Purser at another URL.
+  # PURSER_PUBLIC_URL: https://purser.example.com
+  # Other exact names users reach Purser by (comma-separated, no wildcards);
+  # /mcp accepts them besides PURSER_PUBLIC_URL's host:
+  # PURSER_ALLOWED_HOSTS: purser.internal.example.com
+  # Settings -> General shows how Purser is reached. With the ingress
+  # (an https PURSER_PUBLIC_URL) that is "through a reverse proxy"; without
+  # it the Service and your network decide, so the chart reports nothing and
+  # Settings says "not reported" rather than guess. To report a LoadBalancer
+  # or NodePort Service on your home network, set:
+  # PURSER_BIND_ADDRESS: 0.0.0.0
+  # Behind an ingress, trust the controller's forwarded client address so
+  # sign-in throttling counts real clients and the audit log records them.
+  # Unset, Purser trusts no proxy's X-Forwarded-For (not even one in the pod
+  # on 127.0.0.1). List the ingress controller's own pod addresses (or its
+  # namespace's range), not the cluster's pod network: any pod on a listed
+  # address that can reach Purser chooses the client address Purser sees.
+  # Pair it with networkPolicy.enabled and the controller's namespace in
+  # networkPolicy.apiIngressFrom, so only the controller reaches the API port:
+  # FORWARDED_ALLOW_IPS: 10.244.1.17,10.244.2.9
+
+serviceAccount:
+  create: true
+  name: ""
+  # Purser never talks to the Kubernetes API, so no token is mounted.
+  automountToken: false
+
+# The image runs as the unprivileged user purser (UID/GID 999). The root
+# filesystem is read-only; /tmp is a size-limited emptyDir.
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 999
+  runAsGroup: 999
+  fsGroup: 999
+  seccompProfile:
+    type: RuntimeDefault
+
+containerSecurityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  privileged: false
+  capabilities:
+    drop: ["ALL"]
+
+# The size of /tmp, the only writable path. It also sets the largest Quicken
+# for Mac data file the API accepts (PURSER_QUICKEN_MAX_FILE_BYTES): half of
+# this, because an upload is on /tmp twice while it is read. A data file is
+# typically tens to a few hundred MiB; raise this for a larger one. A file
+# copied in for `purser import-quicken` goes here too. Kubernetes quantity:
+# a whole number with Ki, Mi, Gi or Ti (or k, M, G, T).
+tmpSizeLimit: 512Mi
+
+# Sized from measurements: an idle API process holds about 155 MiB and an idle
+# worker about 95 MiB. Request bodies are capped at 32 MiB
+# (PURSER_MAX_REQUEST_BYTES), except a Quicken data file's upload (see
+# tmpSizeLimit), whose read needs memory of its own (see env above).
+api:
+  # Must stay 1 unless worker.enabled: every API pod without a worker runs
+  # the scheduler. Sign-in throttle counts are per pod.
+  replicas: 1
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      cpu: "1"
+      memory: 1Gi
+  # Startup runs database migrations before the server listens; allow up to
+  # startupProbe.failureThreshold x periodSeconds for them.
+  startupProbe:
+    periodSeconds: 10
+    failureThreshold: 30
+  readinessProbe:
+    periodSeconds: 10
+    failureThreshold: 3
+  livenessProbe:
+    periodSeconds: 20
+    failureThreshold: 3
+
+# Optional role split (same image, `purser worker`). Enabling it sets
+# PURSER_DISABLE_SCHEDULER=true on the API pods, so only the worker runs
+# jobs. The worker is pinned to one replica and the Recreate strategy, so
+# exactly one scheduler ever runs. Both roles migrate at startup; a Postgres
+# advisory lock makes them take turns.
+worker:
+  enabled: false
+  replicas: 1
+  resources:
+    requests:
+      cpu: 50m
+      memory: 192Mi
+    limits:
+      cpu: "1"
+      memory: 1Gi
+
+podAnnotations: {}
+nodeSelector: {}
+tolerations: []
+affinity: {}
+
+service:
+  type: ClusterIP
+  port: 8000
+
+ingress:
+  enabled: false
+  className: ""
+  host: purser.example.com
+  annotations: {}
+  # Terminate TLS here or in front of the ingress; PURSER_PUBLIC_URL is
+  # derived as https://host either way. Example:
+  # tls:
+  #   - secretName: purser-tls
+  #     hosts: [purser.example.com]
+  tls: []
+
+networkPolicy:
+  # Restrict ingress to the API port, and (with bundled Postgres) the
+  # database to this release's Purser pods. Egress is not restricted:
+  # Purser calls your bank feed, OIDC provider, AI provider and webhooks.
+  enabled: false
+  # NetworkPolicy peers allowed to reach the API, e.g. the ingress
+  # controller's namespace. Empty: only pods in this namespace.
+  apiIngressFrom: []
+  # - namespaceSelector:
+  #     matchLabels:
+  #       kubernetes.io/metadata.name: ingress-nginx
+
+postgres:
+  # external (default) -> bring your own database via secrets.databaseUrl
+  #   or existingSecret. For CloudNativePG, point the URL at the cluster's
+  #   read-write service (e.g. postgresql+psycopg://purser:...@purser-rw:5432/purser).
+  #   The database needs the ltree and pgcrypto extensions.
+  # bundled -> a single-replica, unbacked-up StatefulSet in this release, for
+  #   evaluation only.
+  mode: external
+  image: postgres:16
+  database: purser
+  username: purser
+  # bundled only: no default. Set a password (16+ characters of A-Z a-z 0-9
+  # . _ ~ -; `openssl rand -hex 24`) or name an existing Secret holding it.
+  password: ""
+  existingSecret: ""
+  existingSecretKey: POSTGRES_PASSWORD
+  storage: 5Gi
+  storageClassName: ""
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      memory: 1Gi

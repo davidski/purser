@@ -1,0 +1,668 @@
+"""Transaction edits: in-place updates, reversal + replacement corrections,
+machine recategorization and the status funnel (DESIGN §4)."""
+
+import uuid
+from collections.abc import Iterable
+from datetime import date as date_type
+from decimal import Decimal
+from typing import Any
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from purser import audit, balances, events, hand_entries, voids
+from purser.admin import security
+from purser.core import ledger as core
+from purser.ledger.accounts import (
+    ASSET_ENTRY_PATHS,
+    OPENING_PATH,
+    SECURITIES_PATH,
+    _assert_accounts_open,
+    has_clearing_leg,
+    held_by_trade,
+    is_system_account,
+    lock_transaction,
+    refuse_system_account,
+    require_securities_trade_account,
+    resolve_account,
+    securities_account,
+)
+from purser.ledger.errors import LedgerError, RowBusy, RowChanged
+from purser.ledger.payees import resolve_payee
+from purser.ledger.tx_create import (
+    _actor_origin,
+    _persist_transaction,
+    _tx_audit_shape,
+    check_category_currency,
+)
+from purser.ledger.tx_read import get_transaction
+from purser.models import Account, ApiToken, Posting, Schedule, Transaction
+
+# ---------------------------------------------------------------------------
+# Transactions — update / lifecycle
+# ---------------------------------------------------------------------------
+
+
+def update_transaction(
+    session: Session,
+    *,
+    tx_id: uuid.UUID,
+    token: ApiToken,
+    date: date_type | None = None,
+    amount: Decimal | None = None,
+    category_ref: str | None = None,
+    payee_name: str | None = None,
+    description: str | None = None,
+    account_ref: str | None = None,
+    securities_trade: bool | None = None,
+) -> Transaction:
+    """Edit semantics by status (DESIGN §4):
+
+    - expected/pending: freely editable in place; on a transfer ``amount``
+      is the leg of the side ``account_ref`` names (a schedule instance
+      defaults to its schedule account) and both legs move, direction fixed
+      (``transfers.set_amount_in_place``, decision 78)
+    - posted: atomic reversal + replacement pair linked via reverses_id;
+      requires write scope (immutability is not proposable-around); a
+      posted transfer is refused — unlink or convert it back instead
+    - a schedule instance is pinned by an amount, date or category edit;
+      description and payee are labels and leave it unpinned (decision 79)
+
+    Category carries the transfer sugar (DESIGN §3.3): '[account]' converts
+    the row to a transfer to that account; a plain category on a
+    transfer-shaped row converts it back (``account_ref`` names which side
+    keeps the row). Conversions are their own operation — no other field
+    may change in the same call.
+
+    ``securities_trade=True`` marks a flat row on a feed-holdings brokerage
+    account as a securities trade (#591, decision 119): its category leg is
+    re-pointed to ``equity.securities`` by the ordinary category edit (in
+    place, or the correction pair on a posted row). Nothing else may name
+    that account as a category. A marked row is changed back by naming any
+    category; ``securities_trade=False`` needs that category. A row a
+    recorded trade holds (decision 103) stays read-only.
+    """
+    from purser import transfers  # function-local: transfers imports purser.ledger
+
+    if date is not None and (problem := core.date_range_problem(date)) is not None:
+        # A row moved outside the ledger's dates (the day before an account's
+        # earliest row would not exist, and no such date is plausible).
+        raise LedgerError(problem)
+    if securities_trade is True and category_ref is not None:
+        raise LedgerError(
+            "securities_trade=true replaces the category: send one or the other, not both"
+        )
+    if securities_trade is False and category_ref is None:
+        raise LedgerError(
+            "to change a securities trade back, name the category it should have (category)"
+        )
+    tx = get_transaction(session, tx_id)
+    if tx.schedule_id is not None and tx.status == "expected":
+        tx = lock_transaction(session, tx_id)
+    # Locked before its checks: a concurrent merge or correction of this row
+    # waits for this edit, or this edit for it (#386 review).
+    lock_rows(session, [tx])
+    if tx.status == core.Status.VOID:
+        raise LedgerError("void transactions are immutable lineage")
+    # A closed account's rows are read-only (in-place edits and reversal-based
+    # corrections alike): reopen the account to correct history (DESIGN §3.4).
+    _assert_accounts_open(session, {p.account_id for p in tx.postings})
+    if tx.status == core.Status.POSTED:
+        # A posted row is corrected at most once; the correction chain
+        # continues from the replacement. Checked before the transfer sugar
+        # too (#386 review): converting a corrected original would merge or
+        # absorb it while its replacement stays live. Backstopped by
+        # transactions_reverses_id_uniq.
+        refuse_corrected(session, tx)
+    if tx.split_account_id is None and has_clearing_leg(tx.postings):
+        # A merge's record row keeps the bank's amount, date and text, and
+        # its category is the merge (#1042 A8): unmerge to change it.
+        from purser import merges
+
+        merges.refuse(session, tx, "changing it")
+
+    if securities_trade:
+        if tx.status == core.Status.EXPECTED.value:
+            raise LedgerError(
+                "an expected row is a forecast, not a trade: mark the pending or posted row "
+                "the broker recorded (schedules never book to the securities account)"
+            )
+        if tx.split_account_id is not None:
+            raise LedgerError(
+                "a split row cannot be a securities trade: remove the split first "
+                "(unsplit_transaction, DELETE /transactions/{id}/split)"
+            )
+        if transfers.is_transfer(tx):
+            raise LedgerError(
+                "a transfer is not a securities trade: a trade's cash has one real leg, on the "
+                "brokerage account. Convert the transfer back to a category first"
+            )
+        real_legs = [p for p in tx.postings if not p.account.is_virtual]
+        if len(real_legs) == 1:
+            require_securities_trade_account(real_legs[0].account)
+        category_ref = str(securities_account(session).id)
+    if category_ref is not None:
+        other_edits = (date, amount, payee_name, description)
+        target_ref = core.parse_transfer_target(category_ref)
+        if target_ref is not None:
+            if any(v is not None for v in other_edits):
+                raise LedgerError("convert to a transfer separately from other edits")
+            return transfers.convert_to_transfer(session, tx=tx, target_ref=target_ref, token=token)
+        if transfers.is_transfer(tx):
+            if any(v is not None for v in other_edits):
+                raise LedgerError("recategorize a transfer separately from other edits")
+            return transfers.convert_to_category(
+                session,
+                tx=tx,
+                category_ref=category_ref,
+                keep_account_ref=account_ref,
+                token=token,
+            )
+    if tx.status == core.Status.POSTED:
+        if not security.can_write(token.scopes):
+            raise LedgerError("editing a posted transaction requires write scope")
+        if transfers.is_transfer(tx):
+            raise LedgerError(transfers.posted_edit_refusal(session, tx))
+        return _reverse_and_replace(
+            session,
+            tx=tx,
+            token=token,
+            date=date,
+            amount=amount,
+            category_ref=category_ref,
+            payee_name=payee_name,
+            description=description,
+            securities_trade=bool(securities_trade),
+        )
+
+    from purser import occurrences
+
+    certainty_row = None
+    if tx.schedule_id is not None and (amount is not None or date is not None):
+        certainty_row = occurrences.remember(session, tx, reason="edit", actor=token.id)
+    before = _tx_audit_shape(tx, _specs_of(tx))
+    old_date = tx.date
+    # Postings first: they validate before anything on the row changes.
+    if amount is not None or category_ref is not None:
+        if transfers.is_transfer(tx):
+            # A category on a transfer returned above, so this is an amount.
+            assert amount is not None
+            transfers.set_amount_in_place(session, tx=tx, amount=amount, account_ref=account_ref)
+        else:
+            real, category = _flat_legs(tx, marked_editable=_marked_editable(session, tx))
+            new_amount = core.quantize(amount if amount is not None else real.amount)
+            if new_amount == 0:
+                raise LedgerError("amount must be nonzero")
+            new_category = (
+                resolve_account(session, category_ref) if category_ref else category.account
+            )
+            if not new_category.is_virtual:
+                raise LedgerError(f"{new_category.path} is not a category")
+            if category_ref:
+                _check_new_category(real, new_category, securities_trade=bool(securities_trade))
+            real.amount = new_amount
+            category.amount = -new_amount
+            # The relationship, not the FK: the session keeps loaded objects
+            # (expire_on_commit=False), so the response would otherwise read
+            # the old category (#383).
+            category.account = new_category
+    if date is not None:
+        tx.date = date
+    if description is not None:
+        tx.description = description
+    if payee_name is not None:
+        tx.payee = resolve_payee(session, payee_name)
+    if certainty_row is not None:
+        from purser import clock
+
+        evidence = occurrences.Evidence(
+            state="estimated",
+            source="user" if token.kind == "session" else "agent",
+            as_of=clock.ledger_today(),
+            note="Supplied override; confirmation evidence not supplied",
+        )
+        if amount is not None:
+            schedule = session.get(Schedule, tx.schedule_id)
+            assert schedule is not None
+            occurrences.set_evidence(
+                certainty_row, "amount", evidence, occurrences.amount_of(tx, schedule), token
+            )
+        if date is not None:
+            occurrences.set_evidence(certainty_row, "date", evidence, tx.date, token)
+    session.flush()
+    # In-place edits move date/amount on countable rows; expected rows are
+    # outside the balance set. min() covers a date moved in either direction.
+    if tx.status == core.Status.PENDING.value:
+        balances.mark_dirty(session, min(old_date, tx.date))
+    from purser import schedules as schedules_service
+
+    # A token-bearing amount/date/category edit of a schedule instance is the
+    # user's override: pin it so the rule's refresh/resync never undoes it
+    # (#231). Description and payee are labels, not overrides: they leave the
+    # instance on the rule's estimate (decision 79).
+    schedules_service.touch_instance(
+        session, tx, pin=not (date is None and amount is None and category_ref is None)
+    )
+    after = _tx_audit_shape(tx, _specs_of(tx))
+    # A person can confirm what a rule or payee memory already picked:
+    # identical postings alone cannot distinguish that from a label edit.
+    if tx.status == core.Status.PENDING and category_ref and not securities_trade:
+        from purser.categorize import UNCATEGORIZED_PATHS
+
+        if new_category.path not in UNCATEGORIZED_PATHS:
+            after["source"] = hand_entries.SOURCE_PERSON
+    audit.record(
+        session,
+        actor_token_id=token.id,
+        action="transaction.update",
+        entity_type="transaction",
+        entity_id=tx.id,
+        before=before,
+        after=after,
+    )
+    return tx
+
+
+def _specs_of(tx: Transaction) -> list[core.PostingSpec]:
+    return [
+        core.PostingSpec(
+            account_id=p.account_id,
+            amount=Decimal(p.amount),
+            currency=p.currency.strip(),
+            memo=p.memo,
+        )
+        for p in tx.postings
+    ]
+
+
+def _marked_editable(session: Session, tx: Transaction) -> bool:
+    """A row on equity.securities that no recorded trade holds: marked a
+    securities trade by a person, an agent or a rule, or a balance true-up
+    (decision 119). Only such a row's securities leg may be edited."""
+    return any(
+        p.account.is_virtual and p.account.path == SECURITIES_PATH for p in tx.postings
+    ) and not held_by_trade(session, tx)
+
+
+def _check_new_category(real: Posting, category: Account, *, securities_trade: bool) -> None:
+    """A category a person or an agent chose: never a system account, except
+    equity.securities through ``securities_trade`` on a feed-holdings
+    brokerage row (decision 119)."""
+    if securities_trade and category.path == SECURITIES_PATH:
+        require_securities_trade_account(real.account)
+    else:
+        refuse_system_account(category)
+    check_category_currency(real.currency, category)
+
+
+def _flat_legs(tx: Transaction, *, marked_editable: bool = False) -> tuple[Posting, Posting]:
+    """(real leg, category leg) of a flat transaction; any other shape is
+    refused. ``update_transaction`` sends transfers to ``transfers`` first,
+    so the message names what a flat edit needs rather than a transfer. A
+    split row (it carries the split marker, decision 118) is edited only
+    through the split path, and the refusal says so. ``marked_editable``: the
+    row's equity.securities leg is a mark no trade holds (``_marked_editable``),
+    which the person's own edit may change (decision 119)."""
+    real = [p for p in tx.postings if not p.account.is_virtual]
+    virtual = [p for p in tx.postings if p.account.is_virtual]
+    if tx.split_account_id is not None:
+        raise LedgerError(
+            f"this row is a split ({len(tx.postings) - 1} lines): change its lines with "
+            "split_transaction (PUT /transactions/{id}/split), or remove the split with "
+            "unsplit_transaction (DELETE /transactions/{id}/split)"
+        )
+    if len(tx.postings) != 2 or len(real) != 1 or len(virtual) != 1:
+        raise LedgerError(
+            "only a row with one real leg and one category leg can be edited this way"
+        )
+    if is_system_account(virtual[0].account) and virtual[0].account.path in ASSET_ENTRY_PATHS:
+        # A change in an asset's value (decision 113) is corrected by its own
+        # reversal, so it stays against equity.revaluation.
+        raise LedgerError(
+            "this row is a change in an asset's value; reverse it (reverse_value_change, "
+            "or POST /value-changes/{transaction_id}/reverse) and record the right figure"
+        )
+    if (
+        is_system_account(virtual[0].account)
+        and virtual[0].account.path == OPENING_PATH
+        and tx.origin == core.Origin.IMPORT
+    ):
+        # An opening balance a file import booked (issue #860): the file's
+        # statement of what the account held, neither income nor spending.
+        raise LedgerError(
+            "this row is the opening balance a file import recorded, against the system "
+            f"account {OPENING_PATH}; reconcile the account to a statement "
+            "(reconcile_account) to correct its balance"
+        )
+    if is_system_account(virtual[0].account) and virtual[0].account.path == OPENING_PATH:
+        # An account's starting balance (decision 123) is derived from the
+        # bank's balance and kept in step by Purser, so it is not edited.
+        raise LedgerError(
+            "this row is the account's starting balance, which Purser derives from the "
+            "bank's balance; reconcile the account to a statement (reconcile_account) to "
+            "correct its balance, or remove the starting balance (set_starting_balance "
+            "with remove, or DELETE /accounts/{id}/starting-balance)"
+        )
+    if marked_editable and virtual[0].account.path == SECURITIES_PATH:
+        return real[0], virtual[0]
+    if is_system_account(virtual[0].account):
+        # The cash of a securities trade (decision 103) moves with its trade:
+        # an edit here would part the cash leg from the share leg.
+        raise LedgerError(
+            f"this row is the cash of a securities trade ({virtual[0].account.path}); it "
+            "moves with its trade, so reverse the trade's position event instead"
+        )
+    return real[0], virtual[0]
+
+
+def refuse_corrected(session: Session, tx: Transaction, *, restoring: bool = False) -> None:
+    """Refuse a row a correction already replaced: it stays posted while its
+    replacement carries it on, so the correction chain continues from the
+    replacement — and merging, absorbing or converting the original would
+    leave the replacement live beside the result, counting the money twice
+    (#386 review). THE corrected-row check of every write path.
+
+    It also refuses the zero head of a live void (decision 174): an edit,
+    split, merge, match or link of it would leave the void naming a row that
+    no longer stands. Only the restore itself (``restoring``) corrects it."""
+    corrected = session.execute(
+        select(Transaction.id).where(Transaction.reverses_id == tx.id).limit(1)
+    ).first()
+    if corrected is not None:
+        raise RowChanged("transaction already corrected; edit the replacement instead")
+    if not restoring:
+        refusal = voids.voided_refusal(session, tx)
+        if refusal is not None:
+            raise RowChanged(refusal)
+
+
+def lock_rows(session: Session, txs: Iterable[Transaction], *, skip_locked: bool = False) -> None:
+    """Lock the rows a merge, an absorb, a conversion or a correction is
+    about to change (``SELECT … FOR NO KEY UPDATE``, in id order) and reload
+    them, so the caller's checks — still live, never corrected — read what
+    is committed now: a merge and a concurrent correction of one bank row
+    serialize instead of both landing (#386 review). Taken before anything
+    the write marks dirty: rows first, the balance watermark after.
+
+    ``skip_locked`` is for a writer that may already hold the watermark (an
+    automatic pass after its first write): it never waits, and raises
+    ``RowBusy`` when another writer holds one of the rows (#824 round 5)."""
+    ids = sorted({tx.id for tx in txs})
+    if not ids:
+        return
+    locked = session.execute(
+        select(Transaction)
+        .where(Transaction.id.in_(ids))
+        .order_by(Transaction.id)
+        .with_for_update(key_share=True, skip_locked=skip_locked)  # FOR NO KEY UPDATE
+        .execution_options(populate_existing=True)
+    ).all()
+    if len(locked) < len(ids):
+        if skip_locked:
+            raise RowBusy("a transaction is held by another writer")
+        # Removed while this write waited (an operator's purge holds the
+        # ledger until it commits, #922): never write against a row that is
+        # not there.
+        gone = sorted(set(ids) - {tx.id for (tx,) in locked})
+        raise RowChanged(f"transaction {gone[0]} no longer exists")
+
+
+def _reverse_and_replace(
+    session: Session,
+    *,
+    tx: Transaction,
+    token: ApiToken,
+    date: date_type | None,
+    amount: Decimal | None,
+    category_ref: str | None,
+    payee_name: str | None,
+    description: str | None,
+    securities_trade: bool = False,
+) -> Transaction:
+    # Validate the replacement BEFORE persisting anything: a failure here must
+    # not leave a dangling reversal behind.
+    real, category = _flat_legs(tx, marked_editable=_marked_editable(session, tx))
+    new_amount = core.quantize(amount if amount is not None else real.amount)
+    if new_amount == 0:
+        raise LedgerError("amount must be nonzero")
+    new_category = resolve_account(session, category_ref) if category_ref else category.account
+    if not new_category.is_virtual:
+        raise LedgerError(f"{new_category.path} is not a category")
+    if category_ref:
+        _check_new_category(real, new_category, securities_trade=securities_trade)
+
+    replacement_specs = core.expand_flat(
+        account_id=real.account_id,
+        category_id=new_category.id,
+        amount=new_amount,
+        currency=real.currency.strip(),
+    )
+    return reverse_and_replace_with_specs(
+        session,
+        tx=tx,
+        token=token,
+        replacement_specs=replacement_specs,
+        date=date,
+        payee_name=payee_name,
+        description=description,
+    )
+
+
+def reverse_and_replace_with_specs(
+    session: Session,
+    *,
+    tx: Transaction,
+    token: ApiToken | None,
+    replacement_specs: list[core.PostingSpec],
+    date: date_type | None = None,
+    payee_name: str | None = None,
+    description: str | None = None,
+    origin: core.Origin | None = None,
+    action: str = "transaction.correct",
+    audit_extra: dict[str, Any] | None = None,
+    split_account_id: uuid.UUID | None = None,
+    restoring: bool = False,
+) -> Transaction:
+    """The correction pair for a posted row, with the replacement's postings
+    supplied by the caller — shared by flat recategorization, transfer
+    conversion, machine categorization and splits. ``token=None`` is a system
+    actor (scope gates are the caller's responsibility).
+
+    ``split_account_id`` is the replacement's split marker (decision 118):
+    set when the replacement is a split, None for every other shape. The
+    reversal always carries the original's marker, so the reversal of a
+    split is classified as what it negates — never as a transfer.
+
+    ``restoring`` is ``voids.restore``'s alone: the one correction allowed on
+    a void's zero head (decision 174)."""
+    # The row is locked and reloaded first, so a merge or another correction
+    # that committed meanwhile is seen: a correction of a row voided into a
+    # transfer, or corrected twice, would leave two live copies (#386 review).
+    lock_rows(session, [tx])
+    if tx.status != core.Status.POSTED:
+        raise RowChanged(f"transaction {tx.id} is {tx.status}, not posted")
+    refuse_corrected(session, tx, restoring=restoring)
+    original_specs = _specs_of(tx)
+    reversal = _persist_transaction(
+        session,
+        specs=core.reversal_postings(original_specs),
+        date=date or tx.date,
+        payee_name=None,
+        description=f"Reversal of {tx.id}",
+        requested_status=core.Status.POSTED,
+        origin=core.Origin.SYSTEM,
+        token=token,
+        reverses_id=tx.id,
+        split_account_id=tx.split_account_id,
+    )
+    payee = tx.payee.name if tx.payee else None
+    replacement = _persist_transaction(
+        session,
+        specs=replacement_specs,
+        date=date or tx.date,
+        payee_name=payee_name or payee,
+        description=description if description is not None else tx.description,
+        requested_status=core.Status.POSTED,
+        origin=origin if origin is not None else _actor_origin(token),
+        token=token,
+        reverses_id=reversal.id,
+        split_account_id=split_account_id,
+    )
+    # The funnel marked the pair's (possibly NEW) date; a date moved FORWARD
+    # still demotes the original at its OLD date, so cover that too.
+    balances.mark_dirty(session, tx.date)
+    audit.record(
+        session,
+        actor_token_id=token.id if token else None,
+        action=action,
+        entity_type="transaction",
+        entity_id=tx.id,
+        before=_tx_audit_shape(tx, original_specs),
+        after={
+            "reversal_id": str(reversal.id),
+            "replacement_id": str(replacement.id),
+            **_tx_audit_shape(replacement, replacement_specs),
+            **(audit_extra or {}),
+        },
+    )
+    return replacement
+
+
+def recategorize_posted(
+    session: Session,
+    *,
+    tx: Transaction,
+    category_id: uuid.UUID,
+    token: ApiToken | None,
+    provenance: dict[str, Any],
+) -> Transaction:
+    """Machine categorization of a POSTED row: the standard reversal +
+    replacement pair, replacement ``origin=rule`` (it exists for exactly
+    this), provenance recorded in the audit row. ``token=None`` is the
+    scheduled system pass; the caller enforces scope for token-bearing runs.
+    """
+    lock_rows(session, [tx])
+    refuse_corrected(session, tx)
+    real, _category = _flat_legs(tx)
+    category = session.get(Account, category_id)
+    if category is None:
+        raise LedgerError("category not found")
+    check_category_currency(real.currency, category)
+    specs = core.expand_flat(
+        account_id=real.account_id,
+        category_id=category_id,
+        amount=core.quantize(Decimal(real.amount)),
+        currency=real.currency.strip(),
+    )
+    return reverse_and_replace_with_specs(
+        session,
+        tx=tx,
+        token=token,
+        replacement_specs=specs,
+        origin=core.Origin.RULE,
+        action="transaction.categorize",
+        audit_extra=provenance,
+    )
+
+
+def transition_status(
+    session: Session, *, tx_id: uuid.UUID, new_status: core.Status, token: ApiToken | None
+) -> Transaction:
+    """The status funnel (DESIGN §4). ``token=None`` is the system actor —
+    the guarded retired-rows purge voids through here (#284) — and may never
+    post: posting is a token-bearing decision about a row. Voiding a pending
+    that a live match names releases or rescinds that match (decision 69).
+
+    The row is locked before its status is read (#824 round 5): a pending's
+    whole bank line first, as every match decision locks it, so a void waits
+    for a confirm on the line and then sees its match; an expected row
+    alone, so a concurrent match that voids it is seen and the transition is
+    refused instead of overwriting the settlement (an expected marked posted
+    over its match would count the money twice)."""
+    from purser import matching  # function-local: matching imports this module
+
+    tx = get_transaction(session, tx_id)
+    if tx.status == core.Status.PENDING:
+        matching.lock_bank_line(session, tx.id)
+    tx = lock_transaction(session, tx_id)
+    _assert_accounts_open(session, {p.account_id for p in tx.postings})
+    old = core.Status(tx.status)
+    if old == core.Status.POSTED and new_status == core.Status.VOID:
+        # Bare voids erase a posted row's balance effect with no lineage.
+        # Void-with-link happens inside corrections and transfer merges only.
+        raise LedgerError(
+            "posted transactions cannot be voided directly; "
+            "correct via PATCH or confirm a transfer merge"
+        )
+    if not core.can_transition(old, new_status):
+        raise LedgerError(f"cannot transition {old.value} -> {new_status.value}")
+    if new_status == core.Status.VOID:
+        from purser import splits  # function-local: splits imports this package
+
+        splits.refuse_void_with_backing(session, tx)
+    if new_status == core.Status.POSTED and (token is None or not security.can_write(token.scopes)):
+        raise LedgerError("posting a transaction requires write scope")
+    # A posted chain head is what a schedule estimate learns from (decision
+    # 69): posting a matched pending by hand moves it as the feed posting it
+    # would, so bracket the change with the same probe (#330).
+    probes = (
+        matching.estimate_probes_on(session, tx)
+        if old == core.Status.PENDING and new_status == core.Status.POSTED
+        else []
+    )
+    # A void row settles nothing (decision 69): voiding a matched pending by
+    # hand settles its match the way the feed voiding it does, with no
+    # successor (#343). Captured before the change, like the feed's.
+    voided_match = (
+        matching.live_match_on(session, tx)
+        if old == core.Status.PENDING and new_status == core.Status.VOID
+        else None
+    )
+    tx.status = new_status.value
+    session.flush()
+    if tx.schedule_id is not None:
+        # A skipped (voided) instance keeps its occurrence_date, so the slot
+        # stays filled and the bill does not come back; the schedule's
+        # next_due moves on (#231).
+        from purser import schedules as schedules_service
+
+        schedules_service.touch_instance(session, tx, pin=False)
+    audit.record(
+        session,
+        actor_token_id=token.id if token else None,
+        action=f"transaction.{new_status.value}",
+        entity_type="transaction",
+        entity_id=tx.id,
+        before={"status": old.value},
+        after={"status": new_status.value},
+    )
+    if voided_match is not None:
+        matching.settle_voided_pending(
+            session,
+            voided_match,
+            successor=None,
+            actor_token_id=token.id if token else None,
+            reason="pending_voided",
+        )
+    # Only membership changes move balances: pending<->posted are both
+    # countable, expected/void are not (decision 38). Marked after the
+    # settlement (#824 round 6): the watermark is the lock order's last
+    # level, and the settlement waits for match rows, so taking it first
+    # could deadlock with a decision on that match that needs it next.
+    countable = {core.Status.PENDING, core.Status.POSTED}
+    if (old in countable) != (new_status in countable):
+        balances.mark_dirty(session, tx.date)
+    if new_status == core.Status.POSTED:
+        events.emit(
+            session,
+            type_="transaction.posted",
+            entity_type="transaction",
+            entity_id=tx.id,
+            payload={"date": tx.date.isoformat(), "description": tx.description},
+        )
+    if old == core.Status.EXPECTED and new_status == core.Status.VOID:
+        matching.rescind_expected_proposals(
+            session, tx.id, actor_token_id=token.id if token else None
+        )
+    matching.emit_estimate_changes(session, probes)
+    return tx

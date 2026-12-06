@@ -1,0 +1,340 @@
+# Retired/renamed feature language that must not appear in docs prose
+# (docs/src/content/docs/, the generated MCP tool catalog included), the
+# README or the agent skills (purser/skills/, the skill template and the
+# generated skills/). One
+# case-insensitive extended regex per line; '#' and blank lines are ignored.
+# Checked by scripts/check_docs_content.sh in the CI docs job.
+#
+# When a PR retires or renames a user-facing feature, add the term here in
+# the SAME PR (the contributor definition of done).
+
+# Direct-to-Bank pipeline — removed in 0.3.0 (#97)
+direct[ -]to[ -]bank
+bank[ -]skills?
+skill library
+
+# schedule.detected event — replaced by suggestion.created (suggestions
+# inbox, 0.16.0, #233)
+schedule\.detected
+
+# Deprecated one-release schedule wrappers — retired in 0.18 (#347): a
+# suggestion is decided with decide_suggestion / POST /suggestions/{id}/decide,
+# and a paused schedule resumes with end_schedule(action="resume") /
+# POST /schedules/{id}/resume.
+confirm_schedule
+schedules/\{[a-z_]+\}/(activate|reject)
+
+# The propose and commit scopes — replaced by one write scope (#436). Patterns
+# name the scopes, never the propose_rule / propose_memory tools or the
+# create_schedule `propose` argument (propose_memory is retired below).
+propose[- ]scop(e|ed)
+commit[- ]scop(e|ed)
+`(propose|commit)`[- ]scop(e|ed)
+read ?\+ ?propose
+propos(al|e)[- ]by[- ]default
+
+# The read:redacted scope — retired by minimal disclosure (#437): what it did
+# (external account identifiers omitted) is the default for every API token.
+read:redacted
+unredacted
+
+# Settings pages renamed by the navigation restructure (#542): the Config
+# tabs became one Settings area, "API & MCP Access" became Settings -> Agents &
+# API, and Memories became Agent memory.
+API (&|and|&amp;) MCP Access
+Config ?(->|→|,) ?(Settings|SimpleFIN|Categories|Rules|Memories|Prices)
+
+# The Privacy with agents settings — replaced by agent-requested privacy
+# (#613): the agent passes withhold per call; nothing is withheld by default.
+Privatize the (purchase|amount)
+privacy (defaults|settings)
+(purchase|amount)[- ]privacy
+\bprivacy_(purchase|amount)\b
+disclosure settings?
+Privacy with agents
+
+# Settings, Prices — renamed Settings, Market data (#678)
+settings(,| ->| →) prices
+
+# Settings, Advanced — its one card, the Needs attention window, moved to
+# Settings, General and the section was removed (#1066)
+settings(,| ->| →) advanced
+
+# "Tracked by hand" for an account whose holdings are entered in Purser, and
+# "priced by hand only" for a symbol the providers skip — renamed in #689:
+# holdings come "from SimpleFIN" or are "entered in Purser", and only a
+# price entered by hand is called manual.
+hand[- ]tracked
+tracked[- ]by[- ]hand
+track(ing)? holdings by hand
+priced by hand only
+price_by_hand
+
+# Review marks, the aged sweep, the server-side AI review pass, escalation and
+# the reviewer checklist — removed in #694 (decision 141): a transaction needs
+# review only for a reason (a bank-sync row with no category, or a
+# reconciliation adjustment), read from the row. The setting names are matched
+# as whole words so the "Removed variables" table may still name
+# PURSER_AI_REVIEW and PURSER_REVIEW_MAX_AGE_DAYS.
+mark_reviewed
+mark-reviewed
+\breview_max_age_days\b
+\bai_review\b
+is:unreviewed
+is:reviewed
+unreviewed set
+reviewed_at
+escalated_at
+review_guidance
+reviewer checklist
+aged sweep
+review pass
+
+# Match accept no longer marks the bank row reviewed (review marks removed in
+# #694), and holdings are "entered in Purser", never tracked by hand (#689).
+bank row reviewed
+\btrack by hand\b
+
+# "Manually tracked" for the same accounts and positions (#743, decision
+# 140): holdings are "entered in Purser". The how-to keeps its address,
+# how-to/manual-holdings, and `holdings_source` keeps its value `manual`.
+manually[- ]tracked
+
+# The Needs attention match group and its card (#705): renamed "Confirm
+# scheduled transactions", its button "Confirm"; "Expected payments not seen"
+# is "Scheduled transactions not seen".
+payment matches
+confirm payment match
+expected payments not seen
+
+# Financial notes ("memories", Settings -> Agent memory) — removed (#744):
+# schedules and rules carry what the notes were for. Payee memory (the learned
+# payee -> category history) is a different thing and is not retired.
+financial notes?
+agent memory
+(list_memories|propose_memory|archive_memory)
+/memories
+
+# The Needs attention groups became types (#750, decision 154): "Scheduled
+# transactions not seen" is Late bills, "Suggested scheduled transactions" is
+# Recommended scheduled transactions, and the trade-rule cards sit under
+# Category rules. "Confirm scheduled transactions" is Payment variations; only
+# its use as a title (bold or quoted) is retired, since "confirm scheduled
+# transactions" is still ordinary prose for what a schedule's rule does. Not
+# retired, because they still name something: "Possible transfers" and
+# "Confirmed automatically" (types), "Price changes" (Settings -> General),
+# "Split like last time" (the split how-to), "Transfer rules" (rules), and
+# "Transactions that need review" (the how-to's title).
+scheduled transactions not seen
+suggested scheduled transactions
+securities trade rules
+[*"]confirm scheduled transactions[*"]
+
+# The Dashboard card's links and the level label (#770): the card has tabs
+# and "See all …" links, no "Open all" or "Show by account"; the level
+# `recommended` is titled Recommendations. Only the label's uses as a title
+# are retired: "Recommended" stays ordinary prose ("Recommended agent
+# scopes") and part of the type title "Recommended scheduled transactions".
+\*\*open all\*\*
+\*\*show by account\*\*
+\*\*recommended\*\*
+"title": "recommended"
+recommended: recommended scheduled
+\(recommended, not counted\)
+
+# The placeholder key for Compose's utility commands (`docker compose pull`,
+# `build`, `config --images`) — retired with the compose files' required-key
+# guard (#768, decision 158): they run with no key now, and Purser itself
+# refuses to start without one.
+ENCRYPTION_KEY=keygen
+
+# Docker Compose is one of two supported deployments since the Helm chart
+# became supported (#763, decision 155).
+docker compose is the supported way
+use docker compose only
+
+# The Ask me before choices were renamed (#779): Off, Ask when the agent's
+# app can, Always ask. Bold **Never** and **Always** alone were the old labels
+# (they do not match **Always ask** or **Never for this payee**).
+\*\*Never\*\*
+\*\*Always\*\*
+when the app can ask
+under "Always"
+
+# Suggestions are decided on the Needs attention page, not on the Dashboard
+# (#750, #770).
+dashboard for you to accept or reject
+
+# Financial notes (#744), belt and braces: the plural never names anything
+# now ("payee memory" is singular and stays).
+\bmemories\b
+
+# The web app is "the Purser UI" (#830): its old names, "admin" or
+# "administrative" before UI, app, SPA, interface or page, are retired. Only
+# Purser's own uses are matched: an agent gateway's interface or pages (with
+# "an admin" or "its admin" before them) and "admin" as a role, scope or user
+# stay ordinary prose.
+\badmin[- ](ui|app|spa)s?\b
+\badministrative (ui|app|interface)\b
+\b(the|this) admin (interface|pages?)\b
+
+# Page names of the redesign (#818, #825): Dashboard is Overview, the
+# Scheduled transactions page is Bills & income (#1144), the Holdings page is
+# Investments and the Search page is Transactions. The concepts keep their
+# names (a scheduled transaction, an account's holdings, search_transactions)
+# and Grafana's dashboards are not retired.
+\*\*dashboard\b
+\bdashboard card\b
+\b(on|from) the dashboard\b
+\bthe dashboard('s)? (lists|shows|opens|tabs|preview)\b
+scheduled transactions(\*\*)? page
+\*\*scheduled transactions:\*\*
+\*\*scheduled transactions\*\*
+\b(in|on) scheduled transactions\b
+\*\*holdings\*\* (page|selector)
+\*\*search\*\* page
+\bthe search page\b
+
+# The shell is a sidebar (#818), and tokens live under Settings -> Agents &
+# API (#827): no top navigation, navigation bar, Tokens page or **Search**
+# page. "The dashboard" and "dashboard's" are left alone on purpose: the
+# Grafana how-to may need them.
+\b(main|top) navigation\b
+nav(igation)? bar
+\btokens page\b
+\*\*search\*\*
+
+# Controls the redesign moved under Account options (#824): the floor is set
+# with Set minimum balance… or Change minimum balance….
+set floor
+edit floor
+
+# The Rules page has no apply-to-history control: it is REST only
+# (POST /rules/{id}/apply-history).
+apply to history on the rules page
+rules page \(apply to history
+
+# The register's tags renamed in #981: the hand-entry tag "Entered by hand"
+# reads "Manual entry" (its filter "Manual entry, not matched yet", its docs
+# anchor #manual-entry), the category tags "from your entry" and "chosen when
+# pending" both read "manual", and "by your agent" is gone (the row's history
+# names the API token instead). Only the tag's forms are retired: the plain
+# phrase "entered by hand" still describes the act ("a purchase entered by
+# hand after the fact", "a price entered by hand").
+entered by hand, not matched yet
+(\*\*|["“'])entered by hand(\*\*|["”'])
+tagged (\*\*|["“'])?entered by hand
+#entered-by-hand
+from your entry
+chosen when pending
+by your agent
+
+# Split backing's household setting and its attach wording — retired by the
+# merge model (#1042, decision 185): a split entry settles as an ordinary
+# match, automatically when certain; the card's button reads "Match to the
+# split entry".
+split_backing_auto_attach
+SPLIT_BACKING_AUTO_ATTACH
+attach to the split
+automatic attach
+
+# The web app's "Ask AI" (a register row) and "Ask AI to categorize" (the
+# selection page) renamed in #1046: a row with no category offers "Send to AI
+# for categorization", a row that has one "Recategorize with AI" in its More
+# actions menu, and the selection page "Send to AI for categorization".
+\bask ai\b
+
+# The Quicken reader's child process and its two settings, removed in #1029:
+# the file is read in the server's own process.
+PURSER_QUICKEN_READER_MAX_MEMORY_BYTES
+PURSER_QUICKEN_READER_MAX_SECONDS
+
+# The per-kind matching switches — replaced by one household option (#1047,
+# decision 186): "When a bank row arrives for something Purser already
+# recorded" (auto_match). A schedule's auto-confirm rule is its amount match
+# (amount_match exact | within | any, within_amount, within_percent,
+# match_days); its "ask" is "exact".
+transfer_auto_link
+TRANSFER_AUTO_LINK
+auto-link strong pairs
+auto_confirm_(amount|percent|days|offer)
+auto_confirm\b
+auto-confirm rule
+amount_match="?ask
+
+# Loan valuations — retired: a loan is a ledger (#815, decision 190). Its
+# balance is its register; record_value_change and reconcile_account move it,
+# and a balance-only lender feed posts "Balance the lender reported" rows.
+record_valuation
+valuation\.recorded
+/valuations\b
+balance_method[^a-z]*valuation
+"valuation"
+
+# The same-day lot refusal for buys and vests and its override — retired by
+# #911 (decision 191): an unlinked buy or vest opens its own lot.
+force_new_lot
+
+# Plaid's connector trims (#688, decision 192): no token rotation, no
+# history_pending flag, no accounts listed without holdings, no skipped
+# unreadable rows.
+rotate-plaid-tokens
+rotate-token
+Rotate access token
+history_pending
+holdings_missing
+rows_unreadable
+
+# Plaid cancellations as stated (#688, decision 193): nothing is held for
+# review or resolved.
+share-movements/review
+movements_to_review
+unresolved_cancel
+cancels_unresolved
+share_movement\.resolve
+
+# One starting balance when a Plaid history lands (#688, decision 194): no
+# opening cash and no rows waiting; review-flag leftovers of decision 193.
+opening_cash
+Opening cash
+history_waiting
+check_history
+history\.attention
+cash_other_currency
+cash_held
+movements_resolved
+type_missing
+type_unknown
+no_security
+amount_sign
+# One amount option decides whether a bill matches on its own (decision 197):
+# "If the amount changes" and its settings are gone. Not price_changed or
+# recurring.price_changed, which stay.
+on_price_change
+price_change_default
+price_change_min_amount
+price_change_min_percent
+price_change_confirm_after
+PURSER_PRICE_CHANGE_
+kind='price_change'
+If the amount changes
+purser merges convert
+transaction.split_backing_posted
+
+# The forecast moved to each account's page (#1144): the scheduled
+# transactions page holds no chart and is named Bills & income. Grafana's
+# "Upcoming bills & forecast" dashboard keeps its name.
+(^|[^g]) bills (&|&amp;|and) forecast
+(^|[^a-z ])bills (&|&amp;|and) forecast
+
+# A reconciliation as a re-checked claim — retired by decision 215: a
+# reconciliation is one transaction to the bank's figure, undone by voiding
+# it. The host command that withdrew one, its event, the marker and the
+# refusal and staleness fields are gone.
+withdraw-reconciliation
+reconciliation_withdrawn
+reconciled_through
+reconciliation_moved
+reconciliation_conflict
+reconciliation_out_of_order
+reconciliation_affected

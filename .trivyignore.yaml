@@ -1,0 +1,137 @@
+# Reviewed 2026-11-16; re-reviewed 2026-11-27 for 2026.11.7 and 2026-11-28 for 2026.11.8 (same
+# package versions, Debian has no fixed version, no new dependency; the new outbound event
+# webhooks use TLS over TCP through httpx, and nothing new in Purser reaches the affected code).
+# Re-reviewed 2026-11-29 for 2026.12.0: the Quicken for Mac import (#810) is Purser's first use
+# of SQLite (Python's sqlite3, on a file a person supplies), so the three libsqlite3 entries now
+# state why that reader (and the investment reader, #811, which opens the file through it) does
+# not reach them, after its hardening (#878); nothing else changed.
+# Confirmed 2026-11-30 on the release candidate's image: same package versions, no new ID.
+# Re-reviewed 2026-12-03 (#1029): the file is now read in the server's own process; two of the
+# libsqlite3 entries drop their sentence on the separate process, which they never rested on.
+# Re-review reachability on code/image changes; never extend dates automatically.
+# Raw scan artifacts retain all findings. New versions and new IDs fail closed.
+vulnerabilities:
+  - id: CVE-2026-124709
+    expired_at: 2026-12-31
+    statement: >-
+      Reviewed 2026-11-21. OpenSSL's QUIC stack is reachable only through its QUIC API. Purser serves HTTP/1.1 over TCP (uvicorn), its clients use TLS over TCP (httpx), the image has no web server binary and no QUIC or HTTP/3 library, and Python's ssl module exposes no QUIC. Debian's 3.5.9-1~deb13u1 still carries it.
+    purls:
+      - pkg:deb/debian/libssl3t64@3.5.7-1~deb13u3
+      - pkg:deb/debian/openssl@3.5.7-1~deb13u3
+      - pkg:deb/debian/openssl-provider-legacy@3.5.7-1~deb13u3
+      - pkg:deb/debian/libssl3t64@3.5.9-1~deb13u1
+      - pkg:deb/debian/openssl@3.5.9-1~deb13u1
+      - pkg:deb/debian/openssl-provider-legacy@3.5.9-1~deb13u1
+  - id: CVE-2026-107494
+    expired_at: 2026-12-31
+    statement: >-
+      Reviewed 2026-11-24. Unbounded RETIRE_CONNECTION_ID queueing from retransmitted NEW_CONNECTION_ID frames in OpenSSL's QUIC stack, reachable only through its QUIC API. Purser serves HTTP/1.1 over TCP (uvicorn), its clients use TLS over TCP (httpx), the image has no web server binary and no QUIC or HTTP/3 library, and Python's ssl module exposes no QUIC. Debian has no fixed version; its 3.5.9-1~deb13u1 still carries it (re-reviewed 2026-11-24, #692).
+    purls:
+      - pkg:deb/debian/libssl3t64@3.5.7-1~deb13u3
+      - pkg:deb/debian/openssl@3.5.7-1~deb13u3
+      - pkg:deb/debian/openssl-provider-legacy@3.5.7-1~deb13u3
+      - pkg:deb/debian/libssl3t64@3.5.9-1~deb13u1
+      - pkg:deb/debian/openssl@3.5.9-1~deb13u1
+      - pkg:deb/debian/openssl-provider-legacy@3.5.9-1~deb13u1
+  - id: CVE-2025-69720
+    expired_at: 2026-12-31
+    statement: >-
+      Purser serves HTTP and runs a background worker; it does not use curses or parse untrusted terminal definitions.
+    purls:
+      - pkg:deb/debian/libncursesw6@6.5%2B20250216-2
+      - pkg:deb/debian/libtinfo6@6.5%2B20250216-2
+      - pkg:deb/debian/ncurses-base@6.5%2B20250216-2
+      - pkg:deb/debian/ncurses-bin@6.5%2B20250216-2
+  - id: CVE-2026-119373
+    expired_at: 2026-12-31
+    statement: >-
+      Reviewed 2026-11-29 (#878). Heap overflow in FTS5's fts5MergeRowidLists; needs a prefix full-text query on a detail=none FTS5 table. Purser's only SQLite use is reading a Quicken for Mac data file a person supplies (purser.core.quicken_mac, #810, and purser.core.quicken_mac_investments, #811, which opens the file through quicken_mac's same hardened connection). The file is opened read-only (mode=ro or immutable=1, query_only on), and views and triggers are disabled on the connection (SQLITE_DBCONFIG_ENABLE_VIEW and ENABLE_TRIGGER off). Before any table is read, the reader reads the file's catalog (the catalog table itself, never an index on it: a plain read that compiles nothing the file defines) and refuses a catalog not written exactly as SQLite writes it (a type other than table, index, view or trigger as lower-case text, a name or definition that is not text, a NUL in any of them, an index or trigger on one of SQLite's own tables, another object named like SQLite's own), a file that defines any view, or one in which a name the reader reads is not a plain table (a virtual table, or a name held twice); it then refuses a computed column in those plain tables, and asks SQLite about no other table. Only then do the readers' fixed SELECTs run, on those plain tables, under a deny-by-default authorizer that allows only the reader's own reads of the columns it names, in the tables the catalog check found plain, and no function but coalesce. No full-text query is issued, and no virtual table the file defines is opened (tests/test_quicken_mac.py, tests/test_quicken_mac_investments.py). Debian trixie has no fixed version (no-dsa).
+    purls:
+      - pkg:deb/debian/libsqlite3-0@3.46.1-7%2Bdeb13u2
+  - id: CVE-2026-119374
+    expired_at: 2026-12-31
+    statement: >-
+      Reviewed 2026-11-29 (#878). Heap overflow in FTS5's fts5DoSecureDelete; needs a DELETE on an FTS5 table with secure-delete on. Purser's only SQLite use is reading a supplied Quicken for Mac data file (purser.core.quicken_mac, #810, and purser.core.quicken_mac_investments, #811, through the same hardened connection): the file is opened read-only (mode=ro or immutable=1, query_only on) and only SELECTs, pragmas and its read transaction run, nothing that writes. The authorizer denies every write, triggers are disabled and never fire, and no virtual table the file defines is opened: a file in which a name the reader reads is a virtual table, or whose catalog is not written exactly as SQLite writes it, is refused from its catalog first (tests/test_quicken_mac.py). Debian trixie has no fixed version (no-dsa).
+    purls:
+      - pkg:deb/debian/libsqlite3-0@3.46.1-7%2Bdeb13u2
+  - id: CVE-2026-119379
+    expired_at: 2026-12-31
+    statement: >-
+      Reviewed 2026-11-29 (#878). Heap overflow in the session extension's sqlite3changeset_apply(), a C API. Purser reaches SQLite only through Python's sqlite3 module, in the Quicken for Mac reader (purser.core.quicken_mac, #810; purser.core.quicken_mac_investments, #811, opens the file through it), which has no binding to the session extension; no SQL function applies a changeset, extension loading is disabled on the connection, and the reader's authorizer allows no function call but coalesce. No other SQLite binding is installed. Debian trixie has no fixed version (no-dsa).
+    purls:
+      - pkg:deb/debian/libsqlite3-0@3.46.1-7%2Bdeb13u2
+  - id: CVE-2026-16742
+    expired_at: 2026-12-31
+    statement: >-
+      systemd-homed is absent from the runtime image; Purser is the entrypoint, with no systemd service manager.
+    purls:
+      - pkg:deb/debian/libsystemd0@257.13-1~deb13u1
+      - pkg:deb/debian/libudev1@257.13-1~deb13u1
+  - id: CVE-2026-54369
+    expired_at: 2026-12-31
+    statement: >-
+      No ACL manipulation or untrusted filesystem extraction in Purser. The application runs as UID 999, without privileged mounts; Compose and Helm disable privilege escalation.
+    purls:
+      - pkg:deb/debian/libacl1@2.3.2-2%2Bb1
+  - id: CVE-2026-76642
+    expired_at: 2026-12-31
+    statement: >-
+      No mount or nsenter invocation, mount helpers, or user-controlled mount options in Purser. UID 999 with all capabilities dropped and no-new-privileges in Compose/Helm prevents the required privileged execution.
+    purls:
+      - pkg:deb/debian/bsdutils@2.41.5-0%2Bdeb13u1
+      - pkg:deb/debian/libblkid1@2.41.5-0%2Bdeb13u1
+      - pkg:deb/debian/liblastlog2-2@2.41.5-0%2Bdeb13u1
+      - pkg:deb/debian/libmount1@2.41.5-0%2Bdeb13u1
+      - pkg:deb/debian/libsmartcols1@2.41.5-0%2Bdeb13u1
+      - pkg:deb/debian/libuuid1@2.41.5-0%2Bdeb13u1
+      - pkg:deb/debian/login@4.16.0-2%2Breally2.41.5-0%2Bdeb13u1
+      - pkg:deb/debian/mount@2.41.5-0%2Bdeb13u1
+      - pkg:deb/debian/util-linux@2.41.5-0%2Bdeb13u1
+  - id: CVE-2026-78408
+    expired_at: 2026-12-31
+    statement: >-
+      No mount or nsenter invocation, mount helpers, or user-controlled mount options in Purser. UID 999 with all capabilities dropped and no-new-privileges in Compose/Helm prevents the required privileged execution.
+    purls:
+      - pkg:deb/debian/bsdutils@2.41.5-0%2Bdeb13u1
+      - pkg:deb/debian/libblkid1@2.41.5-0%2Bdeb13u1
+      - pkg:deb/debian/liblastlog2-2@2.41.5-0%2Bdeb13u1
+      - pkg:deb/debian/libmount1@2.41.5-0%2Bdeb13u1
+      - pkg:deb/debian/libsmartcols1@2.41.5-0%2Bdeb13u1
+      - pkg:deb/debian/libuuid1@2.41.5-0%2Bdeb13u1
+      - pkg:deb/debian/login@4.16.0-2%2Breally2.41.5-0%2Bdeb13u1
+      - pkg:deb/debian/mount@2.41.5-0%2Bdeb13u1
+      - pkg:deb/debian/util-linux@2.41.5-0%2Bdeb13u1
+  - id: CVE-2026-78409
+    expired_at: 2026-12-31
+    statement: >-
+      No mount or nsenter invocation, mount helpers, or user-controlled mount options in Purser. UID 999 with all capabilities dropped and no-new-privileges in Compose/Helm prevents the required privileged execution.
+    purls:
+      - pkg:deb/debian/bsdutils@2.41.5-0%2Bdeb13u1
+      - pkg:deb/debian/libblkid1@2.41.5-0%2Bdeb13u1
+      - pkg:deb/debian/liblastlog2-2@2.41.5-0%2Bdeb13u1
+      - pkg:deb/debian/libmount1@2.41.5-0%2Bdeb13u1
+      - pkg:deb/debian/libsmartcols1@2.41.5-0%2Bdeb13u1
+      - pkg:deb/debian/libuuid1@2.41.5-0%2Bdeb13u1
+      - pkg:deb/debian/login@4.16.0-2%2Breally2.41.5-0%2Bdeb13u1
+      - pkg:deb/debian/mount@2.41.5-0%2Bdeb13u1
+      - pkg:deb/debian/util-linux@2.41.5-0%2Bdeb13u1
+  - id: CVE-2026-78410
+    expired_at: 2026-12-31
+    statement: >-
+      No mount or nsenter invocation, mount helpers, or user-controlled mount options in Purser. UID 999 with all capabilities dropped and no-new-privileges in Compose/Helm prevents the required privileged execution.
+    purls:
+      - pkg:deb/debian/bsdutils@2.41.5-0%2Bdeb13u1
+      - pkg:deb/debian/libblkid1@2.41.5-0%2Bdeb13u1
+      - pkg:deb/debian/liblastlog2-2@2.41.5-0%2Bdeb13u1
+      - pkg:deb/debian/libmount1@2.41.5-0%2Bdeb13u1
+      - pkg:deb/debian/libsmartcols1@2.41.5-0%2Bdeb13u1
+      - pkg:deb/debian/libuuid1@2.41.5-0%2Bdeb13u1
+      - pkg:deb/debian/login@4.16.0-2%2Breally2.41.5-0%2Bdeb13u1
+      - pkg:deb/debian/mount@2.41.5-0%2Bdeb13u1
+      - pkg:deb/debian/util-linux@2.41.5-0%2Bdeb13u1
+  - id: CVE-2026-9538
+    expired_at: 2026-12-31
+    statement: >-
+      Archive::Tar is absent from perl-base in this image (perl -MArchive::Tar fails). Purser does not invoke Perl.
+    purls:
+      - pkg:deb/debian/perl-base@5.40.1-6%2Bdeb13u1

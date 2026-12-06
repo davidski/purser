@@ -1,0 +1,26 @@
+# Extended topology: API + dedicated worker (same image, `purser worker`).
+#   docker compose -f docker-compose.yml -f docker-compose.split.yml up -d
+# The worker owns the scheduler; run exactly one worker replica.
+services:
+  purser:
+    environment:
+      # API-only process: jobs run in the worker below.
+      PURSER_DISABLE_SCHEDULER: "1"
+  worker:
+    # The same image as the api service in docker-compose.yml.
+    image: ghcr.io/mlamoure/purser:v2026.12.2
+    build: .
+    restart: unless-stopped
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    command: ["worker"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      PURSER_DATABASE_URL: postgresql+psycopg://purser:${POSTGRES_PASSWORD:-purser}@postgres:5432/purser
+      # The same key as the purser service, in the same form: see
+      # docker-compose.yml. With a key file, the override file mounts it here too.
+      PURSER_ENCRYPTION_KEY: ${PURSER_ENCRYPTION_KEY:-}
+      PURSER_ENCRYPTION_KEY_FILE: ${PURSER_ENCRYPTION_KEY_FILE:-}
+      PURSER_TIMEZONE: ${PURSER_TIMEZONE:-UTC}
