@@ -41,6 +41,8 @@ CREATE TABLE investment_transactions (id INTEGER PRIMARY KEY, account_id INTEGER
   security_id INTEGER, shares TEXT, cash_basis_leg TEXT, cash_remainder_leg TEXT,
   cash_transfer_leg TEXT) STRICT;
 CREATE TABLE security_open_lots (account_id INTEGER, security_id INTEGER, shares TEXT) STRICT;
+CREATE TABLE investment_position_balance_periods (account_id INTEGER, security_id INTEGER,
+  balance_date TEXT, shares TEXT, price TEXT, market_value TEXT) STRICT;
 CREATE VIEW unpaired_transfers AS SELECT id FROM transactions WHERE transfer_transaction_id IS NULL;
 """
 
@@ -311,6 +313,17 @@ def test_a_file_with_views_and_a_metadata_table_is_not_taken_for_an_export(
     assert "no such column" not in str(caught.value)
 
 
+def test_an_export_without_views_is_read_as_an_export(tmp_path: Path) -> None:
+    path = _change(build(tmp_path / "plain.sqlite"), "DROP VIEW unpaired_transfers")
+    assert "Pocket Savings" in {a.name for a in quicken_mac.read(path).accounts}
+    assert investments.read(path).positions
+    other = tmp_path / "other.sqlite"
+    _change(other, "CREATE TABLE metadata (name TEXT, data TEXT)")
+    with pytest.raises(quicken_mac.QuickenFileError) as caught:
+        quicken_mac.read(other)
+    assert not caught.value.exporter_database
+
+
 def test_investment_rows_in_a_banking_account_make_it_an_investment_account(
     tmp_path: Path,
 ) -> None:
@@ -327,12 +340,49 @@ def test_investment_rows_in_a_banking_account_make_it_an_investment_account(
     assert quicken_mac.read(path).accounts[1].investment
 
 
-def test_a_null_cash_leg_is_an_unreadable_row_not_zero(tmp_path: Path) -> None:
+def test_a_null_cash_leg_loses_the_cash_not_the_shares(tmp_path: Path) -> None:
     path = _change(
         build(tmp_path / "null.sqlite"),
         "UPDATE investment_transactions SET cash_basis_leg = NULL WHERE register_key = 2",
+        "UPDATE investment_transactions SET cash_transfer_leg = NULL WHERE register_key = 6",
     )
-    assert investments.read(path).stats["unreadable_rows"] == 1
+    source = investments.read(path)
+    assert source.stats["unreadable_rows"] == 2
+    held = source.positions[("Sample Brokerage", "Sample Index Fund")].holdings()
+    assert [h.quantity for h in held] == [D("10"), D("10.5"), D("21"), D("16"), D("19")]
+    # The bought row's cash (-200) and the added shares' cash are not read.
+    assert (date(2024, 2, 2), D("-200.00")) not in source.cash["Sample Brokerage"]
+
+
+def test_positions_price_a_security_the_file_does_not_quote(tmp_path: Path) -> None:
+    """A security with no close, or none yet, takes the price its position
+    periods carry; a close already in effect is not repeated, a real close is
+    never replaced, and of two accounts one day the larger position's price
+    wins."""
+    path = _change(
+        build(tmp_path / "periods.sqlite"),
+        "INSERT INTO securities VALUES (2, 'Plan Fund', NULL, 'Other', NULL)",
+        "INSERT INTO investment_position_balance_periods VALUES"
+        " (3, 2, '2024-01-01', '100.0', '0.30000000', '30.00'),"
+        " (3, 2, '2024-02-01', '100.0', '1.00000000', '100.00'),"
+        " (3, 2, '2024-03-01', '100.0', '1.00000000', '100.00'),"
+        " (3, 2, '2024-04-01', '0.0', '1.00000000', '0.00'),"
+        " (3, 2, '2024-05-01', '100.0', NULL, '0.00'),"
+        " (4, 2, '2024-02-01', '1.0', '2.00000000', '2.00'),"
+        # Sample Index Fund: 20.00 is its close of 2024-02-02, carried to the 20th.
+        " (3, 1, '2024-02-02', '10.0', '20.00000000', '200.00'),"
+        " (3, 1, '2024-02-20', '10.0', '20.00000000', '200.00'),"
+        " (3, 1, '2024-06-03', '10.0', '99.00000000', '990.00')",
+    )
+    quotes = investments.read(path).quotes
+    assert quotes["Plan Fund"] == [
+        (date(2024, 1, 1), D("0.3")),
+        (date(2024, 2, 1), D("1")),
+    ]
+    assert quotes["Sample Index Fund"] == [
+        (date(2024, 2, 2), D("20")),
+        (date(2024, 6, 3), D("11.5")),
+    ]
 
 
 def test_account_names_are_unique(tmp_path: Path) -> None:
