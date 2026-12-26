@@ -32,7 +32,7 @@ CREATE TABLE transactions (id INTEGER PRIMARY KEY, account_id INTEGER, transacti
 CREATE TABLE transaction_splits (id INTEGER PRIMARY KEY, transaction_id INTEGER,
   line_number INTEGER, category TEXT, transfer_account_id INTEGER,
   transfer_transaction_id INTEGER, memo TEXT, amount TEXT) STRICT;
-CREATE TABLE securities (id INTEGER PRIMARY KEY, name TEXT, symbol TEXT,
+CREATE TABLE securities (id INTEGER PRIMARY KEY, name TEXT, symbol TEXT, security_type TEXT,
   underlying_security_id INTEGER) STRICT;
 CREATE TABLE security_prices (security_id INTEGER, price_date TEXT, price TEXT,
   PRIMARY KEY (security_id, price_date)) STRICT, WITHOUT ROWID;
@@ -122,7 +122,10 @@ def build(path: Path, *, version: str = "96", open_shares: str = "19.00000000") 
         " VALUES (2, ?, ?, ?, ?)",
         [(0, "Groceries", "-50.00", "food"), (1, "Home:Repairs", "-25.00", None)],
     )
-    db.execute("INSERT INTO securities VALUES (?, 'Sample Index Fund', 'SIF', NULL)", (FUND,))
+    db.execute(
+        "INSERT INTO securities VALUES (?, 'Sample Index Fund', 'SIF', 'Mutual Fund', NULL)",
+        (FUND,),
+    )
     db.executemany(
         "INSERT INTO security_prices VALUES (?, ?, ?)",
         [(FUND, "2024-02-02", "20.00000000"), (FUND, "2024-06-03", "11.50000000")],
@@ -270,3 +273,116 @@ def test_a_generated_column_it_reads_is_refused(tmp_path: Path) -> None:
     db.close()
     with pytest.raises(quicken_mac.QuickenFileError, match="computed"):
         quicken_export.read(path)
+
+
+def _change(path: Path, *statements: str) -> Path:
+    db = sqlite3.connect(path)
+    for statement in statements:
+        db.execute(statement)
+    db.commit()
+    db.close()
+    return path
+
+
+def test_metadata_without_key_and_value_is_unsupported(tmp_path: Path) -> None:
+    path = _change(
+        build(tmp_path / "meta.sqlite"),
+        "DROP TABLE metadata",
+        "CREATE TABLE metadata (name TEXT, data TEXT)",
+    )
+    with pytest.raises(quicken_mac.QuickenFileError) as caught:
+        quicken_export.read(path)
+    assert caught.value.code == "unsupported_schema"
+    assert "metadata.key" in str(caught.value)
+
+
+def test_a_file_with_views_and_a_metadata_table_is_not_taken_for_an_export(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "other.sqlite"
+    _change(
+        path,
+        "CREATE TABLE metadata (name TEXT, data TEXT)",
+        "CREATE VIEW v AS SELECT name FROM metadata",
+    )
+    with pytest.raises(quicken_mac.QuickenFileError) as caught:
+        quicken_mac.read(path)
+    assert not caught.value.exporter_database
+    assert "no such column" not in str(caught.value)
+
+
+def test_investment_rows_in_a_banking_account_make_it_an_investment_account(
+    tmp_path: Path,
+) -> None:
+    path = _change(
+        build(tmp_path / "odd.sqlite"),
+        "INSERT INTO investment_transactions (account_id, transaction_id, register_key,"
+        " transaction_date, transaction_type, security_id, shares, cash_basis_leg,"
+        " cash_remainder_leg, cash_transfer_leg)"
+        " VALUES (2, NULL, 1, '2024-07-01', 'Bought', 1, '1.00000000', '-5.00', '0.00', '0.00')",
+    )
+    file = investments.read(path)
+    assert "Pocket Savings" in {a.name for a in file.accounts}
+    assert file.cash["Pocket Savings"][-1] == (date(2024, 7, 1), D("-5.00"))
+    assert quicken_mac.read(path).accounts[1].investment
+
+
+def test_a_null_cash_leg_is_an_unreadable_row_not_zero(tmp_path: Path) -> None:
+    path = _change(
+        build(tmp_path / "null.sqlite"),
+        "UPDATE investment_transactions SET cash_basis_leg = NULL WHERE register_key = 2",
+    )
+    assert investments.read(path).stats["unreadable_rows"] == 1
+
+
+def test_account_names_are_unique(tmp_path: Path) -> None:
+    path = _change(
+        build(tmp_path / "names.sqlite"),
+        "UPDATE accounts SET name = ' Everyday Checking' WHERE id = 4",
+        "INSERT INTO accounts VALUES (5, 'Everyday Checking ', 'Banking', NULL, 0)",
+    )
+    file = quicken_mac.read(path)
+    names = [a.name for a in file.accounts]
+    assert len(set(names)) == len(names) == 5
+    assert file.stats["duplicate_account_names"] == 2
+
+
+def test_in_kind_and_short_actions(tmp_path: Path) -> None:
+    kinds = {
+        "Grant": investments.ADD_SHARES,
+        "Expire": investments.REMOVE_SHARES,
+        "ExercisX": investments.REMOVE_SHARES,
+        "CvrShrt": investments.BUY,
+        "CvrShrtX": investments.BUY,
+        "ShtSellX": investments.SELL,
+    }
+    for number, (kind, action) in enumerate(kinds.items(), 10):
+        path = _change(
+            build(tmp_path / f"{kind}.sqlite"),
+            "INSERT INTO investment_transactions (account_id, transaction_id, register_key,"
+            " transaction_date, transaction_type, security_id, shares, cash_basis_leg,"
+            " cash_remainder_leg, cash_transfer_leg)"
+            f" VALUES (3, NULL, {number}, '2024-07-01', '{kind}', 1, '1.00000000', '0', '0', '0')",
+        )
+        file = investments.read(path)
+        assert file.stats["unknown_action_rows"] == 0
+        change = file.positions[("Sample Brokerage", "Sample Index Fund")].changes[-1]
+        assert change.action == action
+
+
+def test_only_an_espp_follows_its_underlying_splits(tmp_path: Path) -> None:
+    path = _change(
+        build(tmp_path / "espp.sqlite"),
+        "INSERT INTO securities VALUES (2, 'Sample Plan Shares', 'SPS', 'ESPP', 1)",
+        "INSERT INTO securities VALUES (3, 'Sample Option', NULL, 'Emp. Stock Opt.', 1)",
+        "INSERT INTO investment_transactions (account_id, transaction_id, register_key,"
+        " transaction_date, transaction_type, security_id, shares, cash_basis_leg,"
+        " cash_remainder_leg, cash_transfer_leg)"
+        " SELECT 3, NULL, 20 + s, '2024-03-15', 'Added', s, '4.00000000', '0', '0', '0'"
+        " FROM (SELECT 2 AS s UNION SELECT 3)",
+    )
+    file = investments.read(path)
+    espp = file.positions[("Sample Brokerage", "Sample Plan Shares")]
+    option = file.positions[("Sample Brokerage", "Sample Option")]
+    assert [c.action for c in espp.changes] == [investments.ADD_SHARES, investments.SPLIT]
+    assert [c.action for c in option.changes] == [investments.ADD_SHARES]
