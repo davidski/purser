@@ -248,13 +248,24 @@ class TestFailures:
         assert list(closes) == [(date(2024, 6, 10), Decimal("5"))]
         assert 60 in clock.pauses
 
-    def test_a_minute_limit_that_persists_is_asked_again_next_run(self) -> None:
+    def test_a_minute_limit_that_persists_stops_the_run_and_is_asked_again_next_run(
+        self,
+    ) -> None:
+        seen: list[httpx.Request] = []
+
         def handler(request: httpx.Request) -> httpx.Response:
+            seen.append(request)
             return httpx.Response(429, text=MINUTE)
 
+        provider = _provider(handler)
         with pytest.raises(PriceFetchError) as raised:
-            _provider(handler).closes("ACME", date(2024, 6, 10), date(2024, 6, 10))
+            provider.closes("ACME", date(2024, 6, 10), date(2024, 6, 10))
         assert (raised.value.status, raised.value.reason) == (429, "rate limited")
+        assert len(seen) == 2  # the minute's wait, one more try
+        with pytest.raises(PriceFetchError) as again:
+            provider.closes("OTHR", date(2024, 6, 10), date(2024, 6, 10))
+        assert (again.value.symbol, again.value.reason) == ("OTHR", "rate limited")
+        assert len(seen) == 2  # nothing more is asked
 
     def test_after_the_daily_limit_nothing_more_is_asked(self) -> None:
         seen: list[httpx.Request] = []
