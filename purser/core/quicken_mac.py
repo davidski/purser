@@ -659,6 +659,9 @@ class _ReaderConnection(sqlite3.Connection):
     plain_tables: set[str]
     # Opened for the Quicken exporter's database (``_open(exporter=True)``).
     exporter: bool = False
+    # The tables are a Quicken exporter's, with or without views (set by the
+    # catalog check).
+    exporter_database: bool = False
 
 
 def _authorizer(
@@ -870,15 +873,17 @@ def _refuse_what_is_not_a_table(
             raise _unreadable(path, "its catalog is not written the way SQLite writes it")
         catalog.append((kind, name, head))
     views = [name for kind, name, _head in catalog if kind == "view"]
+    tables = {_fold(name) for kind, name, _head in catalog if kind == "table"}
+    if isinstance(connection, _ReaderConnection):
+        connection.exporter_database = tables >= _EXPORTER_TABLES and not tables & {
+            "Z_PRIMARYKEY",
+            "ZTRANSACTION",
+        }
     if views and not exporter:
         error = _unreadable(
             path, f"it defines views ({', '.join(_shown(v) for v in sorted(views)[:3])})"
         )
-        tables = {_fold(name) for kind, name, _head in catalog if kind == "table"}
-        error.exporter_database = tables >= _EXPORTER_TABLES and not tables & {
-            "Z_PRIMARYKEY",
-            "ZTRANSACTION",
-        }
+        error.exporter_database = getattr(connection, "exporter_database", False)
         raise error
     plain: set[str] = getattr(connection, "plain_tables", set())
     present: list[tuple[str, str]] = []
@@ -990,6 +995,12 @@ def _open(
                 connection.execute("BEGIN")
                 _refuse_what_is_not_a_table(path, connection, reads)
                 yield connection, notes
+            except QuickenFileError as exc:
+                # The Mac schema check refused an exporter's database that has
+                # no views: say so, so ``read`` hands it to the exporter reader.
+                if exc.code == "not_quicken" and getattr(connection, "exporter_database", False):
+                    exc.exporter_database = True
+                raise
             except sqlite3.Error as exc:
                 raise _sqlite_error(path, exc) from exc
     except MemoryError as exc:  # SQLite's heap limit, or the process's memory

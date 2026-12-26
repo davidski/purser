@@ -37,6 +37,10 @@ How the tables map:
   export's own cash balance.
 * **Lots**: ``security_open_lots`` gives each position's open shares, the
   check ``FilePosition.lots_agree`` makes against the share changes.
+* **Closes**: ``security_prices``, plus, for a security it quotes too little,
+  the price the export gives its position periods
+  (``investment_position_balance_periods``), on each period's first day, so a
+  holding is valued as the export values it.
 
 Only the exporter's plain tables are read, never its views. The file is opened
 through the Mac reader's hardened ``_open`` (read-only, nothing created beside
@@ -47,6 +51,7 @@ it, nothing the file carries is run, only the tables and columns in
 (``purser.core``).
 """
 
+from bisect import bisect_right
 from collections import defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
@@ -108,6 +113,13 @@ _REQUIRED: dict[str, tuple[str, ...]] = {
         "cash_transfer_leg",
     ),
     "security_open_lots": ("account_id", "security_id", "shares"),
+    "investment_position_balance_periods": (
+        "security_id",
+        "balance_date",
+        "shares",
+        "price",
+        "market_value",
+    ),
 }
 _READS = _REQUIRED
 
@@ -389,7 +401,7 @@ def _load(path: Path, connection: mac.Connection) -> _Tables:
     for row_pk, leg_raw in connection.execute(
         'SELECT "transaction_id", "cash_transfer_leg" FROM "investment_transactions"'
     ):
-        leg = _cents(leg_raw)
+        leg = _leg(leg_raw)
         if row_pk in rows and leg is not None:
             transfer_legs[row_pk] = leg
 
@@ -735,7 +747,7 @@ def _read_investments(path: Path, connection: mac.Connection) -> inv.InvestmentF
         account = tables.accounts.get(account_pk)
         day = _day(when)
         legs = [_leg(b_raw), _leg(m_raw), _leg(t_raw)]
-        if account is None or day is None or any(leg is None for leg in legs):
+        if account is None or day is None:
             stats["unreadable_rows"] += 1
             continue
         basis, remainder, moved = (leg or _ZERO for leg in legs)
@@ -772,7 +784,11 @@ def _read_investments(path: Path, connection: mac.Connection) -> inv.InvestmentF
                 change = inv.ShareChange(day, action or inv.OTHER, shares)
                 position.changes.append(change)
                 stamped[(account.pk, sec_pk)].append((day, order, change))
-        # Cash.
+        # Cash. A NULL leg is no amount: the share change above stands, the
+        # row's cash is what cannot be read.
+        if any(leg is None for leg in legs):
+            stats["unreadable_rows"] += 1
+            continue
         payee = row.payee if row is not None else None
         cat = row.category if row is not None else None
         emitted: list[inv.CashLine] = []
@@ -906,6 +922,45 @@ def _read_investments(path: Path, connection: mac.Connection) -> inv.InvestmentF
             continue
         quotes[label][when] = close
         stats["quotes"] += 1
+    # A security the file quotes too little (a plan's fixed-income fund, an
+    # option) has no close for the days its positions are priced. The export
+    # prices every position period itself: where that price is not the close
+    # in effect (none, or another), it is the close for the period's first day.
+    # Two accounts holding one security on one day can carry prices a rounding
+    # apart (the price is the position's value over its shares), so the larger
+    # position's price is used: it is the more exact.
+    priced: dict[tuple[str, date_type], tuple[Decimal, Decimal]] = {}
+    for sec_pk, begun, shares_raw, price, value in connection.execute(
+        _select("investment_position_balance_periods", ' WHERE "price" IS NOT NULL')
+    ):
+        label = quote_label(sec_pk)
+        when = _day(begun)
+        close = inv.to_price(price)
+        held_shares = inv.to_shares(shares_raw)
+        worth = _cents(value)
+        if (
+            label is None
+            or when is None
+            or close is None
+            or close <= 0
+            or not held_shares
+            or worth is None
+        ):
+            continue
+        if (label, when) not in priced or abs(worth) > priced[(label, when)][0]:
+            priced[(label, when)] = (abs(worth), close)
+    quoted = {label: sorted(by_date.items()) for label, by_date in quotes.items()}
+    latest: dict[str, tuple[date_type, Decimal]] = {}  # the newest close taken from a position
+    for (label, when), (_worth, close) in sorted(priced.items(), key=lambda item: item[0][::-1]):
+        series = quoted.get(label, [])
+        at = bisect_right(series, when, key=lambda point: point[0])
+        in_effect = series[at - 1] if at else None
+        if label in latest and (in_effect is None or latest[label][0] > in_effect[0]):
+            in_effect = latest[label]
+        if in_effect is None or (in_effect[1] != close and in_effect[0] != when):
+            quotes[label][when] = close
+            latest[label] = (when, close)
+            stats["quotes"] += 1
     for label, by_date in quotes.items():
         result.quotes[label] = sorted(by_date.items())
     return result
