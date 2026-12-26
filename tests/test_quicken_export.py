@@ -386,3 +386,89 @@ def test_only_an_espp_follows_its_underlying_splits(tmp_path: Path) -> None:
     option = file.positions[("Sample Brokerage", "Sample Option")]
     assert [c.action for c in espp.changes] == [investments.ADD_SHARES, investments.SPLIT]
     assert [c.action for c in option.changes] == [investments.ADD_SHARES]
+
+
+def test_standalone_reaches_the_exporter_reader(tmp_path: Path) -> None:
+    path = build(tmp_path / "wal.sqlite")
+    db = sqlite3.connect(path)
+    db.execute("PRAGMA journal_mode=WAL")
+    db.close()
+    assert "wal_standalone" in quicken_mac.read(path, standalone=True).notes
+    assert "wal_standalone" in investments.read(path, standalone=True).notes
+    assert "wal_standalone" not in quicken_mac.read(path).notes
+
+
+def test_a_split_ratio_keeps_its_full_precision(tmp_path: Path) -> None:
+    third = "0.3333333333333333"
+    path = _change(
+        build(tmp_path / "third.sqlite"),
+        f"UPDATE investment_transactions SET shares = '{third}'"
+        " WHERE transaction_type = 'StkSplit'",
+    )
+    position = investments.read(path).positions[("Sample Brokerage", "Sample Index Fund")]
+    change = position.changes[2]
+    assert change.ratio == Fraction(Decimal(third))
+
+
+def test_an_espp_replays_the_underlying_split_in_the_registers_order(tmp_path: Path) -> None:
+    rows = ", ".join(
+        f"(3, NULL, {key}, '2024-04-01', 'Added', 2, '4.00000000', '0', '0', '0')"
+        for key in (3, 9)  # the split is key 4: one add comes before it, one after
+    )
+    path = _change(
+        build(tmp_path / "espp.sqlite"),
+        "INSERT INTO securities VALUES (2, 'Sample Plan Shares', 'SPS', 'ESPP', 1)",
+        "INSERT INTO investment_transactions (account_id, transaction_id, register_key,"
+        " transaction_date, transaction_type, security_id, shares, cash_basis_leg,"
+        f" cash_remainder_leg, cash_transfer_leg) VALUES {rows}",
+    )
+    espp = investments.read(path).positions[("Sample Brokerage", "Sample Plan Shares")]
+    assert [(h.on, h.quantity) for h in espp.holdings()] == [(date(2024, 4, 1), D("12"))]
+
+
+def test_several_lines_to_one_account_link_to_its_one_row(tmp_path: Path) -> None:
+    path = _change(
+        build(tmp_path / "fan.sqlite"),
+        # A split row with two lines to savings, and one savings row for both.
+        "INSERT INTO transactions (id, account_id, transaction_date, amount, payee, category,"
+        " transfer_account_id, transfer_transaction_id)"
+        " VALUES (20, 1, '2024-02-10', '-300.00', 'Plan', '--Split--', NULL, NULL),"
+        " (21, 2, '2024-02-10', '300.00', 'Plan', '[Everyday Checking]', 1, 20)",
+        "INSERT INTO transaction_splits (transaction_id, line_number, category,"
+        " transfer_account_id, memo, amount)"
+        " VALUES (20, 0, '[Pocket Savings]', 2, 'one', '-100.00'),"
+        " (20, 1, '[Pocket Savings]', 2, 'two', '-200.00'),"
+        " (20, 2, 'Groceries', NULL, NULL, '0.00')",
+        # The same toward the brokerage, whose side is an investment row.
+        "INSERT INTO transactions (id, account_id, transaction_date, amount, payee, category,"
+        " transfer_account_id, transfer_transaction_id)"
+        " VALUES (22, 1, '2024-02-12', '-70.00', 'Plan', '--Split--', NULL, NULL),"
+        " (23, 3, '2024-02-12', '70.00', 'Plan', '[Everyday Checking]', 1, 22)",
+        "INSERT INTO transaction_splits (transaction_id, line_number, category,"
+        " transfer_account_id, memo, amount)"
+        " VALUES (22, 0, '[Sample Brokerage]', 3, NULL, '-30.00'),"
+        " (22, 1, '[Sample Brokerage]', 3, NULL, '-40.00')",
+        "INSERT INTO investment_transactions (account_id, transaction_id, register_key,"
+        " transaction_date, transaction_type, security_id, shares, cash_basis_leg,"
+        " cash_remainder_leg, cash_transfer_leg)"
+        " VALUES (3, 23, 20, '2024-02-12', 'XIn', NULL, NULL, '0', '0', '70.00')",
+    )
+    source = quicken_mac.read(path)
+    assert source.stats["unlinked_transfers"] == 0
+    assert source.stats["amount_mismatches"] == 0
+    savings = next(t for t in source.transactions["Pocket Savings"] if t.amount == D("300.00"))
+    assert [(ln.amount, ln.transfer_account, ln.memo) for ln in savings.lines] == [
+        (D("100.00"), "Everyday Checking", "one"),
+        (D("200.00"), "Everyday Checking", "two"),
+    ]
+    split = next(t for t in source.transactions["Everyday Checking"] if t.amount == D("-300.00"))
+    assert [ln.transfer_account for ln in split.lines[:2]] == ["Pocket Savings"] * 2
+    cash = [
+        ln
+        for ln in investments.read(path).cash_lines["Sample Brokerage"]
+        if ln.on == date(2024, 2, 12)
+    ]
+    assert [(ln.amount, ln.peer) for ln in cash] == [
+        (D("30.00"), "Everyday Checking"),
+        (D("40.00"), "Everyday Checking"),
+    ]

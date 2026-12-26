@@ -309,6 +309,9 @@ class _Tables:
     # other account, which is not always its register amount (an income row
     # that is paid out has the income as its amount).
     legs: dict[int, Decimal]
+    # Row -> the lines it is read as: the one row on the other side of several
+    # split lines to its account, whose amount is their sum (amount, memo).
+    fan: dict[int, list[tuple[Decimal, str | None]]]
     stats: dict[str, int]
 
 
@@ -382,11 +385,22 @@ def _load(path: Path, connection: mac.Connection) -> _Tables:
             )
         )
 
+    transfer_legs: dict[int, Decimal] = {}
+    for row_pk, leg_raw in connection.execute(
+        'SELECT "transaction_id", "cash_transfer_leg" FROM "investment_transactions"'
+    ):
+        leg = _cents(leg_raw)
+        if row_pk in rows and leg is not None:
+            transfer_legs[row_pk] = leg
+
     # Transfer links. A row points at the other side; a split row's lines do.
-    # A split line the export could not link (two lines to one account) is
-    # linked here when exactly one row of that account points back at the
-    # parent and exactly one line of the parent names that account.
+    # Lines the export could not link (several lines to one account, one row
+    # there) are linked here when exactly one row of that account points back
+    # at the parent: with one such line, as it is; with several, when they add
+    # up to that row's amount, which is then read as one line each (``fan``).
+    # A zero line moves nothing and needs no link.
     edges: set[tuple[int, int]] = set()
+    fan: dict[int, list[tuple[Decimal, str | None]]] = {}
     pointing: dict[tuple[int, int], list[int]] = defaultdict(list)  # (parent, account) -> rows
     for row in rows.values():
         if row.transfer_to is not None and row.transfer_to in rows:
@@ -396,21 +410,28 @@ def _load(path: Path, connection: mac.Connection) -> _Tables:
         for line in lines:
             if line.transfer_to is not None and line.transfer_to in rows:
                 edges.add((parent, line.transfer_to))
-        wanted = [ln for ln in lines if ln.transfer_account is not None and ln.transfer_to is None]
-        for line in wanted:
-            same = [ln for ln in wanted if ln.transfer_account == line.transfer_account]
-            legs = pointing.get((parent, line.transfer_account or 0), [])
-            if len(same) == 1 and len(legs) == 1:
-                line.transfer_to = legs[0]
-                edges.add((parent, legs[0]))
-    transfer_legs: dict[int, Decimal] = {}
-    for row_pk, leg_raw in connection.execute(
-        'SELECT "transaction_id", "cash_transfer_leg" FROM "investment_transactions"'
-    ):
-        leg = _cents(leg_raw)
-        if row_pk in rows and leg is not None:
-            transfer_legs[row_pk] = leg
-    return _Tables(accounts, rows, dict(splits), kinds, edges, transfer_legs, stats)
+        wanted: dict[int, list[_Split]] = defaultdict(list)
+        for line in lines:
+            if line.transfer_account is not None and line.transfer_to is None and line.amount != 0:
+                wanted[line.transfer_account].append(line)
+        for account, group in wanted.items():
+            legs = pointing.get((parent, account), [])
+            if len(legs) != 1:
+                continue
+            other = legs[0]
+            if len(group) > 1 and (
+                other in splits
+                or sum((ln.amount for ln in group), _ZERO)
+                + transfer_legs.get(other, rows[other].amount)
+                != 0
+            ):
+                continue
+            for line in group:
+                line.transfer_to = other
+            edges.add((parent, other))
+            if len(group) > 1:
+                fan[other] = [(-ln.amount, ln.memo) for ln in group]
+    return _Tables(accounts, rows, dict(splits), kinds, edges, transfer_legs, fan, stats)
 
 
 def _peer(tables: _Tables, row: _Row, other: int | None, amount: Decimal) -> _Row | None:
@@ -430,6 +451,8 @@ def _peer(tables: _Tables, row: _Row, other: int | None, amount: Decimal) -> _Ro
         return None
     lines = tables.splits.get(peer.pk)
     if lines is None:
+        if peer.pk in tables.fan:
+            return peer if any(part + amount == 0 for part, _ in tables.fan[peer.pk]) else None
         return peer if tables.legs.get(peer.pk, peer.amount) + amount == 0 else None
     return (
         peer
@@ -448,12 +471,12 @@ def _peer(tables: _Tables, row: _Row, other: int | None, amount: Decimal) -> _Ro
 # ---------------------------------------------------------------------------
 
 
-def read(path: Path) -> mac.QuickenFile:
+def read(path: Path, *, standalone: bool = False) -> mac.QuickenFile:
     """Read a Quicken exporter database as a register file. Raises
     :class:`QuickenFileError` (never a SQLite error) for one that cannot be
     used."""
     path = mac.resolve_path(path)
-    with mac._open(path, reads=_READS, exporter=True) as (connection, notes):
+    with mac._open(path, standalone=standalone, reads=_READS, exporter=True) as (connection, notes):
         _check_schema(path, connection)
         try:
             result = _read(path, connection)
@@ -497,7 +520,7 @@ def _read(path: Path, connection: mac.Connection) -> mac.QuickenFile:
         if xfer == row.account and to is None:
             # To the row's own account: the opening-balance convention.
             return mac.QuickenLine(amount, None, tables.accounts[xfer].name, None, memo)
-        if xfer is not None:
+        if xfer is not None and amount != 0:
             stats["unlinked_transfers"] += 1
         return mac.QuickenLine(amount, cat, None, None, memo)
 
@@ -534,10 +557,11 @@ def _read(path: Path, connection: mac.Connection) -> mac.QuickenFile:
                     for s in parts
                 )
             else:
-                lines = (
-                    line(
-                        row, row.amount, row.category, row.transfer_account, row.transfer_to, None
-                    ),
+                # The one row on the other side of several split lines is read
+                # as one line each, so every transfer has its own other side.
+                lines = tuple(
+                    line(row, amount, row.category, row.transfer_account, row.transfer_to, memo)
+                    for amount, memo in tables.fan.get(row.pk, [(row.amount, None)])
                 )
             if sum((ln.amount for ln in lines), _ZERO) != row.amount:
                 stats["amount_mismatches"] += 1
@@ -579,12 +603,12 @@ def _read(path: Path, connection: mac.Connection) -> mac.QuickenFile:
 # ---------------------------------------------------------------------------
 
 
-def read_investments(path: Path) -> inv.InvestmentFile:
+def read_investments(path: Path, *, standalone: bool = False) -> inv.InvestmentFile:
     """Read the investment side of a Quicken exporter database. Raises
     :class:`QuickenFileError` (never a SQLite error) for one that cannot be
     used."""
     path = mac.resolve_path(path)
-    with mac._open(path, reads=_READS, exporter=True) as (connection, notes):
+    with mac._open(path, standalone=standalone, reads=_READS, exporter=True) as (connection, notes):
         _check_schema(path, connection)
         try:
             result = _read_investments(path, connection)
@@ -645,7 +669,10 @@ def _read_investments(path: Path, connection: mac.Connection) -> inv.InvestmentF
         result.securities[names[pk]] = inv.Security(names[pk], mac.shared_name(path, symbol))
         if isinstance(base, int) and _text(kind) == _ESPP:
             underlying[pk] = base
-    splits: dict[tuple[int, int], list[tuple[date_type, Fraction]]] = defaultdict(list)
+    # Per position, the day and register key of every change, to replay an
+    # ESPP's changes with its underlying's splits in the source's order.
+    splits: dict[tuple[int, int], list[tuple[date_type, int, Fraction]]] = defaultdict(list)
+    stamped: dict[tuple[int, int], list[tuple[date_type, int, inv.ShareChange]]] = defaultdict(list)
 
     def quote_label(pk: Any) -> str | None:
         return names.get(pk)
@@ -683,23 +710,28 @@ def _read_investments(path: Path, connection: mac.Connection) -> inv.InvestmentF
         """Emit a transfer line when ``row`` has an exact peer."""
         if row is None:
             return False
-        peer = _peer(tables, row, row.transfer_to, amount)
-        if peer is None:
+        parts = [part for part, _ in tables.fan.get(row.pk, [])]
+        if sum(parts, _ZERO) != amount:
+            parts = [amount]
+        found = [_peer(tables, row, row.transfer_to, part) for part in parts]
+        if any(peer is None for peer in found):
             return False
-        legs.append(
-            inv.CashLine(
-                day,
-                amount,
-                peer_kind(peer),
-                payee=payee,
-                peer=tables.accounts[peer.account].name,
-                peer_on=peer.day,
+        for part, peer in zip(parts, found, strict=True):
+            assert peer is not None
+            legs.append(
+                inv.CashLine(
+                    day,
+                    part,
+                    peer_kind(peer),
+                    payee=payee,
+                    peer=tables.accounts[peer.account].name,
+                    peer_on=peer.day,
+                )
             )
-        )
         return True
 
     for record in ordered:
-        pk, account_pk, row_pk, _key, when, kind, sec_pk, shares_raw, b_raw, m_raw, t_raw = record
+        pk, account_pk, row_pk, key, when, kind, sec_pk, shares_raw, b_raw, m_raw, t_raw = record
         account = tables.accounts.get(account_pk)
         day = _day(when)
         legs = [_leg(b_raw), _leg(m_raw), _leg(t_raw)]
@@ -721,19 +753,25 @@ def _read_investments(path: Path, connection: mac.Connection) -> inv.InvestmentF
                 (account.name, security), inv.FilePosition(account.name, security)
             )
         action = _ACTIONS.get(kind)
+        order = key if isinstance(key, int) else 0
         # Shares.
         if position is not None:
             if kind == _SPLIT_TYPE:
-                ratio = inv.split_ratio(str(shares), "1")
+                # The ratio is written at full precision: not rounded to shares.
+                ratio = inv.split_ratio(shares_raw, "1")
                 if ratio is not None:
                     stats["split_rows"] += 1
-                    position.changes.append(inv.ShareChange(day, inv.SPLIT, _ZERO, ratio))
-                    splits[(account.pk, sec_pk)].append((day, ratio))
+                    change = inv.ShareChange(day, inv.SPLIT, _ZERO, ratio)
+                    position.changes.append(change)
+                    splits[(account.pk, sec_pk)].append((day, order, ratio))
+                    stamped[(account.pk, sec_pk)].append((day, order, change))
             elif shares != 0:
                 if action is None:
                     stats["unknown_action_rows"] += 1
                 stats["share_rows"] += 1
-                position.changes.append(inv.ShareChange(day, action or inv.OTHER, shares))
+                change = inv.ShareChange(day, action or inv.OTHER, shares)
+                position.changes.append(change)
+                stamped[(account.pk, sec_pk)].append((day, order, change))
         # Cash.
         payee = row.payee if row is not None else None
         cat = row.category if row is not None else None
@@ -821,9 +859,11 @@ def _read_investments(path: Path, connection: mac.Connection) -> inv.InvestmentF
         for sec_pk, parent in underlying.items():
             key = (tables.accounts[account_pk].name, names[sec_pk])
             if parent == base and key in result.positions:
-                changes = result.positions[key].changes
-                changes.extend(inv.ShareChange(d, inv.SPLIT, _ZERO, r) for d, r in found)
-                changes.sort(key=lambda change: change.on)  # stable: a day keeps its order
+                merged = stamped[(account_pk, sec_pk)] + [
+                    (d, k, inv.ShareChange(d, inv.SPLIT, _ZERO, r)) for d, k, r in found
+                ]
+                merged.sort(key=lambda item: item[:2])  # a day keeps the register's order
+                result.positions[key].changes[:] = [change for _d, _k, change in merged]
 
     # The file's own share accounting: the open lots, per position.
     lots: dict[tuple[str, str], Decimal] = defaultdict(lambda: _ZERO)
