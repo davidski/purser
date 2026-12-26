@@ -9,7 +9,7 @@ export default function ImportPage() {
     <div className="space-y-6">
       <PageHeader
         title="Import"
-        subtitle="Bring history in from a Quicken for Mac data file, a QIF file or a bank's CSV export."
+        subtitle="Bring history in from a Quicken for Mac data file, a Quicken exporter SQLite file, a QIF file or a bank's CSV export."
       />
       <Card>
         <ImportFlow />
