@@ -752,6 +752,11 @@ def _fold(name: str) -> str:
     return name.translate(_ASCII_UPPER)
 
 
+# The tables that mark a file as a Quicken exporter's database (folded).
+_EXPORTER_TABLES = frozenset(
+    {"METADATA", "ACCOUNTS", "TRANSACTIONS", "INVESTMENT_TRANSACTIONS", "SECURITY_OPEN_LOTS"}
+)
+
 _ASCII_UPPER = str.maketrans("abcdefghijklmnopqrstuvwxyz", "ABCDEFGHIJKLMNOPQRSTUVWXYZ")
 
 
@@ -835,7 +840,8 @@ def _refuse_what_is_not_a_table(
     still lets no statement read a view, or anything from inside one, and a
     column the reader names (``names`` is then its ``reads``) must not be
     generated. A refusal for views of a file whose tables are an exporter's
-    (a ``metadata`` table, none of Quicken for Mac's) says so
+    (its ``metadata``, ``accounts``, ``transactions``, ``investment_transactions`` and
+    ``security_open_lots`` tables, none of Quicken for Mac's) says so
     (``QuickenFileError.exporter_database``), from the catalog alone."""
     exporter = getattr(connection, "exporter", False)
     catalog: list[tuple[str, str, list[str]]] = []
@@ -869,7 +875,7 @@ def _refuse_what_is_not_a_table(
             path, f"it defines views ({', '.join(_shown(v) for v in sorted(views)[:3])})"
         )
         tables = {_fold(name) for kind, name, _head in catalog if kind == "table"}
-        error.exporter_database = "METADATA" in tables and not tables & {
+        error.exporter_database = tables >= _EXPORTER_TABLES and not tables & {
             "Z_PRIMARYKEY",
             "ZTRANSACTION",
         }

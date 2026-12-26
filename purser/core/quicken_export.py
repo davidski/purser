@@ -92,7 +92,7 @@ _REQUIRED: dict[str, tuple[str, ...]] = {
         "memo",
         "amount",
     ),
-    "securities": ("id", "name", "symbol", "underlying_security_id"),
+    "securities": ("id", "name", "symbol", "security_type", "underlying_security_id"),
     "security_prices": ("security_id", "price_date", "price"),
     "investment_transactions": (
         "id",
@@ -121,10 +121,16 @@ _ACTIONS: dict[str, str] = {
     "Sold": inv.SELL,
     "SoldX": inv.SELL,
     "ShtSell": inv.SELL,
+    "ShtSellX": inv.SELL,
+    "CvrShrt": inv.BUY,
+    "CvrShrtX": inv.BUY,
     "Added": inv.ADD_SHARES,
     "Vest": inv.ADD_SHARES,
+    "Grant": inv.ADD_SHARES,
     "Removed": inv.REMOVE_SHARES,
     "Exercise": inv.REMOVE_SHARES,
+    "ExercisX": inv.REMOVE_SHARES,
+    "Expire": inv.REMOVE_SHARES,
     "ReinvDiv": inv.REINVEST,
     "ReinvInt": inv.REINVEST,
     "ReinvLg": inv.REINVEST,
@@ -132,6 +138,8 @@ _ACTIONS: dict[str, str] = {
     "ReinvMd": inv.REINVEST,
 }
 _SPLIT_TYPE = "StkSplit"
+# Only an ESPP security's shares follow the splits of its underlying stock.
+_ESPP = "ESPP"
 # Cash-only rows that are income (the rest are other cash rows).
 _INCOME_TYPES = frozenset(
     {
@@ -178,6 +186,12 @@ def _cents(value: Any) -> Decimal | None:
     return mac.to_cents(value)
 
 
+def _leg(value: Any) -> Decimal | None:
+    """A cash leg, which is NULL when the register row was not extracted: that
+    is no amount, not zero (``to_cents`` reads NULL as zero)."""
+    return None if value is None else mac.to_cents(value)
+
+
 def _unsupported(path: Path, what: str) -> QuickenFileError:
     return QuickenFileError(
         "unsupported_schema",
@@ -198,6 +212,8 @@ def _select(table: str, order: str = "") -> str:
 
 def _check_schema(path: Path, connection: mac.Connection) -> dict[str, set[str]]:
     columns = mac.table_columns(connection, _REQUIRED)
+    if not {"key", "value"} <= columns.get("metadata", set()):
+        raise _unsupported(path, "metadata.key or metadata.value is missing")
     missing = [
         f"{table}.{column}" if table in columns else table
         for table, needed in _REQUIRED.items()
@@ -233,10 +249,8 @@ class _Account:
     kind: str | None
     subtype: str | None
     closed: bool
-
-    @property
-    def investing(self) -> bool:
-        return self.kind == _INVESTING
+    # Typed Investing, or holding investment rows (as the Mac reader reads it).
+    investing: bool
 
     @property
     def quicken_type(self) -> str:
@@ -245,7 +259,7 @@ class _Account:
     @property
     def suggested(self) -> str | None:
         kind = self.kind
-        if kind == _INVESTING:
+        if self.investing:
             return "brokerage"
         if kind == "Banking":
             return "savings" if self.subtype == "Savings" else "checking"
@@ -301,11 +315,19 @@ class _Tables:
 def _load(path: Path, connection: mac.Connection) -> _Tables:
     stats: dict[str, int] = defaultdict(int)
     accounts: dict[int, _Account] = {}
-    for pk, name, kind, subtype, closed in connection.execute(
-        _select("accounts", ' ORDER BY "id"')
-    ):
-        label = mac.shared_name(path, name) or f"Account {pk}"
-        accounts[pk] = _Account(pk, label, _text(kind), _text(subtype), bool(closed))
+    holders = {
+        r[0] for r in connection.execute('SELECT "account_id" FROM "investment_transactions"')
+    }
+    account_rows = list(connection.execute(_select("accounts", ' ORDER BY "id"')))
+    labels = mac._unique_names([(r[0], mac.shared_name(path, r[1])) for r in account_rows])
+    stats["duplicate_account_names"] = sum(
+        1 for r in account_rows if _text(r[1]) is not None and labels[r[0]] != _text(r[1])
+    )
+    for pk, _name, kind, subtype, closed in account_rows:
+        investing = _text(kind) == _INVESTING or pk in holders
+        accounts[pk] = _Account(
+            pk, str(labels[pk]), _text(kind), _text(subtype), bool(closed), investing
+        )
 
     kinds: dict[str, str] = {}
     for count, (name, is_income) in enumerate(connection.execute(_select("categories")), 1):
@@ -435,7 +457,7 @@ def read(path: Path) -> mac.QuickenFile:
         _check_schema(path, connection)
         try:
             result = _read(path, connection)
-        except (ValueError, TypeError, ArithmeticError) as exc:
+        except (ValueError, TypeError, ArithmeticError, LookupError) as exc:
             raise mac._wrong_kind(path) from exc
     result.notes = set(notes)
     return result
@@ -455,7 +477,7 @@ def _read(path: Path, connection: mac.Connection) -> mac.QuickenFile:
         "transfer_categories": 0,
         "amount_mismatches": 0,
         "unknown_account_types": 0,
-        "duplicate_account_names": 0,
+        "duplicate_account_names": tables.stats["duplicate_account_names"],
         "off_noon_dates": 0,
         "unreadable_rows": tables.stats["unreadable_rows"],
     }
@@ -566,7 +588,7 @@ def read_investments(path: Path) -> inv.InvestmentFile:
         _check_schema(path, connection)
         try:
             result = _read_investments(path, connection)
-        except (ValueError, TypeError, ArithmeticError) as exc:
+        except (ValueError, TypeError, ArithmeticError, LookupError) as exc:
             raise mac._wrong_kind(path) from exc
     result.notes = set(notes)
     return result
@@ -619,9 +641,9 @@ def _read_investments(path: Path, connection: mac.Connection) -> inv.InvestmentF
     security_rows = list(connection.execute(_select("securities", ' ORDER BY "id"')))
     names = _unique([(r[0], mac.shared_name(path, r[1])) for r in security_rows], "Security")
     underlying: dict[int, int] = {}
-    for pk, _name, symbol, base in security_rows:
+    for pk, _name, symbol, kind, base in security_rows:
         result.securities[names[pk]] = inv.Security(names[pk], mac.shared_name(path, symbol))
-        if isinstance(base, int):
+        if isinstance(base, int) and _text(kind) == _ESPP:
             underlying[pk] = base
     splits: dict[tuple[int, int], list[tuple[date_type, Fraction]]] = defaultdict(list)
 
@@ -646,7 +668,7 @@ def _read_investments(path: Path, connection: mac.Connection) -> inv.InvestmentF
 
     cash: dict[int, dict[date_type, Decimal]] = defaultdict(lambda: defaultdict(lambda: _ZERO))
 
-    def emit(account: _Account, item: inv.CashLine) -> None:
+    def add_line(account: _Account, item: inv.CashLine) -> None:
         result.cash_lines[account.name].append(item)
         cash[account.pk][item.on] += item.amount
 
@@ -680,7 +702,7 @@ def _read_investments(path: Path, connection: mac.Connection) -> inv.InvestmentF
         pk, account_pk, row_pk, _key, when, kind, sec_pk, shares_raw, b_raw, m_raw, t_raw = record
         account = tables.accounts.get(account_pk)
         day = _day(when)
-        legs = [_cents(b_raw), _cents(m_raw), _cents(t_raw)]
+        legs = [_leg(b_raw), _leg(m_raw), _leg(t_raw)]
         if account is None or day is None or any(leg is None for leg in legs):
             stats["unreadable_rows"] += 1
             continue
@@ -760,7 +782,7 @@ def _read_investments(path: Path, connection: mac.Connection) -> inv.InvestmentF
         if moved != 0 and not transfer(account, row, day, moved, emitted, payee):
             emitted.append(inv.CashLine(day, moved, inv.CASH_ROW, category=cat, payee=payee))
         for item in emitted:
-            emit(account, item)
+            add_line(account, item)
 
     # The account's other register rows: opening balances, rewards, fees.
     for row in tables.rows.values():
@@ -781,7 +803,7 @@ def _read_investments(path: Path, connection: mac.Connection) -> inv.InvestmentF
                 )
             )
         for item in emitted:
-            emit(account, item)
+            add_line(account, item)
 
     # Cash of every account: the investment ones from their lines, the rest
     # from their register rows.
@@ -793,8 +815,8 @@ def _read_investments(path: Path, connection: mac.Connection) -> inv.InvestmentF
             (day, amount) for day, amount in by_day.items() if amount != 0
         )
 
-    # An ESPP or option security's shares follow the splits of the stock it is
-    # based on in the same account.
+    # An ESPP security's shares follow the splits of the stock it is based on
+    # in the same account (an option's do not).
     for (account_pk, base), found in splits.items():
         for sec_pk, parent in underlying.items():
             key = (tables.accounts[account_pk].name, names[sec_pk])
