@@ -522,3 +522,34 @@ def test_several_lines_to_one_account_link_to_its_one_row(tmp_path: Path) -> Non
         (D("30.00"), "Everyday Checking"),
         (D("40.00"), "Everyday Checking"),
     ]
+
+
+def test_quicken_internal_categories_keep_their_name_without_the_underscore(
+    tmp_path: Path,
+) -> None:
+    # Row 5 (checking, +500) and row 13 (brokerage cash row, +5) take internal
+    # names; "Rewards" exists as well as "_Rewards", so the internal one must
+    # not collapse into it.
+    path = _change(
+        build(tmp_path / "internal.sqlite"),
+        "INSERT INTO categories (name, is_income) VALUES ('_401EmployerContrib', 1)",
+        "INSERT INTO categories (name, is_income) VALUES ('_Rewards', 1)",
+        "UPDATE transactions SET category = '_401EmployerContrib' WHERE id = 5",
+        "UPDATE transactions SET category = '_Rewards' WHERE id = 13",
+        "UPDATE transaction_splits SET category = '_Rewards' WHERE category = 'Groceries'",
+    )
+    source = quicken_mac.read(path)
+    assert source.category_kinds["401EmployerContrib"] == "income"
+    assert source.category_kinds["Rewards"] == "income"
+    assert source.category_kinds["Rewards (internal)"] == "income"
+    assert not [k for k in source.category_kinds if k.startswith("_")]
+    checking = source.transactions["Everyday Checking"]
+    assert checking[3].lines[0].category == "401EmployerContrib"
+    assert checking[1].lines[0].category == "Rewards (internal)"
+    lines = investments.read(path).cash_lines["Sample Brokerage"]
+    assert [ln.category for ln in lines if ln.kind == investments.CASH_ROW] == [
+        "Rewards (internal)"
+    ]
+    # Still not categories: the split placeholder and a transfer's account name.
+    assert checking[1].lines[0].category != "--Split--"
+    assert checking[2].lines[0].category is None

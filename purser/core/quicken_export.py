@@ -344,18 +344,38 @@ def _load(path: Path, connection: mac.Connection) -> _Tables:
             pk, str(labels[pk]), _text(kind), _text(subtype), bool(closed), investing
         )
 
+    internal: dict[str, str | None] = {}  # Quicken's own ``_Name`` -> its category name
     kinds: dict[str, str] = {}
+    table: list[tuple[str, Any]] = []
     for count, (name, is_income) in enumerate(connection.execute(_select("categories")), 1):
         mac.too_many_categories(path, count)
-        path_name = mac.shared_name(path, name)
-        if path_name is not None and is_income in (0, 1):
-            kinds[path_name] = "income" if is_income else "expense"
+        table.append((mac.shared_name(path, name) or "", is_income))
+    taken = {n for n, _ in table if n and n[0] != "_"}
 
     def category(value: Any) -> str | None:
         # Not a category: a split's placeholder, a transfer's bracketed account
-        # name, Quicken's own internal names (``_IntInc``).
+        # name. Quicken's own ``_IntInc`` keeps its name without the
+        # underscores (Purser's path label drops them anyway); a name that
+        # then equals another category's gets " (internal)" so the two stay
+        # apart.
         text = mac.shared_name(path, value)
-        return None if text is None or text == "--Split--" or text[0] in "[_" else text
+        if text is None or text == "--Split--" or text[0] == "[":
+            return None
+        if text[0] != "_":
+            return text
+        if text not in internal:
+            name: str | None = text.lstrip("_")
+            while name and name in taken:
+                name += " (internal)"
+            if name:
+                taken.add(name)
+            internal[text] = name or None
+        return internal[text]
+
+    for name, is_income in sorted(table):  # sorted: the same names on every read
+        shown = category(name) if name else None
+        if shown is not None and is_income in (0, 1):
+            kinds[shown] = "income" if is_income else "expense"
 
     rows: dict[int, _Row] = {}
     for record in connection.execute(_select("transactions", ' ORDER BY "transaction_date", "id"')):
