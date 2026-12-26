@@ -172,6 +172,17 @@ _INCOME_TYPES = frozenset(
     }
 )
 
+# Investment ``transaction_type`` -> the Quicken category it is income to.
+# Quicken applies these from the action and stores none on the row; a row
+# with a category of its own keeps it.
+_ACTION_CATEGORIES: dict[str, str] = {
+    **dict.fromkeys(("Div", "DivX", "ReinvDiv"), "_DivInc"),
+    **dict.fromkeys(("IntInc", "IntIncX", "ReinvInt"), "_IntInc"),
+    **dict.fromkeys(("CGLong", "CGLongX", "ReinvLg"), "_LT CapGnDst"),
+    **dict.fromkeys(("CGShort", "CGShortX", "ReinvSh"), "_ST CapGnDst"),
+    **dict.fromkeys(("CGMid", "CGMidX", "ReinvMd"), "_MT CapGnDst"),
+}
+
 _ZERO = Decimal(0)
 # Below this many shares the export lists no open lot.
 _DUST = Decimal("0.000001")
@@ -325,6 +336,8 @@ class _Tables:
     # split lines to its account, whose amount is their sum (amount, memo).
     fan: dict[int, list[tuple[Decimal, str | None]]]
     stats: dict[str, int]
+    # Investment ``transaction_type`` -> its category name, as ``category`` reads it.
+    action_categories: dict[str, str | None]
 
 
 def _load(path: Path, connection: mac.Connection) -> _Tables:
@@ -376,6 +389,10 @@ def _load(path: Path, connection: mac.Connection) -> _Tables:
         shown = category(name) if name else None
         if shown is not None and is_income in (0, 1):
             kinds[shown] = "income" if is_income else "expense"
+    action_categories = {kind: category(name) for kind, name in _ACTION_CATEGORIES.items()}
+    for shown in action_categories.values():
+        if shown is not None:
+            kinds.setdefault(shown, "income")
 
     rows: dict[int, _Row] = {}
     for record in connection.execute(_select("transactions", ' ORDER BY "transaction_date", "id"')):
@@ -463,7 +480,9 @@ def _load(path: Path, connection: mac.Connection) -> _Tables:
             edges.add((parent, other))
             if len(group) > 1:
                 fan[other] = [(-ln.amount, ln.memo) for ln in group]
-    return _Tables(accounts, rows, dict(splits), kinds, edges, transfer_legs, fan, stats)
+    return _Tables(
+        accounts, rows, dict(splits), kinds, edges, transfer_legs, fan, stats, action_categories
+    )
 
 
 def _peer(tables: _Tables, row: _Row, other: int | None, amount: Decimal) -> _Row | None:
@@ -811,6 +830,8 @@ def _read_investments(path: Path, connection: mac.Connection) -> inv.InvestmentF
             continue
         payee = row.payee if row is not None else None
         cat = row.category if row is not None else None
+        if cat is None:
+            cat = tables.action_categories.get(kind)
         emitted: list[inv.CashLine] = []
         moves_shares = position is not None and (kind == _SPLIT_TYPE or shares != 0)
         if action == inv.REINVEST and moves_shares:

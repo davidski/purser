@@ -553,3 +553,19 @@ def test_quicken_internal_categories_keep_their_name_without_the_underscore(
     # Still not categories: the split placeholder and a transfer's account name.
     assert checking[1].lines[0].category != "--Split--"
     assert checking[2].lines[0].category is None
+
+
+def test_investment_income_takes_quickens_category_from_its_action(tmp_path: Path) -> None:
+    # Row 9 is a ReinvDiv with no category: Quicken files it under _DivInc.
+    path = _change(
+        build(tmp_path / "divinc.sqlite"),
+        "INSERT INTO categories (name, is_income) VALUES ('_DivInc', 1)",
+    )
+    lines = investments.read(path).cash_lines["Sample Brokerage"]
+    income = [ln for ln in lines if ln.kind == investments.CASH_INCOME]
+    assert [(ln.amount, ln.category) for ln in income] == [(Decimal("10.00"), "DivInc")]
+    assert quicken_mac.read(path).category_kinds["DivInc"] == "income"
+    # A category on the row itself wins.
+    path = _change(path, "UPDATE transactions SET category = 'Groceries' WHERE id = 9")
+    lines = investments.read(path).cash_lines["Sample Brokerage"]
+    assert [ln.category for ln in lines if ln.kind == investments.CASH_INCOME] == ["Groceries"]
