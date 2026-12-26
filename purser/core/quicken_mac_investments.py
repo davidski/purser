@@ -610,7 +610,7 @@ def read(path: Path, *, standalone: bool = False) -> InvestmentFile:
             raise
     from purser.core import quicken_export
 
-    return quicken_export.read_investments(path)
+    return quicken_export.read_investments(path, standalone=standalone)
 
 
 def _read_file(path: Path, standalone: bool) -> InvestmentFile:

@@ -1184,7 +1184,7 @@ def read(path: Path, *, standalone: bool = False) -> QuickenFile:
             raise
     from purser.core import quicken_export
 
-    return quicken_export.read(path)
+    return quicken_export.read(path, standalone=standalone)
 
 
 def _read_file(path: Path, standalone: bool) -> QuickenFile:
