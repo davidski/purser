@@ -95,7 +95,7 @@ describe("fileProblem", () => {
   it("reads the Quicken preview's codes", () => {
     expect(fileProblem(422, { detail: { code: "damaged", message: "x" } }).title).toBe("The file is damaged");
     expect(fileProblem(422, { detail: { code: "not_a_database", message: "x" } }).title).toBe(
-      "This is not a Quicken for Mac data file",
+      "This is not a Quicken data file",
     );
     expect(fileProblem(503, { detail: "busy" }).title).toBe("Purser could not start reading the file");
   });

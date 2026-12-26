@@ -194,8 +194,8 @@ export function fileProblem(status: number, error: unknown, kind: Kind = "quicke
     case "not_quicken":
     case "not_a_database":
       return {
-        title: "This is not a Quicken for Mac data file",
-        advice: "Choose the file named data inside the .quicken package, or a QIF or CSV file.",
+        title: "This is not a Quicken data file",
+        advice: "Choose the file named data inside the .quicken package, a Quicken exporter .sqlite file, or a QIF or CSV file.",
         detail: message,
       };
     case "unsupported_schema":

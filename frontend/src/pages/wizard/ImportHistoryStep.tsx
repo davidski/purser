@@ -9,7 +9,7 @@ export function ImportHistoryStep({ onDone }: { onDone: () => void }) {
     <Card>
       <CardTitle>Import history (optional)</CardTitle>
       <p className="mb-4 text-sm text-muted-foreground">
-        Bring history in from a Quicken for Mac data file, a QIF file or a bank's CSV export. You can do this later
+        Bring history in from a Quicken for Mac data file, a Quicken exporter SQLite file, a QIF file or a bank's CSV export. You can do this later
         from the Import page.
       </p>
       <ImportFlow onDone={onDone} />
