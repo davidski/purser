@@ -117,6 +117,8 @@ class CreateAccount:
 
     name: str | None = None  # default: the file account's name
     path: str | None = None
+    investment_kind: str | None = None  # default: the file's, else brokerage
+    tax_treatment: str | None = None  # the file's, which goes with its kind only
 
 
 Target = str | CreateAccount | None
@@ -283,11 +285,11 @@ def _mapping(
                     f"cannot create {name!r} at {path}: an account is already there. "
                     "Map the file account to it, or give another path"
                 )
-            out.append(
-                _Mapped(
-                    [known[name]], None, CreateAccount(name=label, path=path), cutoff, cash_cutoff
-                )
+            kind, tax = import_mapping.created_kind(
+                target.investment_kind, known[name].investment_kind, known[name].tax_treatment
             )
+            made = CreateAccount(name=label, path=path, investment_kind=kind, tax_treatment=tax)
+            out.append(_Mapped([known[name]], None, made, cutoff, cash_cutoff))
             continue
         account = ledger_service.resolve_account(session, target)
         if account.is_virtual or account.type != "brokerage":
@@ -2019,7 +2021,16 @@ def _account_view(plan: _AccountPlan) -> dict[str, Any]:
         "file_accounts": plan.names,
         "account": account.path if account is not None else None,
         "will_create": (
-            {"name": create.name, "type": "brokerage", "path": create.path}
+            {
+                "name": create.name,
+                "type": "brokerage",
+                "path": create.path,
+                **(
+                    {"investment_kind": create.investment_kind}
+                    if create.investment_kind is not None
+                    else {}
+                ),
+            }
             if create is not None
             else None
         ),
@@ -2082,6 +2093,7 @@ def _file_accounts(
                 "first_day": min(days) if days else None,
                 "last_day": max(days) if days else None,
                 "suggested_path": suggested_path(file_account.name),
+                "investment_kind": file_account.investment_kind,
                 "plan": views[id(plan)] if plan is not None else None,
             }
         )
@@ -2758,6 +2770,8 @@ def commit(
                 type_="brokerage",
                 path=mapped.create.path,
                 currency=mapped.currency,
+                investment_kind=mapped.create.investment_kind,
+                tax_treatment=mapped.create.tax_treatment,
                 holdings_source="manual",
                 actor_token_id=actor,
             )
@@ -3200,9 +3214,21 @@ def _whole_file_request(
             if created:
                 targets[name] = path
             else:
-                targets[name] = CreateAccount(name=label, path=path)
+                chosen, tax = import_mapping.created_kind(
+                    getattr(target, "investment_kind", None),
+                    source_account.investment_kind,
+                    source_account.tax_treatment,
+                )
+                targets[name] = CreateAccount(
+                    name=label, path=path, investment_kind=chosen, tax_treatment=tax
+                )
                 to_create[name] = qif_import.NewAccount(
-                    name=label, type=kind, path=path, currency=source_account.currency
+                    name=label,
+                    type=kind,
+                    path=path,
+                    currency=source_account.currency,
+                    investment_kind=chosen,
+                    tax_treatment=tax,
                 )
         given = options.account_options.get(name, AccountOptions())
         own[name] = AccountOptions(

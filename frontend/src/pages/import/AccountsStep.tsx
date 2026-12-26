@@ -1,7 +1,7 @@
 import { useId, useState, type ReactNode } from "react";
 import { Badge, Button, Input } from "../../components/ui";
 import { Segmented } from "../../components/Segmented";
-import { accountTypeLabel } from "../../lib/labels";
+import { accountTypeLabel, investmentKindLabel } from "../../lib/labels";
 import { formatDate } from "../../lib/dates";
 import { formatMoney, negateMoney, sumMoney } from "../../lib/money";
 import {
@@ -241,6 +241,7 @@ export function AccountsStep({
       out.push(
         <div key="new" className="mt-0.5 text-xs text-muted-foreground">
           New{path ? <> at <span className="font-mono">{path}</span></> : null}
+          {willCreate?.investment_kind ? <> · {investmentKindLabel(willCreate.investment_kind)}</> : null}
         </div>,
       );
     } else if (account) {

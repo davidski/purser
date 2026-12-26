@@ -7,13 +7,16 @@ added in kind, so the per-day cash and share counts are known by hand. It also
 carries a view and a generated column, as a real export does.
 """
 
+import json
 import sqlite3
 from datetime import date
 from decimal import Decimal
 from fractions import Fraction
 from pathlib import Path
+from typing import Any
 
 import pytest
+from fastapi.testclient import TestClient
 
 from purser.core import quicken_export, quicken_mac
 from purser.core import quicken_mac_investments as investments
@@ -23,7 +26,7 @@ D = Decimal
 SCHEMA = """
 CREATE TABLE metadata (key TEXT PRIMARY KEY, value TEXT) STRICT;
 CREATE TABLE accounts (id INTEGER PRIMARY KEY, name TEXT UNIQUE, account_type TEXT,
-  account_subtype TEXT, is_closed INTEGER) STRICT;
+  account_subtype TEXT, is_closed INTEGER, ira_type TEXT, is_tax_deferred INTEGER) STRICT;
 CREATE TABLE categories (id INTEGER PRIMARY KEY, name TEXT UNIQUE, is_income INTEGER) STRICT;
 CREATE TABLE transactions (id INTEGER PRIMARY KEY, account_id INTEGER, transaction_date TEXT,
   amount TEXT, payee TEXT, memo TEXT, number TEXT, category TEXT, transfer_account_id INTEGER,
@@ -55,7 +58,7 @@ def build(path: Path, *, version: str = "96", open_shares: str = "19.00000000") 
     db.executescript(SCHEMA)
     db.execute("INSERT INTO metadata VALUES ('schema_version', ?)", (version,))
     db.executemany(
-        "INSERT INTO accounts VALUES (?, ?, ?, ?, ?)",
+        "INSERT INTO accounts VALUES (?, ?, ?, ?, ?, NULL, 0)",
         [
             (CHECKING, "Everyday Checking", "Banking", None, 0),
             (SAVINGS, "Pocket Savings", "Banking", "Savings", 0),
@@ -389,7 +392,7 @@ def test_account_names_are_unique(tmp_path: Path) -> None:
     path = _change(
         build(tmp_path / "names.sqlite"),
         "UPDATE accounts SET name = ' Everyday Checking' WHERE id = 4",
-        "INSERT INTO accounts VALUES (5, 'Everyday Checking ', 'Banking', NULL, 0)",
+        "INSERT INTO accounts VALUES (5, 'Everyday Checking ', 'Banking', NULL, 0, NULL, 0)",
     )
     file = quicken_mac.read(path)
     names = [a.name for a in file.accounts]
@@ -569,3 +572,149 @@ def test_investment_income_takes_quickens_category_from_its_action(tmp_path: Pat
     path = _change(path, "UPDATE transactions SET category = 'Groceries' WHERE id = 9")
     lines = investments.read(path).cash_lines["Sample Brokerage"]
     assert [ln.category for ln in lines if ln.kind == investments.CASH_INCOME] == ["Groceries"]
+
+
+# Investment accounts: name, subtype, ira_type, is_tax_deferred, then the kind
+# and the tax treatment the export's own rules give it (None: the kind's own).
+KINDS = [
+    ("Sample Roth 401k", "401(k)", None, 0, "roth_401k", None),
+    ("Sample Plan 401k", "401(k)", None, 0, "401k", None),
+    ("Sample Roth IRA", "IRA", "Roth", 0, "roth_ira", None),
+    ("Sample Trad IRA", "IRA", "Traditional", 0, "traditional_ira", None),
+    # The export's ira_type wins over a name that says otherwise.
+    ("Sample Roth Rollover", "IRA", "Traditional", 0, "traditional_ira", None),
+    ("Sample Roth Conversion", "IRA", "Unspecified", 0, "roth_ira", None),
+    ("Sample Roth Unknown", "IRA", None, 0, "roth_ira", None),
+    ("Sample Rollover IRA", "IRA", "Unspecified", 0, "traditional_ira", None),
+    ("Sample Old IRA", "IRA", None, 0, "traditional_ira", None),
+    ("Sample HSA", "Brokerage", None, 1, "hsa", None),
+    ("Sample Deferred Plan", "Brokerage", None, 1, "other", "tax_deferred"),
+    ("Sample ESPP", "Brokerage", None, 0, "stock_plan", None),
+    ("Sample Stock Options", "Brokerage", None, 0, "stock_plan", None),
+    ("Sample RSU Grants", "Brokerage", None, 0, "stock_plan", None),
+    ("Sample Stock Plan Shares", "Brokerage", None, 0, "stock_plan", None),
+    ("Sample Joint Brokerage", "Brokerage", None, 0, "brokerage", None),
+    ("Sample Untyped", None, None, 0, "brokerage", None),
+]
+
+
+# The group and tax type each kind fills (DESIGN.md "Account kinds and groups").
+GROUPS = {
+    "brokerage": ("brokerage", "taxable"),
+    "stock_plan": ("brokerage", "taxable"),
+    "traditional_ira": ("retirement", "tax_deferred"),
+    "401k": ("retirement", "tax_deferred"),
+    "roth_ira": ("retirement", "tax_free"),
+    "roth_401k": ("retirement", "tax_free"),
+    "hsa": ("other", "tax_free"),
+    "other": ("other", "taxable"),
+}
+
+
+def with_kinds(path: Path) -> Path:
+    db = sqlite3.connect(path)
+    db.executemany(
+        "INSERT INTO accounts VALUES (?, ?, 'Investing', ?, 0, ?, ?)",
+        [(100 + i, n, sub, ira, deferred) for i, (n, sub, ira, deferred, *_) in enumerate(KINDS)],
+    )
+    db.commit()
+    db.close()
+    return path
+
+
+def test_an_investment_accounts_kind_comes_from_its_subtype_ira_type_and_tax_status(
+    tmp_path: Path,
+) -> None:
+    path = with_kinds(build(tmp_path / "kinds.sqlite"))
+    want = {n: (kind, tax) for n, _, _, _, kind, tax in KINDS}
+    register = {a.name: a for a in quicken_mac.read(path).accounts}
+    half = {a.name: a for a in investments.read(path).accounts}
+    for name, expected in want.items():
+        for account in (register[name], half[name]):
+            assert (account.investment_kind, account.tax_treatment) == expected, name
+    # A bank account has no kind; the brokerage of the base export is a plain one.
+    assert register["Everyday Checking"].investment_kind is None
+    assert half["Sample Brokerage"].investment_kind == "brokerage"
+    assert half["Sample Brokerage"].tax_treatment is None
+
+
+def test_an_export_without_ira_type_is_refused(tmp_path: Path) -> None:
+    path = build(tmp_path / "old.sqlite")
+    _change(path, "ALTER TABLE accounts DROP COLUMN ira_type")
+    with pytest.raises(quicken_mac.QuickenFileError, match=r"accounts\.ira_type"):
+        quicken_export.read(path)
+
+
+def kinds_of(client: TestClient) -> dict[str, tuple[str | None, str | None, str | None]]:
+    rows = client.get("/accounts").json()
+    return {
+        r["name"]: (r["investment_kind"], r["investment_group"], r["tax_treatment"]) for r in rows
+    }
+
+
+def test_an_import_creates_investment_accounts_with_the_files_kinds(
+    admin_client: TestClient, tmp_path: Path
+) -> None:
+    path = with_kinds(build(tmp_path / "kinds.sqlite"))
+    names = [n for n, *_ in KINDS]
+    existing = admin_client.post(
+        "/accounts", json={"name": "Existing Roth", "type": "brokerage", "path": "assets.roth"}
+    )
+    assert existing.status_code == 201, existing.text
+    request: dict[str, Any] = {
+        "account_map": {
+            **dict.fromkeys(
+                ("Everyday Checking", "Pocket Savings", "Old Card", "Sample Brokerage")
+            ),
+            **{n: {"create": {}} for n in names if n not in ("Sample Roth IRA", "Sample HSA")},
+            "Sample Roth IRA": "assets.roth",  # mapped: left alone
+            # A person's own kind wins, and takes its own group and tax type.
+            "Sample HSA": {"create": {"investment_kind": "529"}},
+        }
+    }
+
+    def upload(preview: bool) -> Any:
+        with path.open("rb") as handle:
+            return admin_client.post(
+                "/import/quicken/preview" if preview else "/import/quicken",
+                files={"file": ("data", handle, "application/octet-stream")},
+                data={"request": json.dumps(request)},
+            )
+
+    preview = upload(True)
+    assert preview.status_code == 200, preview.text
+    will = {a["name"]: a["will_create"] for a in preview.json()["accounts"]}
+    assert will["Sample Plan 401k"]["investment_kind"] == "401k"
+    assert will["Sample HSA"]["investment_kind"] == "529"
+    assert will["Sample Roth IRA"] is None
+    done = upload(False)
+    assert done.status_code == 200, done.text
+
+    got = kinds_of(admin_client)
+    for name, _, _, _, kind, tax in KINDS:
+        if name in ("Sample Roth IRA", "Sample HSA"):
+            continue
+        group, default_tax = GROUPS[kind]
+        assert got[name] == (kind, group, tax or default_tax), name
+    assert got["Sample HSA"] == ("529", "other", "tax_free")
+    assert got["Existing Roth"] == ("brokerage", "brokerage", "taxable")
+
+
+def test_the_suggested_request_creates_an_investment_account_with_its_kind(
+    admin_client: TestClient, tmp_path: Path
+) -> None:
+    path = _change(
+        build(tmp_path / "kinds.sqlite"),
+        "UPDATE accounts SET account_subtype = 'IRA', ira_type = 'Roth' WHERE id = 3",
+    )
+    with path.open("rb") as handle:
+        preview = admin_client.post(
+            "/import/quicken/preview",
+            files={"file": ("data", handle, "application/octet-stream")},
+            data={"request": json.dumps({"investments": {}})},
+        )
+    assert preview.status_code == 200, preview.text
+    create = preview.json()["suggested_request"]["account_map"]["Sample Brokerage"]["create"]
+    assert create["investment_kind"] == "roth_ira"
+    accounts = {a["file_account"]: a for a in preview.json()["investments"]["accounts"]}
+    assert accounts["Sample Brokerage"]["investment_kind"] == "roth_ira"

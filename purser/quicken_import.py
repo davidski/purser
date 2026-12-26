@@ -181,6 +181,8 @@ def _file_accounts(source: quicken_mac.QuickenFile) -> dict[str, FileAccount]:
             file_type=account.quicken_type,
             currency=account.currency,
             closed=account.closed,
+            investment_kind=account.investment_kind,
+            tax_treatment=account.tax_treatment,
         )
         for account in source.accounts
     }
@@ -1082,11 +1084,7 @@ def preview(
                 "first_date": min(t.date for t in history).isoformat() if history else None,
                 "last_date": max(t.date for t in history).isoformat() if history else None,
                 "skipped": name in mapping.skip,
-                "will_create": (
-                    {"name": new.name, "type": new.type, "path": new.path}
-                    if new is not None
-                    else None
-                ),
+                "will_create": import_mapping.will_create(new),
                 "found_created": mapping.found.get(name),
                 "existing_account": existing_accounts.get(name),
                 "cutoff_check": (

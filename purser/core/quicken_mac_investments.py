@@ -224,6 +224,8 @@ class InvestmentAccount:
     closed: bool
     closed_on: date_type | None
     currency: str
+    investment_kind: str | None = None  # as ``QuickenAccount.investment_kind``
+    tax_treatment: str | None = None
 
 
 @dataclass(frozen=True)

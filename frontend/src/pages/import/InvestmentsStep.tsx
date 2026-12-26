@@ -1,5 +1,6 @@
 import { Badge, Button, Input } from "../../components/ui";
 import { formatDate } from "../../lib/dates";
+import { investmentKindLabel } from "../../lib/labels";
 import { isCreate, selectClass, type AccountOut, type InvestmentAccount, type Preview, type Request } from "./model";
 import { Footer, Notice, count, n } from "./parts";
 
@@ -71,6 +72,13 @@ export function InvestmentsStep({
     });
   const setInvestments = (change: Partial<typeof investments>) =>
     onChange({ ...request, investments: { ...investments, ...change } });
+
+  // The kind a new account gets: the request's, else the file's (the preview's).
+  function kindNote(row: InvestmentAccount): string {
+    const target = request.account_map[row.file_account];
+    const kind = (isCreate(target) ? target.create.investment_kind : null) ?? row.investment_kind;
+    return kind ? ` · ${investmentKindLabel(kind)}` : "";
+  }
 
   function valueOf(row: InvestmentAccount): string {
     const target = request.account_map[row.file_account];
@@ -167,7 +175,7 @@ export function InvestmentsStep({
                       <option value={SKIP}>Leave out</option>
                     </select>
                     <div className="mt-0.5 flex items-center gap-1.5 text-xs text-muted-foreground">
-                      {value === CREATE && "Holdings you enter yourself"}
+                      {value === CREATE && `Holdings you enter yourself${kindNote(row)}`}
                       {value === SKIP && "Transfers into it import as one-sided rows"}
                       {target && (row.suggested_path === target.path ? "Same name" : "Chosen")}
                       {target?.feed_provider && (

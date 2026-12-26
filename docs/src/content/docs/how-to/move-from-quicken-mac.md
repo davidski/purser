@@ -691,7 +691,20 @@ one-sided rows on the register side.
   `investments.price_dates`, `investments.replace_closes` and
   `investments.skip_providers` are described below;
 - `close_closed` closes an emptied investment account too, after both halves
-  have written, once its cash is zero.
+  have written, once its cash is zero;
+- an investment account the request creates gets a **kind** (and with it a
+  group and tax type, see [Balances](../../explanation/balances/)) in its
+  `create` entry's `investment_kind`. From a Quicken exporter database, which
+  says what each account is, the preview proposes it (`will_create`,
+  `investments.accounts[].investment_kind`): a 401(k) is `401k`, or `roth_401k`
+  when its name says Roth; an IRA follows the export's Roth or Traditional
+  setting (its name decides only when the export does not say); a tax-deferred
+  brokerage account is an `hsa` when its name says so, else `other` taxed as
+  tax-deferred; one named for an ESPP, options, RSUs or a stock plan is a
+  `stock_plan`; any other is a `brokerage` account. A Quicken data file does
+  not say, and the account is a brokerage one. Send another
+  `investment_kind` to change it. An account mapped to one Purser already has
+  is left as it is.
 
 The investment half's preview counts what the register half adds to each
 investment account in the same commit (`cash.register_planned`), so its

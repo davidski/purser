@@ -13129,6 +13129,29 @@
       "CreateAccount": {
         "description": "The Purser account to create for a file account at the commit\n(decision 204: nothing is created before it). Every field is optional:\nthe name defaults to the file account's (a file that names no account,\n`__default__`, needs one), the type to the one suggested for it and the\npath to its `suggested_path`. The same request again finds the account\nits first run created.",
         "properties": {
+          "investment_kind": {
+            "anyOf": [
+              {
+                "enum": [
+                  "brokerage",
+                  "stock_plan",
+                  "traditional_ira",
+                  "roth_ira",
+                  "401k",
+                  "roth_401k",
+                  "hsa",
+                  "529",
+                  "other"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "A brokerage (investment) account only: its kind, which fills the account's group and tax type. Default: the kind a Quicken exporter database gives the account, else `brokerage`.",
+            "title": "Investment Kind"
+          },
           "name": {
             "anyOf": [
               {
@@ -20492,6 +20515,17 @@
             ],
             "title": "First Day"
           },
+          "investment_kind": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Investment Kind"
+          },
           "last_day": {
             "anyOf": [
               {
@@ -21614,6 +21648,17 @@
       },
       "InvestmentWillCreate": {
         "properties": {
+          "investment_kind": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Investment Kind"
+          },
           "name": {
             "title": "Name",
             "type": "string"
@@ -49863,6 +49908,17 @@
       },
       "WillCreate": {
         "properties": {
+          "investment_kind": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Investment Kind"
+          },
           "name": {
             "title": "Name",
             "type": "string"
@@ -58656,6 +58712,29 @@
                                   "create": {
                                     "description": "The Purser account to create for a file account at the commit\n(decision 204: nothing is created before it). Every field is optional:\nthe name defaults to the file account's (a file that names no account,\n`__default__`, needs one), the type to the one suggested for it and the\npath to its `suggested_path`. The same request again finds the account\nits first run created.",
                                     "properties": {
+                                      "investment_kind": {
+                                        "anyOf": [
+                                          {
+                                            "enum": [
+                                              "brokerage",
+                                              "stock_plan",
+                                              "traditional_ira",
+                                              "roth_ira",
+                                              "401k",
+                                              "roth_401k",
+                                              "hsa",
+                                              "529",
+                                              "other"
+                                            ],
+                                            "type": "string"
+                                          },
+                                          {
+                                            "type": "null"
+                                          }
+                                        ],
+                                        "description": "A brokerage (investment) account only: its kind, which fills the account's group and tax type. Default: the kind a Quicken exporter database gives the account, else `brokerage`.",
+                                        "title": "Investment Kind"
+                                      },
                                       "name": {
                                         "anyOf": [
                                           {
@@ -59271,6 +59350,29 @@
                                   "create": {
                                     "description": "A brokerage account the import creates, its holdings entered in Purser.",
                                     "properties": {
+                                      "investment_kind": {
+                                        "anyOf": [
+                                          {
+                                            "enum": [
+                                              "brokerage",
+                                              "stock_plan",
+                                              "traditional_ira",
+                                              "roth_ira",
+                                              "401k",
+                                              "roth_401k",
+                                              "hsa",
+                                              "529",
+                                              "other"
+                                            ],
+                                            "type": "string"
+                                          },
+                                          {
+                                            "type": "null"
+                                          }
+                                        ],
+                                        "description": "A brokerage (investment) account only: its kind, which fills the account's group and tax type. Default: the kind a Quicken exporter database gives the account, else `brokerage`.",
+                                        "title": "Investment Kind"
+                                      },
                                       "name": {
                                         "anyOf": [
                                           {
@@ -59708,6 +59810,29 @@
                                   "create": {
                                     "description": "A brokerage account the import creates, its holdings entered in Purser.",
                                     "properties": {
+                                      "investment_kind": {
+                                        "anyOf": [
+                                          {
+                                            "enum": [
+                                              "brokerage",
+                                              "stock_plan",
+                                              "traditional_ira",
+                                              "roth_ira",
+                                              "401k",
+                                              "roth_401k",
+                                              "hsa",
+                                              "529",
+                                              "other"
+                                            ],
+                                            "type": "string"
+                                          },
+                                          {
+                                            "type": "null"
+                                          }
+                                        ],
+                                        "description": "A brokerage (investment) account only: its kind, which fills the account's group and tax type. Default: the kind a Quicken exporter database gives the account, else `brokerage`.",
+                                        "title": "Investment Kind"
+                                      },
                                       "name": {
                                         "anyOf": [
                                           {
@@ -60139,6 +60264,29 @@
                                   "create": {
                                     "description": "The Purser account to create for a file account at the commit\n(decision 204: nothing is created before it). Every field is optional:\nthe name defaults to the file account's (a file that names no account,\n`__default__`, needs one), the type to the one suggested for it and the\npath to its `suggested_path`. The same request again finds the account\nits first run created.",
                                     "properties": {
+                                      "investment_kind": {
+                                        "anyOf": [
+                                          {
+                                            "enum": [
+                                              "brokerage",
+                                              "stock_plan",
+                                              "traditional_ira",
+                                              "roth_ira",
+                                              "401k",
+                                              "roth_401k",
+                                              "hsa",
+                                              "529",
+                                              "other"
+                                            ],
+                                            "type": "string"
+                                          },
+                                          {
+                                            "type": "null"
+                                          }
+                                        ],
+                                        "description": "A brokerage (investment) account only: its kind, which fills the account's group and tax type. Default: the kind a Quicken exporter database gives the account, else `brokerage`.",
+                                        "title": "Investment Kind"
+                                      },
                                       "name": {
                                         "anyOf": [
                                           {

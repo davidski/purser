@@ -9,11 +9,12 @@ pins the DESIGN §7.2 counts contract in code.
 
 from collections.abc import Mapping
 from datetime import date
-from typing import Any, Literal, Self
+from typing import Annotated, Any, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from purser import import_mapping, ledger, qif_import
+from purser.api.accounts import InvestmentKind
 from purser.core import import_overrides as core_overrides
 from purser.core.rules import Direction, MatchMode
 from purser.decimals import PlainDecimal
@@ -60,6 +61,23 @@ class AccountOptions(BaseModel):
     uncleared: UnclearedOlderThan | None = None
 
 
+def is_none(value: object) -> bool:
+    return value is None
+
+
+# Left out of a response while null, so a create entry of any other account
+# type reads as it always did.
+CreateKind = Annotated[
+    InvestmentKind | None,
+    Field(
+        exclude_if=is_none,
+        description="A brokerage (investment) account only: its kind, which fills the "
+        "account's group and tax type. Default: the kind a Quicken exporter database gives "
+        "the account, else `brokerage`.",
+    ),
+]
+
+
 class CreateAccount(BaseModel):
     """The Purser account to create for a file account at the commit
     (decision 204: nothing is created before it). Every field is optional:
@@ -71,6 +89,7 @@ class CreateAccount(BaseModel):
     name: str | None = None
     type: str | None = None
     path: str | None = None
+    investment_kind: CreateKind = None
 
 
 class CreateTarget(BaseModel):
@@ -85,7 +104,10 @@ def service_targets(
     for name, target in account_map.items():
         if isinstance(target, CreateTarget):
             out[name] = import_mapping.CreateAccount(
-                name=target.create.name, type=target.create.type, path=target.create.path
+                name=target.create.name,
+                type=target.create.type,
+                path=target.create.path,
+                investment_kind=target.create.investment_kind,
             )
         else:
             out[name] = target
@@ -467,6 +489,7 @@ class WillCreate(BaseModel):
     name: str
     type: str
     path: str
+    investment_kind: str | None = Field(default=None, exclude_if=is_none)
 
 
 class ExistingAccount(BaseModel):

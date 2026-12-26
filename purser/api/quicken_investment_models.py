@@ -21,6 +21,8 @@ from purser.api.import_models import (
     BalanceOnlyLine,
     BalanceOnlyRow,
     CategoryOverride,
+    CreateKind,
+    is_none,
 )
 from purser.core import quicken_mac_investments
 from purser.models import ApiToken
@@ -35,6 +37,7 @@ class InvestmentCreateAccount(BaseModel):
     path: str | None = Field(
         default=None, description="Its account path; default `assets.<name as a label>`."
     )
+    investment_kind: CreateKind = None
 
 
 class InvestmentCreateTarget(BaseModel):
@@ -121,6 +124,7 @@ class InvestmentWillCreate(BaseModel):
     name: str
     type: str
     path: str
+    investment_kind: str | None = Field(default=None, exclude_if=is_none)
 
 
 class InvestmentConflict(BaseModel):
@@ -317,6 +321,7 @@ class InvestmentFileAccount(BaseModel):
     first_day: date | None
     last_day: date | None
     suggested_path: str | None
+    investment_kind: str | None = None  # what the file says the account is, if it does
     plan: InvestmentAccountPlan | None
 
 
@@ -622,7 +627,9 @@ def _targets(
     for name, target in account_map.items():
         if isinstance(target, InvestmentCreateTarget):
             out[name] = quicken_investments.CreateAccount(
-                name=target.create.name, path=target.create.path
+                name=target.create.name,
+                path=target.create.path,
+                investment_kind=target.create.investment_kind,
             )
         else:
             out[name] = target
