@@ -129,6 +129,10 @@ _TRANSFER = "Transfer"
 
 _SQLITE_MAGIC = b"SQLite format 3\x00"
 
+# What a reader's helpers annotate a connection from ``_open`` as, so that no
+# other module imports ``sqlite3`` (``tests/test_quicken_mac.py`` checks).
+Connection = sqlite3.Connection
+
 # Tables and columns the reader cannot work without.
 _REQUIRED: dict[str, tuple[str, ...]] = {
     "Z_PRIMARYKEY": ("Z_ENT", "Z_NAME", "Z_SUPER"),
@@ -261,6 +265,11 @@ class QuickenFileError(Exception):
     ``damaged`` or ``too_large`` (reading it needed more memory than Purser
     allows, :data:`_HEAP_LIMIT`).
     """
+
+    # Set by the catalog check on the refusal of a file that is the SQLite
+    # database a Quicken exporter writes (see ``purser.core.quicken_export``):
+    # ``read`` of either reader then hands the file to that reader.
+    exporter_database = False
 
     def __init__(self, code: str, message: str) -> None:
         super().__init__(message)
@@ -648,6 +657,8 @@ class _ReaderConnection(sqlite3.Connection):
     read."""
 
     plain_tables: set[str]
+    # Opened for the Quicken exporter's database (``_open(exporter=True)``).
+    exporter: bool = False
 
 
 def _authorizer(
@@ -816,7 +827,17 @@ def _refuse_what_is_not_a_table(
     Only the names found to be plain tables go into the connection's
     ``plain_tables``, the only tables its authorizer lets anything read or
     ask about; then a computed column in them is refused too
-    (``table_xinfo``, which on a plain table compiles nothing)."""
+    (``table_xinfo``, which on a plain table compiles nothing).
+
+    On a connection opened with ``exporter`` (the SQLite database a Quicken
+    exporter writes, ``purser.core.quicken_export``, which defines views and
+    generated columns of its own) they are allowed to exist: the authorizer
+    still lets no statement read a view, or anything from inside one, and a
+    column the reader names (``names`` is then its ``reads``) must not be
+    generated. A refusal for views of a file whose tables are an exporter's
+    (a ``metadata`` table, none of Quicken for Mac's) says so
+    (``QuickenFileError.exporter_database``), from the catalog alone."""
+    exporter = getattr(connection, "exporter", False)
     catalog: list[tuple[str, str, list[str]]] = []
     # NOT INDEXED: the catalog table itself, never an index a file may carry
     # on it (SQLite loads such an index from a file and would answer from
@@ -843,10 +864,16 @@ def _refuse_what_is_not_a_table(
             raise _unreadable(path, "its catalog is not written the way SQLite writes it")
         catalog.append((kind, name, head))
     views = [name for kind, name, _head in catalog if kind == "view"]
-    if views:
-        raise _unreadable(
+    if views and not exporter:
+        error = _unreadable(
             path, f"it defines views ({', '.join(_shown(v) for v in sorted(views)[:3])})"
         )
+        tables = {_fold(name) for kind, name, _head in catalog if kind == "table"}
+        error.exporter_database = "METADATA" in tables and not tables & {
+            "Z_PRIMARYKEY",
+            "ZTRANSACTION",
+        }
+        raise error
     plain: set[str] = getattr(connection, "plain_tables", set())
     present: list[tuple[str, str]] = []
     for name in sorted(names):
@@ -865,10 +892,13 @@ def _refuse_what_is_not_a_table(
         present.append((name, found))
     plain.update(_fold(name) for name, _found in present)
     for name, found in present:
+        wanted = (
+            {_fold(c) for c in names[name]} if exporter and isinstance(names, Mapping) else None
+        )
         computed = [
             str(column[1])
             for column in connection.execute(f'PRAGMA main.table_xinfo("{name}")')
-            if column[6]
+            if column[6] and (wanted is None or _fold(str(column[1])) in wanted)
         ]
         if computed:
             raise _unreadable(
@@ -884,6 +914,7 @@ def _open(
     *,
     standalone: bool = False,
     reads: Mapping[str, Collection[str]] = _READS,
+    exporter: bool = False,
 ) -> Iterator[tuple[sqlite3.Connection, set[str]]]:
     """A read-only connection inside one read transaction, so every table is
     read from the same state, and the notes the way it was opened leaves.
@@ -908,7 +939,8 @@ def _open(
     The store is someone's file, not Purser's, so nothing it carries runs
     (``_harden``): ``reads`` (table -> columns) is all the connection may
     read, and before anything is read each of those names must be a plain
-    table without computed columns (``_refuse_what_is_not_a_table``). Every
+    table without computed columns (``_refuse_what_is_not_a_table``;
+    ``exporter`` relaxes that for the Quicken exporter's own database). Every
     reader of the file opens it here and passes its own ``reads``
     (``purser.core.quicken_mac_investments`` does); none opens SQLite
     itself (``tests/test_quicken_mac.py`` checks)."""
@@ -947,6 +979,8 @@ def _open(
         with closing(connection):
             try:
                 _harden(connection, reads, _time_budget(target))
+                if isinstance(connection, _ReaderConnection):
+                    connection.exporter = exporter
                 connection.execute("BEGIN")
                 _refuse_what_is_not_a_table(path, connection, reads)
                 yield connection, notes
@@ -1137,6 +1171,17 @@ def read(path: Path, *, standalone: bool = False) -> QuickenFile:
     ``standalone``: the file arrived on its own (an upload), without whatever
     sat beside it in the bundle; see :func:`_open`."""
     path = resolve_path(path)
+    try:
+        return _read_file(path, standalone)
+    except QuickenFileError as exc:
+        if not exc.exporter_database:
+            raise
+    from purser.core import quicken_export
+
+    return quicken_export.read(path)
+
+
+def _read_file(path: Path, standalone: bool) -> QuickenFile:
     with _open(path, standalone=standalone) as (connection, notes):
         columns = _columns(connection)
         version = _model_version(connection)

@@ -612,6 +612,17 @@ def read(path: Path, *, standalone: bool = False) -> InvestmentFile:
     ``standalone``: the file arrived on its own (an upload), without whatever
     sat beside it in the bundle; see ``purser.core.quicken_mac._open``."""
     path = resolve_path(path)
+    try:
+        return _read_file(path, standalone)
+    except QuickenFileError as exc:
+        if not exc.exporter_database:
+            raise
+    from purser.core import quicken_export
+
+    return quicken_export.read_investments(path)
+
+
+def _read_file(path: Path, standalone: bool) -> InvestmentFile:
     with _open(path, standalone=standalone, reads=_READS) as (connection, notes):
         columns = _columns(connection)
         version = _model_version(connection)

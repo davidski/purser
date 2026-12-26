@@ -1,0 +1,272 @@
+"""The Quicken exporter database reader (``purser.core.quicken_export``): a
+small export-shaped SQLite file built here from SQL, with invented names.
+
+The file holds a split, a transfer whose two sides are dated differently, an
+opening balance, a buy, a reinvested dividend, a stock split, a sale and shares
+added in kind, so the per-day cash and share counts are known by hand. It also
+carries a view and a generated column, as a real export does.
+"""
+
+import sqlite3
+from datetime import date
+from decimal import Decimal
+from fractions import Fraction
+from pathlib import Path
+
+import pytest
+
+from purser.core import quicken_export, quicken_mac
+from purser.core import quicken_mac_investments as investments
+
+D = Decimal
+
+SCHEMA = """
+CREATE TABLE metadata (key TEXT PRIMARY KEY, value TEXT) STRICT;
+CREATE TABLE accounts (id INTEGER PRIMARY KEY, name TEXT UNIQUE, account_type TEXT,
+  account_subtype TEXT, is_closed INTEGER) STRICT;
+CREATE TABLE categories (id INTEGER PRIMARY KEY, name TEXT UNIQUE, is_income INTEGER) STRICT;
+CREATE TABLE transactions (id INTEGER PRIMARY KEY, account_id INTEGER, transaction_date TEXT,
+  amount TEXT, payee TEXT, memo TEXT, number TEXT, category TEXT, transfer_account_id INTEGER,
+  transfer_transaction_id INTEGER, cleared TEXT,
+  amount_cents INTEGER GENERATED ALWAYS AS (CAST(ROUND(amount * 100) AS INTEGER)) VIRTUAL) STRICT;
+CREATE TABLE transaction_splits (id INTEGER PRIMARY KEY, transaction_id INTEGER,
+  line_number INTEGER, category TEXT, transfer_account_id INTEGER,
+  transfer_transaction_id INTEGER, memo TEXT, amount TEXT) STRICT;
+CREATE TABLE securities (id INTEGER PRIMARY KEY, name TEXT, symbol TEXT,
+  underlying_security_id INTEGER) STRICT;
+CREATE TABLE security_prices (security_id INTEGER, price_date TEXT, price TEXT,
+  PRIMARY KEY (security_id, price_date)) STRICT, WITHOUT ROWID;
+CREATE TABLE investment_transactions (id INTEGER PRIMARY KEY, account_id INTEGER,
+  transaction_id INTEGER, register_key INTEGER, transaction_date TEXT, transaction_type TEXT,
+  security_id INTEGER, shares TEXT, cash_basis_leg TEXT, cash_remainder_leg TEXT,
+  cash_transfer_leg TEXT) STRICT;
+CREATE TABLE security_open_lots (account_id INTEGER, security_id INTEGER, shares TEXT) STRICT;
+CREATE VIEW unpaired_transfers AS SELECT id FROM transactions WHERE transfer_transaction_id IS NULL;
+"""
+
+CHECKING, SAVINGS, BROKERAGE, CARD = 1, 2, 3, 4
+FUND = 1
+
+
+def build(path: Path, *, version: str = "96", open_shares: str = "19.00000000") -> Path:
+    db = sqlite3.connect(path)
+    db.executescript(SCHEMA)
+    db.execute("INSERT INTO metadata VALUES ('schema_version', ?)", (version,))
+    db.executemany(
+        "INSERT INTO accounts VALUES (?, ?, ?, ?, ?)",
+        [
+            (CHECKING, "Everyday Checking", "Banking", None, 0),
+            (SAVINGS, "Pocket Savings", "Banking", "Savings", 0),
+            (BROKERAGE, "Sample Brokerage", "Investing", "Brokerage", 0),
+            (CARD, "Old Card", "Credit Card", None, 1),
+        ],
+    )
+    db.executemany(
+        "INSERT INTO categories (name, is_income) VALUES (?, ?)",
+        [("Groceries", 0), ("Home:Repairs", 0), ("Salary", 1), ("Rewards", 1)],
+    )
+    # id, account, date, amount, payee, category, transfer account, transfer row, cleared
+    rows = [
+        (
+            1,
+            CHECKING,
+            "2024-01-01",
+            "1000.00",
+            "Opening Balance",
+            "[Everyday Checking]",
+            CHECKING,
+            None,
+            "R",
+        ),
+        (2, CHECKING, "2024-01-05", "-75.00", "Corner Store", "--Split--", None, None, "c"),
+        (3, CHECKING, "2024-01-10", "-200.00", "Move", "[Pocket Savings]", SAVINGS, 4, None),
+        (4, SAVINGS, "2024-01-12", "200.00", "Move", "[Everyday Checking]", CHECKING, 3, None),
+        (5, CHECKING, "2024-01-15", "500.00", "Acme Payroll", "Salary", None, None, "R"),
+        (
+            6,
+            CHECKING,
+            "2024-01-31",
+            "-1000.00",
+            "To brokerage",
+            "[Sample Brokerage]",
+            BROKERAGE,
+            7,
+            None,
+        ),
+        (
+            7,
+            BROKERAGE,
+            "2024-02-01",
+            "1000.00",
+            "To brokerage",
+            "[Everyday Checking]",
+            CHECKING,
+            6,
+            None,
+        ),
+        (8, BROKERAGE, "2024-02-02", "-200.00", None, None, None, None, None),
+        (9, BROKERAGE, "2024-03-01", "10.00", None, None, None, None, None),
+        (10, BROKERAGE, "2024-04-01", "0.00", None, None, None, None, None),
+        (11, BROKERAGE, "2024-05-01", "80.00", None, None, None, None, None),
+        (12, BROKERAGE, "2024-06-01", "30.00", None, None, None, None, None),
+        (13, BROKERAGE, "2024-06-15", "5.00", "Card rewards", "Rewards", None, None, None),
+    ]
+    db.executemany(
+        "INSERT INTO transactions (id, account_id, transaction_date, amount, payee,"
+        " category, transfer_account_id, transfer_transaction_id, cleared)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        rows,
+    )
+    db.executemany(
+        "INSERT INTO transaction_splits (transaction_id, line_number, category, amount, memo)"
+        " VALUES (2, ?, ?, ?, ?)",
+        [(0, "Groceries", "-50.00", "food"), (1, "Home:Repairs", "-25.00", None)],
+    )
+    db.execute("INSERT INTO securities VALUES (?, 'Sample Index Fund', 'SIF', NULL)", (FUND,))
+    db.executemany(
+        "INSERT INTO security_prices VALUES (?, ?, ?)",
+        [(FUND, "2024-02-02", "20.00000000"), (FUND, "2024-06-03", "11.50000000")],
+    )
+    # account row, register key, date, type, shares, basis leg, remainder leg, transfer leg
+    trades = [
+        (7, 1, "2024-02-01", "XIn", None, "0.00", "0.00", "1000.00"),
+        (8, 2, "2024-02-02", "Bought", "10.00000000", "-200.00", "0.00", "0.00"),
+        (9, 3, "2024-03-01", "ReinvDiv", "0.50000000", "-10.00", "10.00", "0.00"),
+        (10, 4, "2024-04-01", "StkSplit", "2", "0.00", "0.00", "0.00"),
+        (11, 5, "2024-05-01", "Sold", "-5.00000000", "60.00", "20.00", "0.00"),
+        (12, 6, "2024-06-01", "Added", "3.00000000", "-30.00", "0.00", "30.00"),
+    ]
+    db.executemany(
+        "INSERT INTO investment_transactions (account_id, transaction_id, register_key,"
+        " transaction_date, transaction_type, security_id, shares, cash_basis_leg,"
+        " cash_remainder_leg, cash_transfer_leg) VALUES (3, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        [
+            (r, k, d, t, None if t == "XIn" else FUND, s, b, m, x)
+            for r, k, d, t, s, b, m, x in trades
+        ],
+    )
+    db.execute("INSERT INTO security_open_lots VALUES (3, ?, ?)", (FUND, open_shares))
+    db.commit()
+    db.close()
+    return path
+
+
+@pytest.fixture
+def export(tmp_path: Path) -> Path:
+    return build(tmp_path / "export.sqlite")
+
+
+def test_register(export: Path) -> None:
+    source = quicken_mac.read(export)  # dispatched from the Mac reader
+    assert [a.name for a in source.accounts] == [
+        "Everyday Checking",
+        "Pocket Savings",
+        "Sample Brokerage",
+        "Old Card",
+    ]
+    by_name = {a.name: a for a in source.accounts}
+    assert by_name["Pocket Savings"].suggested_type == "savings"
+    assert by_name["Sample Brokerage"].investment
+    assert by_name["Old Card"].closed and by_name["Old Card"].suggested_type == "credit_card"
+    assert source.category_kinds["Salary"] == "income"
+    assert source.category_kinds["Home:Repairs"] == "expense"
+
+    checking = source.transactions["Everyday Checking"]
+    opening, split, out, salary, to_brokerage = checking
+    assert opening.kind == "opening" and opening.reconciled and opening.amount == D("1000.00")
+    assert [(ln.category, ln.amount) for ln in split.lines] == [
+        ("Groceries", D("-50.00")),
+        ("Home:Repairs", D("-25.00")),
+    ]
+    assert split.cleared and not split.reconciled
+    assert salary.lines[0].category == "Salary" and salary.reconciled
+    # A transfer whose two sides carry different dates keeps the other date.
+    assert out.lines[0].transfer_account == "Pocket Savings"
+    assert out.lines[0].peer_date == date(2024, 1, 12)
+    assert source.transactions["Pocket Savings"][0].lines[0].peer_date == date(2024, 1, 10)
+    assert to_brokerage.lines[0].transfer_account == "Sample Brokerage"
+    assert source.stats["linked_transfers"] == 3 and source.stats["unlinked_transfers"] == 0
+    assert all(t.kind == "investment" for t in source.transactions["Sample Brokerage"])
+
+
+def test_investments(export: Path) -> None:
+    source = investments.read(export)  # dispatched from the Mac reader
+    assert [a.name for a in source.accounts] == ["Sample Brokerage"]
+    position = source.positions[("Sample Brokerage", "Sample Index Fund")]
+    # buy 10, reinvest 0.5, split 2 for 1, sell 5, shares added 3
+    assert [(h.on, h.quantity) for h in position.holdings()] == [
+        (date(2024, 2, 2), D("10")),
+        (date(2024, 3, 1), D("10.5")),
+        (date(2024, 4, 1), D("21")),
+        (date(2024, 5, 1), D("16")),
+        (date(2024, 6, 1), D("19")),
+    ]
+    assert position.changes[2].ratio == Fraction(2)
+    assert position.lots_agree() is True
+    assert source.quotes["Sample Index Fund"][-1] == (date(2024, 6, 3), D("11.5"))
+
+    # Cash by day: the reinvested dividend and the shares added in kind net to
+    # nothing; the sale brings basis plus gain.
+    assert source.cash["Sample Brokerage"] == [
+        (date(2024, 2, 1), D("1000.00")),
+        (date(2024, 2, 2), D("-200.00")),
+        (date(2024, 5, 1), D("80.00")),
+        (date(2024, 6, 15), D("5.00")),
+    ]
+    assert source.cash["Everyday Checking"][-1] == (date(2024, 1, 31), D("-1000.00"))
+    lines = source.cash_lines["Sample Brokerage"]
+    income = [ln for ln in lines if ln.reinvested]
+    assert len(income) == 1 and income[0].amount == D("10.00")
+    transfer = next(ln for ln in lines if ln.kind == investments.REGISTER_TRANSFER)
+    assert (transfer.peer, transfer.peer_on) == ("Everyday Checking", date(2024, 1, 31))
+    assert [ln.category for ln in lines if ln.kind == investments.CASH_ROW] == ["Rewards"]
+    assert sum((ln.amount for ln in lines), D(0)) == D("885.00")
+
+
+def test_lots_disagree(tmp_path: Path) -> None:
+    source = investments.read(build(tmp_path / "lots.sqlite", open_shares="18.00000000"))
+    assert source.positions[("Sample Brokerage", "Sample Index Fund")].lots_agree() is False
+
+
+def test_unsupported_schema_version(tmp_path: Path) -> None:
+    path = build(tmp_path / "future.sqlite", version="999")
+    for reader in (quicken_mac.read, investments.read):
+        with pytest.raises(quicken_mac.QuickenFileError) as caught:
+            reader(path)
+        assert caught.value.code == "unsupported_schema"
+        assert "999" in str(caught.value)
+
+
+def test_missing_column_names_it(tmp_path: Path) -> None:
+    path = build(tmp_path / "old.sqlite")
+    db = sqlite3.connect(path)
+    db.execute("ALTER TABLE security_open_lots DROP COLUMN shares")
+    db.commit()
+    db.close()
+    with pytest.raises(quicken_mac.QuickenFileError, match=r"security_open_lots\.shares"):
+        quicken_export.read(path)
+
+
+def test_a_view_is_never_read(tmp_path: Path) -> None:
+    """The authorizer stays on for the export's own views: a name the reader
+    uses that is a view is refused, not read."""
+    path = build(tmp_path / "disguised.sqlite")
+    db = sqlite3.connect(path)
+    db.execute("ALTER TABLE security_prices RENAME TO real_prices")
+    db.execute("CREATE VIEW security_prices AS SELECT * FROM real_prices")
+    db.commit()
+    db.close()
+    with pytest.raises(quicken_mac.QuickenFileError):
+        quicken_export.read(path)
+
+
+def test_a_generated_column_it_reads_is_refused(tmp_path: Path) -> None:
+    path = tmp_path / "generated.sqlite"
+    build(path)
+    db = sqlite3.connect(path)
+    db.execute("ALTER TABLE security_open_lots DROP COLUMN shares")
+    db.execute("ALTER TABLE security_open_lots ADD COLUMN shares TEXT AS ('1') VIRTUAL")
+    db.commit()
+    db.close()
+    with pytest.raises(quicken_mac.QuickenFileError, match="computed"):
+        quicken_export.read(path)

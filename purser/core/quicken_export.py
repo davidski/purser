@@ -1,0 +1,849 @@
+"""Reader for the SQLite database a Quicken exporter writes.
+
+Some tools export a Quicken file to a SQLite database of decoded tables
+(``accounts``, ``transactions``, ``transaction_splits``,
+``investment_transactions``, ``security_prices``, ...), with a ``metadata``
+table that carries ``schema_version``. This module reads such a database and
+builds the very same results the Quicken for Mac reader does
+(:class:`purser.core.quicken_mac.QuickenFile` and
+:class:`purser.core.quicken_mac_investments.InvestmentFile`), so the import
+service is shared unchanged: ``quicken_mac.read`` and
+``quicken_mac_investments.read`` hand a file of this kind to :func:`read` and
+:func:`read_investments`.
+
+How the tables map:
+
+* **Dates** are ``YYYY-MM-DD`` text; **money, shares and prices** are decimal
+  text. Nothing is read as a float.
+* **Register rows** are ``transactions``; a split row's lines are its
+  ``transaction_splits``. Every line has a category path (``Parent:Child``) or
+  is a transfer. A transfer is exact only when both rows name each other
+  (``transfer_transaction_id`` both ways) in different accounts with opposite
+  amounts; a transfer line then carries the other account and the date the
+  other row has there. Any other transfer is a plain line without a category,
+  as the Mac reader treats one whose other side does not match. A row from the
+  payee ``Opening Balance`` with one line and no real transfer is an opening
+  balance.
+* **Investment accounts** (type ``Investing``) hold ``investment_transactions``.
+  Shares: ``shares`` is the row's signed change; ``StkSplit`` carries the
+  ratio (new shares per old share) in ``shares``. Within a day rows apply in
+  ``register_key`` order. Cash: the row's three cash legs
+  (``cash_basis_leg``, ``cash_remainder_leg``, ``cash_transfer_leg``) add up
+  to its effect on the account's cash. A trade's legs are the securities line
+  (basis plus gain), a reinvestment is income that bought shares, a transfer
+  leg goes to the other account. The legs of shares added or removed in kind
+  cancel and make no line. The account's other register rows (opening
+  balances, rewards, fees) are cash lines too, so the per-day cash equals the
+  export's own cash balance.
+* **Lots**: ``security_open_lots`` gives each position's open shares, the
+  check ``FilePosition.lots_agree`` makes against the share changes.
+
+Only the exporter's plain tables are read, never its views. The file is opened
+through the Mac reader's hardened ``_open`` (read-only, nothing created beside
+it, nothing the file carries is run, only the tables and columns in
+``_READS`` readable, memory, values and time bounded). It reads
+``metadata.schema_version`` first and refuses a version outside
+:data:`SCHEMA_VERSIONS` with ``unsupported_schema``. mypy-strict
+(``purser.core``).
+"""
+
+from collections import defaultdict
+from collections.abc import Sequence
+from dataclasses import dataclass, replace
+from datetime import date as date_type
+from decimal import Decimal
+from fractions import Fraction
+from pathlib import Path
+from typing import Any
+
+from purser.core import quicken_mac as mac
+from purser.core import quicken_mac_investments as inv
+from purser.core.quicken_mac import QuickenFileError
+
+__all__ = ["SCHEMA_VERSIONS", "read", "read_investments"]
+
+# The ``metadata.schema_version`` values this reader was written and tested
+# against; another version is refused rather than guessed at.
+SCHEMA_VERSIONS = range(96, 97)
+
+_REQUIRED: dict[str, tuple[str, ...]] = {
+    "metadata": ("key", "value"),
+    "accounts": ("id", "name", "account_type", "account_subtype", "is_closed"),
+    "categories": ("name", "is_income"),
+    "transactions": (
+        "id",
+        "account_id",
+        "transaction_date",
+        "amount",
+        "payee",
+        "memo",
+        "number",
+        "category",
+        "transfer_account_id",
+        "transfer_transaction_id",
+        "cleared",
+    ),
+    "transaction_splits": (
+        "transaction_id",
+        "line_number",
+        "category",
+        "transfer_account_id",
+        "transfer_transaction_id",
+        "memo",
+        "amount",
+    ),
+    "securities": ("id", "name", "symbol", "underlying_security_id"),
+    "security_prices": ("security_id", "price_date", "price"),
+    "investment_transactions": (
+        "id",
+        "account_id",
+        "transaction_id",
+        "register_key",
+        "transaction_date",
+        "transaction_type",
+        "security_id",
+        "shares",
+        "cash_basis_leg",
+        "cash_remainder_leg",
+        "cash_transfer_leg",
+    ),
+    "security_open_lots": ("account_id", "security_id", "shares"),
+}
+_READS = _REQUIRED
+
+_INVESTING = "Investing"
+_OPENING_PAYEE = "Opening Balance"
+
+# Investment ``transaction_type`` -> the action the share change is.
+_ACTIONS: dict[str, str] = {
+    "Bought": inv.BUY,
+    "BoughtX": inv.BUY,
+    "Sold": inv.SELL,
+    "SoldX": inv.SELL,
+    "ShtSell": inv.SELL,
+    "Added": inv.ADD_SHARES,
+    "Vest": inv.ADD_SHARES,
+    "Removed": inv.REMOVE_SHARES,
+    "Exercise": inv.REMOVE_SHARES,
+    "ReinvDiv": inv.REINVEST,
+    "ReinvInt": inv.REINVEST,
+    "ReinvLg": inv.REINVEST,
+    "ReinvSh": inv.REINVEST,
+    "ReinvMd": inv.REINVEST,
+}
+_SPLIT_TYPE = "StkSplit"
+# Cash-only rows that are income (the rest are other cash rows).
+_INCOME_TYPES = frozenset(
+    {
+        "Div",
+        "DivX",
+        "IntInc",
+        "IntIncX",
+        "CGLong",
+        "CGLongX",
+        "CGShort",
+        "CGShortX",
+        "CGMid",
+        "CGMidX",
+        "RtrnCap",
+        "RtrnCapX",
+        "MiscInc",
+        "MiscIncX",
+    }
+)
+
+_ZERO = Decimal(0)
+# Below this many shares the export lists no open lot.
+_DUST = Decimal("0.000001")
+# The most the export's rounding of one open lot to six places moves it.
+_LOT_ROUNDING = Decimal("0.0000005")
+_CENT = Decimal("0.01")
+
+
+def _text(value: Any) -> str | None:
+    return value.strip() or None if isinstance(value, str) else None
+
+
+def _day(value: Any) -> date_type | None:
+    if not isinstance(value, str):
+        return None
+    try:
+        day = date_type.fromisoformat(value)
+    except ValueError:
+        return None
+    return day if mac.EARLIEST_DATE <= day <= mac.LATEST_DATE else None
+
+
+def _cents(value: Any) -> Decimal | None:
+    return mac.to_cents(value)
+
+
+def _unsupported(path: Path, what: str) -> QuickenFileError:
+    return QuickenFileError(
+        "unsupported_schema",
+        f"{path} is a Quicken export database this version of Purser cannot read: {what}. "
+        "Export it again with a matching exporter, or import the registers another way.",
+    )
+
+
+def _select(table: str, order: str = "") -> str:
+    columns = ", ".join(f'"{c}"' for c in _REQUIRED[table])
+    return f'SELECT {columns} FROM "{table}"{order}'
+
+
+# ---------------------------------------------------------------------------
+# Opening
+# ---------------------------------------------------------------------------
+
+
+def _check_schema(path: Path, connection: mac.Connection) -> dict[str, set[str]]:
+    columns = mac.table_columns(connection, _REQUIRED)
+    missing = [
+        f"{table}.{column}" if table in columns else table
+        for table, needed in _REQUIRED.items()
+        for column in needed
+        if column not in columns.get(table, set())
+    ]
+    row = connection.execute("SELECT value FROM metadata WHERE key = ?", ("schema_version",))
+    raw = row.fetchone()
+    try:
+        version = int(str(raw[0])) if raw is not None else None
+    except ValueError:
+        version = None
+    if version is None or version not in SCHEMA_VERSIONS:
+        want = f"{SCHEMA_VERSIONS.start}" + (
+            f" to {SCHEMA_VERSIONS.stop - 1}" if len(SCHEMA_VERSIONS) > 1 else ""
+        )
+        raise _unsupported(path, f"its schema version is {version}, this reader handles {want}")
+    if missing:
+        names = list(dict.fromkeys(missing))
+        raise _unsupported(path, f"{', '.join(names[:6])} is missing")
+    return columns
+
+
+# ---------------------------------------------------------------------------
+# What both halves share
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class _Account:
+    pk: int
+    name: str
+    kind: str | None
+    subtype: str | None
+    closed: bool
+
+    @property
+    def investing(self) -> bool:
+        return self.kind == _INVESTING
+
+    @property
+    def quicken_type(self) -> str:
+        return f"{self.kind or ''}: {self.subtype}" if self.subtype else (self.kind or "")
+
+    @property
+    def suggested(self) -> str | None:
+        kind = self.kind
+        if kind == _INVESTING:
+            return "brokerage"
+        if kind == "Banking":
+            return "savings" if self.subtype == "Savings" else "checking"
+        return {
+            "Cash": "cash",
+            "Credit Card": "credit_card",
+            "Loan": "loan",
+            "Asset": "property",
+            "House": "property",
+            "Vehicle": "property",
+        }.get(kind or "")
+
+
+@dataclass
+class _Row:
+    pk: int
+    account: int
+    day: date_type
+    amount: Decimal
+    payee: str | None
+    memo: str | None
+    number: str | None
+    category: str | None
+    transfer_account: int | None
+    transfer_to: int | None
+    cleared: str | None
+
+
+@dataclass
+class _Split:
+    amount: Decimal
+    category: str | None
+    transfer_account: int | None
+    transfer_to: int | None
+    memo: str | None
+
+
+@dataclass
+class _Tables:
+    accounts: dict[int, _Account]
+    rows: dict[int, _Row]
+    splits: dict[int, list[_Split]]
+    category_kinds: dict[str, str]
+    # (a, b): row a points at row b as the other side of a transfer.
+    edges: set[tuple[int, int]]
+    # Row -> its investment row's transfer leg: what it moves to or from the
+    # other account, which is not always its register amount (an income row
+    # that is paid out has the income as its amount).
+    legs: dict[int, Decimal]
+    stats: dict[str, int]
+
+
+def _load(path: Path, connection: mac.Connection) -> _Tables:
+    stats: dict[str, int] = defaultdict(int)
+    accounts: dict[int, _Account] = {}
+    for pk, name, kind, subtype, closed in connection.execute(
+        _select("accounts", ' ORDER BY "id"')
+    ):
+        label = mac.shared_name(path, name) or f"Account {pk}"
+        accounts[pk] = _Account(pk, label, _text(kind), _text(subtype), bool(closed))
+
+    kinds: dict[str, str] = {}
+    for count, (name, is_income) in enumerate(connection.execute(_select("categories")), 1):
+        mac.too_many_categories(path, count)
+        path_name = mac.shared_name(path, name)
+        if path_name is not None and is_income in (0, 1):
+            kinds[path_name] = "income" if is_income else "expense"
+
+    def category(value: Any) -> str | None:
+        # Not a category: a split's placeholder, a transfer's bracketed account
+        # name, Quicken's own internal names (``_IntInc``).
+        text = mac.shared_name(path, value)
+        return None if text is None or text == "--Split--" or text[0] in "[_" else text
+
+    rows: dict[int, _Row] = {}
+    for record in connection.execute(_select("transactions", ' ORDER BY "transaction_date", "id"')):
+        pk, account, when, amount, payee, memo, number, cat, xfer, xfer_to, cleared = record
+        day, cents = _day(when), _cents(amount)
+        if account not in accounts or day is None or cents is None:
+            stats["unreadable_rows"] += 1
+            continue
+        rows[pk] = _Row(
+            pk,
+            account,
+            day,
+            cents,
+            mac.shared_name(path, payee),
+            _text(memo),
+            _text(number),
+            category(cat),
+            xfer if xfer in accounts else None,
+            xfer_to if isinstance(xfer_to, int) else None,
+            _text(cleared),
+        )
+
+    splits: dict[int, list[_Split]] = defaultdict(list)
+    for record in connection.execute(
+        _select("transaction_splits", ' ORDER BY "transaction_id", "line_number"')
+    ):
+        parent, _line, cat, xfer, xfer_to, memo, amount = record
+        cents = _cents(amount)
+        if parent not in rows or cents is None:
+            stats["unreadable_rows"] += 1
+            continue
+        splits[parent].append(
+            _Split(
+                cents,
+                category(cat),
+                xfer if xfer in accounts else None,
+                xfer_to if isinstance(xfer_to, int) else None,
+                _text(memo),
+            )
+        )
+
+    # Transfer links. A row points at the other side; a split row's lines do.
+    # A split line the export could not link (two lines to one account) is
+    # linked here when exactly one row of that account points back at the
+    # parent and exactly one line of the parent names that account.
+    edges: set[tuple[int, int]] = set()
+    pointing: dict[tuple[int, int], list[int]] = defaultdict(list)  # (parent, account) -> rows
+    for row in rows.values():
+        if row.transfer_to is not None and row.transfer_to in rows:
+            edges.add((row.pk, row.transfer_to))
+            pointing[(row.transfer_to, row.account)].append(row.pk)
+    for parent, lines in splits.items():
+        for line in lines:
+            if line.transfer_to is not None and line.transfer_to in rows:
+                edges.add((parent, line.transfer_to))
+        wanted = [ln for ln in lines if ln.transfer_account is not None and ln.transfer_to is None]
+        for line in wanted:
+            same = [ln for ln in wanted if ln.transfer_account == line.transfer_account]
+            legs = pointing.get((parent, line.transfer_account or 0), [])
+            if len(same) == 1 and len(legs) == 1:
+                line.transfer_to = legs[0]
+                edges.add((parent, legs[0]))
+    transfer_legs: dict[int, Decimal] = {}
+    for row_pk, leg_raw in connection.execute(
+        'SELECT "transaction_id", "cash_transfer_leg" FROM "investment_transactions"'
+    ):
+        leg = _cents(leg_raw)
+        if row_pk in rows and leg is not None:
+            transfer_legs[row_pk] = leg
+    return _Tables(accounts, rows, dict(splits), kinds, edges, transfer_legs, stats)
+
+
+def _peer(tables: _Tables, row: _Row, other: int | None, amount: Decimal) -> _Row | None:
+    """The row on the other side of an exact transfer: ``row`` and the peer
+    name each other and sit in different accounts, and the peer carries the
+    opposite amount, on its own or (a split row) on the line that transfers
+    to ``row``'s account."""
+    if other is None:
+        return None
+    peer = tables.rows.get(other)
+    if (
+        peer is None
+        or peer.account == row.account
+        or (row.pk, peer.pk) not in tables.edges
+        or (peer.pk, row.pk) not in tables.edges
+    ):
+        return None
+    lines = tables.splits.get(peer.pk)
+    if lines is None:
+        return peer if tables.legs.get(peer.pk, peer.amount) + amount == 0 else None
+    return (
+        peer
+        if any(
+            ln.transfer_account == row.account
+            and ln.transfer_to in (None, row.pk)
+            and ln.amount + amount == 0
+            for ln in lines
+        )
+        else None
+    )
+
+
+# ---------------------------------------------------------------------------
+# The register
+# ---------------------------------------------------------------------------
+
+
+def read(path: Path) -> mac.QuickenFile:
+    """Read a Quicken exporter database as a register file. Raises
+    :class:`QuickenFileError` (never a SQLite error) for one that cannot be
+    used."""
+    path = mac.resolve_path(path)
+    with mac._open(path, reads=_READS, exporter=True) as (connection, notes):
+        _check_schema(path, connection)
+        try:
+            result = _read(path, connection)
+        except (ValueError, TypeError, ArithmeticError) as exc:
+            raise mac._wrong_kind(path) from exc
+    result.notes = set(notes)
+    return result
+
+
+def _read(path: Path, connection: mac.Connection) -> mac.QuickenFile:
+    tables = _load(path, connection)
+    stats = {
+        "accounts": len(tables.accounts),
+        "transactions": 0,
+        "reminders": 0,
+        "investment_transactions": 0,
+        "deleted_rows": 0,
+        "deleted_lines": 0,
+        "linked_transfers": 0,
+        "unlinked_transfers": 0,
+        "transfer_categories": 0,
+        "amount_mismatches": 0,
+        "unknown_account_types": 0,
+        "duplicate_account_names": 0,
+        "off_noon_dates": 0,
+        "unreadable_rows": tables.stats["unreadable_rows"],
+    }
+
+    def line(
+        row: _Row,
+        amount: Decimal,
+        cat: str | None,
+        xfer: int | None,
+        to: int | None,
+        memo: str | None,
+    ) -> mac.QuickenLine:
+        peer = _peer(tables, row, to, amount) if xfer is not None else None
+        if peer is not None and peer.account == xfer:
+            stats["linked_transfers"] += 1
+            return mac.QuickenLine(amount, None, tables.accounts[peer.account].name, peer.day, memo)
+        if xfer == row.account and to is None:
+            # To the row's own account: the opening-balance convention.
+            return mac.QuickenLine(amount, None, tables.accounts[xfer].name, None, memo)
+        if xfer is not None:
+            stats["unlinked_transfers"] += 1
+        return mac.QuickenLine(amount, cat, None, None, memo)
+
+    accounts = [
+        mac.QuickenAccount(
+            name=a.name,
+            quicken_type=a.quicken_type,
+            suggested_type=a.suggested,
+            investment=a.investing,
+            closed=a.closed,
+            closed_on=None,
+            currency="USD",
+        )
+        for a in tables.accounts.values()
+    ]
+    stats["unknown_account_types"] = sum(1 for a in accounts if a.suggested_type is None)
+
+    transactions: dict[str, list[mac.QuickenTransaction]] = {}
+    last_day: dict[int, date_type] = {}
+    for row in tables.rows.values():
+        account = tables.accounts[row.account]
+        last_day[row.account] = max(last_day.get(row.account, row.day), row.day)
+        lines: tuple[mac.QuickenLine, ...] = ()
+        kind = "cash"
+        if account.investing:
+            kind = "investment"
+            stats["investment_transactions"] += 1
+        else:
+            stats["transactions"] += 1
+            parts = tables.splits.get(row.pk)
+            if parts:
+                lines = tuple(
+                    line(row, s.amount, s.category, s.transfer_account, s.transfer_to, s.memo)
+                    for s in parts
+                )
+            else:
+                lines = (
+                    line(
+                        row, row.amount, row.category, row.transfer_account, row.transfer_to, None
+                    ),
+                )
+            if sum((ln.amount for ln in lines), _ZERO) != row.amount:
+                stats["amount_mismatches"] += 1
+            if (
+                row.payee == _OPENING_PAYEE
+                and len(lines) == 1
+                and (lines[0].transfer_account in (None, account.name))
+            ):
+                kind = "opening"
+        transactions.setdefault(account.name, []).append(
+            mac.QuickenTransaction(
+                date=row.day,
+                amount=row.amount,
+                payee=row.payee,
+                memo=row.memo,
+                check_number=row.number,
+                cleared=row.cleared in ("c", "R"),
+                reconciled=row.cleared == "R",
+                kind=kind,
+                lines=lines,
+            )
+        )
+    # The export keeps no closing date: a closed account closes on its last row.
+    for pk, account in tables.accounts.items():
+        if account.closed and pk in last_day:
+            index = next(i for i, a in enumerate(accounts) if a.name == account.name)
+            accounts[index] = replace(accounts[index], closed_on=last_day[pk])
+    return mac.QuickenFile(
+        accounts=accounts,
+        transactions=transactions,
+        category_kinds=tables.category_kinds,
+        model_version=None,
+        stats=stats,
+    )
+
+
+# ---------------------------------------------------------------------------
+# The investment side
+# ---------------------------------------------------------------------------
+
+
+def read_investments(path: Path) -> inv.InvestmentFile:
+    """Read the investment side of a Quicken exporter database. Raises
+    :class:`QuickenFileError` (never a SQLite error) for one that cannot be
+    used."""
+    path = mac.resolve_path(path)
+    with mac._open(path, reads=_READS, exporter=True) as (connection, notes):
+        _check_schema(path, connection)
+        try:
+            result = _read_investments(path, connection)
+        except (ValueError, TypeError, ArithmeticError) as exc:
+            raise mac._wrong_kind(path) from exc
+    result.notes = set(notes)
+    return result
+
+
+def _unique(names: Sequence[tuple[int, str | None]], fallback: str) -> dict[int, str]:
+    out: dict[int, str] = {}
+    taken: set[str] = set()
+    for pk, name in names:
+        label = name or f"{fallback} {pk}"
+        if label in taken:
+            label = f"{label} ({pk})"
+        taken.add(label)
+        out[pk] = label
+    return out
+
+
+def _read_investments(path: Path, connection: mac.Connection) -> inv.InvestmentFile:
+    tables = _load(path, connection)
+    stats = {
+        "investment_rows": 0,
+        "share_rows": 0,
+        "split_rows": 0,
+        "income_rows": 0,
+        "unknown_action_rows": 0,
+        "deleted_rows": 0,
+        "unreadable_rows": tables.stats["unreadable_rows"],
+        "quotes": 0,
+        "quotes_skipped": 0,
+        "off_noon_dates": 0,
+        "dust_positions": 0,
+        "lot_rounding_positions": 0,
+    }
+    result = inv.InvestmentFile(stats=stats, category_kinds=dict(tables.category_kinds))
+
+    investing = {pk for pk, a in tables.accounts.items() if a.investing}
+    for pk, a in tables.accounts.items():
+        if pk in investing:
+            result.accounts.append(
+                inv.InvestmentAccount(
+                    name=a.name,
+                    quicken_type=a.quicken_type,
+                    closed=a.closed,
+                    closed_on=None,
+                    currency="USD",
+                )
+            )
+            result.cash_lines[a.name] = []
+
+    security_rows = list(connection.execute(_select("securities", ' ORDER BY "id"')))
+    names = _unique([(r[0], mac.shared_name(path, r[1])) for r in security_rows], "Security")
+    underlying: dict[int, int] = {}
+    for pk, _name, symbol, base in security_rows:
+        result.securities[names[pk]] = inv.Security(names[pk], mac.shared_name(path, symbol))
+        if isinstance(base, int):
+            underlying[pk] = base
+    splits: dict[tuple[int, int], list[tuple[date_type, Fraction]]] = defaultdict(list)
+
+    def quote_label(pk: Any) -> str | None:
+        return names.get(pk)
+
+    # The investment rows, in the account's register order within a day.
+    by_row: dict[int, tuple[Any, ...]] = {}
+    ordered = list(
+        connection.execute(
+            _select("investment_transactions", ' ORDER BY "transaction_date", "register_key", "id"')
+        )
+    )
+    for record in ordered:
+        if record[2] is not None:
+            by_row[record[2]] = record
+
+    def peer_kind(peer: _Row) -> str:
+        if peer.account in investing:
+            return inv.INVESTMENT_TRANSFER
+        return inv.REGISTER_TRANSFER
+
+    cash: dict[int, dict[date_type, Decimal]] = defaultdict(lambda: defaultdict(lambda: _ZERO))
+
+    def emit(account: _Account, item: inv.CashLine) -> None:
+        result.cash_lines[account.name].append(item)
+        cash[account.pk][item.on] += item.amount
+
+    def transfer(
+        account: _Account,
+        row: _Row | None,
+        day: date_type,
+        amount: Decimal,
+        legs: list[inv.CashLine],
+        payee: str | None,
+    ) -> bool:
+        """Emit a transfer line when ``row`` has an exact peer."""
+        if row is None:
+            return False
+        peer = _peer(tables, row, row.transfer_to, amount)
+        if peer is None:
+            return False
+        legs.append(
+            inv.CashLine(
+                day,
+                amount,
+                peer_kind(peer),
+                payee=payee,
+                peer=tables.accounts[peer.account].name,
+                peer_on=peer.day,
+            )
+        )
+        return True
+
+    for record in ordered:
+        pk, account_pk, row_pk, _key, when, kind, sec_pk, shares_raw, b_raw, m_raw, t_raw = record
+        account = tables.accounts.get(account_pk)
+        day = _day(when)
+        legs = [_cents(b_raw), _cents(m_raw), _cents(t_raw)]
+        if account is None or day is None or any(leg is None for leg in legs):
+            stats["unreadable_rows"] += 1
+            continue
+        basis, remainder, moved = (leg or _ZERO for leg in legs)
+        stats["investment_rows"] += 1
+        row = tables.rows.get(row_pk) if isinstance(row_pk, int) else None
+        security = names.get(sec_pk)
+        shares = inv.to_shares(shares_raw) if shares_raw is not None else None
+        if shares_raw is not None and shares is None:
+            stats["unreadable_rows"] += 1
+            continue
+        shares = shares or _ZERO
+        position = None
+        if security is not None:
+            position = result.positions.setdefault(
+                (account.name, security), inv.FilePosition(account.name, security)
+            )
+        action = _ACTIONS.get(kind)
+        # Shares.
+        if position is not None:
+            if kind == _SPLIT_TYPE:
+                ratio = inv.split_ratio(str(shares), "1")
+                if ratio is not None:
+                    stats["split_rows"] += 1
+                    position.changes.append(inv.ShareChange(day, inv.SPLIT, _ZERO, ratio))
+                    splits[(account.pk, sec_pk)].append((day, ratio))
+            elif shares != 0:
+                if action is None:
+                    stats["unknown_action_rows"] += 1
+                stats["share_rows"] += 1
+                position.changes.append(inv.ShareChange(day, action or inv.OTHER, shares))
+        # Cash.
+        payee = row.payee if row is not None else None
+        cat = row.category if row is not None else None
+        emitted: list[inv.CashLine] = []
+        moves_shares = position is not None and (kind == _SPLIT_TYPE or shares != 0)
+        if action == inv.REINVEST and moves_shares:
+            if remainder > 0:
+                emitted.append(
+                    inv.CashLine(
+                        day,
+                        remainder,
+                        inv.CASH_INCOME,
+                        category=cat,
+                        security=security,
+                        reinvested=True,
+                    )
+                )
+            if basis != 0:
+                emitted.append(inv.CashLine(day, basis, inv.SECURITIES, security=security))
+            rest = remainder if remainder <= 0 else _ZERO
+            if rest != 0:
+                emitted.append(
+                    inv.CashLine(day, rest, inv.CASH_ROW, category=cat, security=security)
+                )
+        elif moves_shares:
+            trade = basis + remainder
+            in_kind = action in (inv.ADD_SHARES, inv.REMOVE_SHARES) or action is None
+            if in_kind and trade + moved == 0 and (row is None or row.transfer_to is None):
+                trade = moved = _ZERO  # shares in or out, no cash: the legs cancel
+            if trade != 0:
+                emitted.append(inv.CashLine(day, trade, inv.SECURITIES, security=security))
+        else:
+            amount = basis + remainder
+            if amount != 0:
+                if kind in _INCOME_TYPES:
+                    stats["income_rows"] += 1
+                    emitted.append(
+                        inv.CashLine(day, amount, inv.CASH_INCOME, category=cat, security=security)
+                    )
+                else:
+                    emitted.append(
+                        inv.CashLine(
+                            day, amount, inv.CASH_ROW, category=cat, security=security, payee=payee
+                        )
+                    )
+        if moved != 0 and not transfer(account, row, day, moved, emitted, payee):
+            emitted.append(inv.CashLine(day, moved, inv.CASH_ROW, category=cat, payee=payee))
+        for item in emitted:
+            emit(account, item)
+
+    # The account's other register rows: opening balances, rewards, fees.
+    for row in tables.rows.values():
+        account = tables.accounts[row.account]
+        if row.pk in by_row or account.pk not in investing:
+            continue
+        if row.amount == 0:
+            continue
+        emitted = []
+        if transfer(account, row, row.day, row.amount, emitted, row.payee):
+            pass
+        elif row.payee == _OPENING_PAYEE:
+            emitted.append(inv.CashLine(row.day, row.amount, inv.OPENING))
+        else:
+            emitted.append(
+                inv.CashLine(
+                    row.day, row.amount, inv.CASH_ROW, category=row.category, payee=row.payee
+                )
+            )
+        for item in emitted:
+            emit(account, item)
+
+    # Cash of every account: the investment ones from their lines, the rest
+    # from their register rows.
+    for row in tables.rows.values():
+        if row.account not in investing:
+            cash[row.account][row.day] += row.amount
+    for pk, by_day in cash.items():
+        result.cash[tables.accounts[pk].name] = sorted(
+            (day, amount) for day, amount in by_day.items() if amount != 0
+        )
+
+    # An ESPP or option security's shares follow the splits of the stock it is
+    # based on in the same account.
+    for (account_pk, base), found in splits.items():
+        for sec_pk, parent in underlying.items():
+            key = (tables.accounts[account_pk].name, names[sec_pk])
+            if parent == base and key in result.positions:
+                changes = result.positions[key].changes
+                changes.extend(inv.ShareChange(d, inv.SPLIT, _ZERO, r) for d, r in found)
+                changes.sort(key=lambda change: change.on)  # stable: a day keeps its order
+
+    # The file's own share accounting: the open lots, per position.
+    lots: dict[tuple[str, str], Decimal] = defaultdict(lambda: _ZERO)
+    lot_rows: dict[tuple[str, str], int] = defaultdict(int)
+    for account_pk, sec_pk, shares_raw in connection.execute(_select("security_open_lots")):
+        open_shares = inv.to_shares(shares_raw)
+        if account_pk in tables.accounts and sec_pk in names and open_shares is not None:
+            lots[(tables.accounts[account_pk].name, names[sec_pk])] += open_shares
+            lot_rows[(tables.accounts[account_pk].name, names[sec_pk])] += 1
+    for key, position in result.positions.items():
+        listed = key in lots
+        position.lot_units = lots[key].quantize(inv.SHARES)
+        held = position.holdings()
+        derived = held[-1].quantity if held else _ZERO
+        # The export rounds each lot to six places: counts that differ by no
+        # more than that rounding agree.
+        if (
+            listed
+            and position.lot_units != derived
+            and abs(derived - position.lot_units) <= _LOT_ROUNDING * lot_rows[key]
+        ):
+            position.lot_units = derived
+            stats["lot_rounding_positions"] += 1
+        # It lists no lot for a holding under a millionth of a share (rounding
+        # dust): that is no disagreement with the count.
+        if not listed and held and abs(derived) < _DUST:
+            position.lot_units = derived
+            stats["dust_positions"] += derived != 0
+
+    # Closes: one per security and day, above zero.
+    quotes: dict[str, dict[date_type, Decimal]] = defaultdict(dict)
+    for sec_pk, quoted, price in connection.execute(
+        _select("security_prices", ' ORDER BY "security_id", "price_date"')
+    ):
+        label = quote_label(sec_pk)
+        when = _day(quoted)
+        close = inv.to_price(price)
+        if label is None or when is None or close is None or close <= 0:
+            stats["quotes_skipped"] += 1
+            continue
+        quotes[label][when] = close
+        stats["quotes"] += 1
+    for label, by_date in quotes.items():
+        result.quotes[label] = sorted(by_date.items())
+    return result
