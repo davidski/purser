@@ -93,7 +93,9 @@ def _provider(
     handler: Callable[[httpx.Request], httpx.Response], clock: Clock | None = None
 ) -> TwelveDataProvider:
     clock = clock or Clock()
-    return TwelveDataProvider(TD_KEY, client=_client(handler), pause=clock.pause, now=clock)
+    return TwelveDataProvider(
+        TD_KEY, client=_client(handler), pause=clock.pause, now=clock, wall=clock
+    )
 
 
 def _by_adjust(none: str, all_: str, seen: list[httpx.Request] | None = None):  # type: ignore[no-untyped-def]
@@ -234,8 +236,8 @@ class TestFailures:
         )
         assert TD_KEY not in str(raised.value)
 
-    def test_the_minute_limit_waits_out_the_minute_and_asks_once_more(self) -> None:
-        calls = iter([MINUTE])
+    def test_the_minute_limit_waits_into_the_next_clock_minute_and_asks_again(self) -> None:
+        calls = iter([MINUTE, MINUTE])
         clock = Clock()
 
         def handler(request: httpx.Request) -> httpx.Response:
@@ -246,11 +248,9 @@ class TestFailures:
 
         closes = _provider(handler, clock).closes("ACME", date(2024, 6, 10), date(2024, 6, 10))
         assert list(closes) == [(date(2024, 6, 10), Decimal("5"))]
-        assert 60 in clock.pauses
+        assert clock.pauses[-2:] == [21.0, 60.0]  # 1000 s is 40 s into a minute, then 1 s
 
-    def test_a_minute_limit_that_persists_stops_the_run_and_is_asked_again_next_run(
-        self,
-    ) -> None:
+    def test_a_minute_limit_that_persists_fails_that_window_only(self) -> None:
         seen: list[httpx.Request] = []
 
         def handler(request: httpx.Request) -> httpx.Response:
@@ -261,11 +261,11 @@ class TestFailures:
         with pytest.raises(PriceFetchError) as raised:
             provider.closes("ACME", date(2024, 6, 10), date(2024, 6, 10))
         assert (raised.value.status, raised.value.reason) == (429, "rate limited")
-        assert len(seen) == 2  # the minute's wait, one more try
+        assert len(seen) == 1 + TwelveDataProvider.MINUTE_RETRIES
         with pytest.raises(PriceFetchError) as again:
             provider.closes("OTHR", date(2024, 6, 10), date(2024, 6, 10))
         assert (again.value.symbol, again.value.reason) == ("OTHR", "rate limited")
-        assert len(seen) == 2  # nothing more is asked
+        assert len(seen) == 2 * (1 + TwelveDataProvider.MINUTE_RETRIES)  # still asked
 
     def test_after_the_daily_limit_nothing_more_is_asked(self) -> None:
         seen: list[httpx.Request] = []
@@ -292,7 +292,7 @@ class TestFailures:
 
 
 class TestPacing:
-    def test_no_more_than_eight_requests_in_any_minute(self) -> None:
+    def test_no_more_than_six_requests_in_any_minute(self) -> None:
         clock = Clock()
         stamps: list[float] = []
 
@@ -305,8 +305,8 @@ class TestPacing:
             provider.closes("ACME", date(2024, 6, 8), date(2024, 6, 9))
         assert len(stamps) == 20
         for i, stamp in enumerate(stamps):
-            assert sum(1 for s in stamps[: i + 1] if stamp - s < 60) <= 8
-        assert len(clock.pauses) == 2  # after the 8th and the 16th
+            assert sum(1 for s in stamps[: i + 1] if stamp - s < 60) <= 6
+        assert len(clock.pauses) == 3  # after the 6th, 12th and 18th
 
 
 class TestWindows:
