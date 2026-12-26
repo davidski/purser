@@ -392,10 +392,11 @@ class TwelveDataProvider:
     Authorization header.
 
     The free plan allows 8 credits a minute and 800 a day: calls are paced
-    to the minute limit (a refusal anyway waits out the minute and tries
-    once more); the daily limit, or a minute limit that outlasts that wait,
-    is reported once and every later call of this instance fails the same
-    way without asking, so the run stores what
+    under the minute limit, leaving room for other users of the key (a
+    refusal waits for the next clock minute and tries again, up to
+    ``MINUTE_RETRIES`` times; a minute limit that outlasts them fails that
+    window only); the daily limit is reported once and every later call of
+    this instance fails the same way without asking, so the run stores what
     it has and the windows not answered are asked again on the next run. The
     day still open (today's UTC date) is never asked for: its bar is not a
     close yet."""
@@ -404,7 +405,8 @@ class TwelveDataProvider:
     probe_symbol = "SPY"
     base_url = "https://api.twelvedata.com/time_series"
     TIMEOUT = 20.0
-    CALLS_PER_MINUTE = 8
+    CALLS_PER_MINUTE = 6  # of the free plan's 8: the key may have other callers
+    MINUTE_RETRIES = 3
     MAX_ROWS = 5000  # a request's rows; a longer window is asked in spans
     RECENT_DAYS = 31  # the newest part of a window, asked before its history
     SPAN_DAYS = 6500  # about 4,650 trading days, under MAX_ROWS
@@ -417,8 +419,10 @@ class TwelveDataProvider:
         timeout: float = TIMEOUT,
         pause: Callable[[float], None] = time.sleep,
         now: Callable[[], float] = time.monotonic,
+        wall: Callable[[], float] = time.time,
     ) -> None:
         self._key = api_key
+        self._wall = wall
         self._client = client
         self._timeout = timeout
         self._pause = pause
@@ -455,7 +459,7 @@ class TwelveDataProvider:
             "outputsize": str(self.MAX_ROWS),
         }
         headers = {"Authorization": f"apikey {self._key}", "Accept": "application/json"}
-        for attempt in (1, 2):
+        for attempt in range(1 + self.MINUTE_RETRIES):
             if self._refused is not None:
                 raise PriceFetchError(symbol, 429, self._refused.reason)
             self._pace()
@@ -486,11 +490,14 @@ class TwelveDataProvider:
                 failure = _td_failure(symbol, code, message)
                 if failure is None:
                     return []
-                if failure.reason == "rate limited" and attempt == 1:
-                    self._pause(60)  # the minute's credits are spent: wait it out
-                    continue
-                # The daily limit, or a minute limit that outlasted a minute's
-                # wait: nothing more is asked of this instance.
+                if failure.reason == "rate limited":
+                    if attempt < self.MINUTE_RETRIES:
+                        # The minute's credits are spent: Twelve Data counts by
+                        # clock minute, so wait into the next one.
+                        self._pause(61 - self._wall() % 60)
+                        continue
+                    raise failure  # this window only; the run goes on
+                # The daily limit: nothing more is asked of this instance.
                 if failure.status == 429:
                     self._refused = failure
                 raise failure
@@ -502,7 +509,7 @@ class TwelveDataProvider:
             if len(rows) >= self.MAX_ROWS:
                 raise PriceFetchError(symbol, 200, "answer cut off")
             return rows
-        raise AssertionError("unreachable")  # the second attempt returns or raises
+        raise AssertionError("unreachable")  # the last attempt returns or raises
 
     def closes(self, symbol: str, start: date, end: date, *, ticker: str | None = None) -> Closes:
         from purser import clock, inert
