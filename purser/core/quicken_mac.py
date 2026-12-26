@@ -287,6 +287,11 @@ class QuickenAccount:
     closed: bool
     closed_on: date_type | None
     currency: str
+    # What an exporter database says an investment account is (an
+    # ``investment_kind``, and a ``tax_treatment`` when the kind's own is
+    # wrong for it); None where the file does not say.
+    investment_kind: str | None = None
+    tax_treatment: str | None = None
 
 
 @dataclass(frozen=True)

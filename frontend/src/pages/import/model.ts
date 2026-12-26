@@ -36,7 +36,7 @@ export type Kind = "qif" | "csv" | "quicken";
 
 /** A file account's target: an account (id or path), one to create, or
  * null (left out). */
-export type Target = string | { create: { name?: string | null; type?: string | null; path?: string | null } } | null;
+export type Target = string | { create: { name?: string | null; type?: string | null; path?: string | null; investment_kind?: string | null } } | null;
 
 export type AccountOption = {
   cutoff?: string | null;

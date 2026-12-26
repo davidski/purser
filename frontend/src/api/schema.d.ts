@@ -11154,6 +11154,11 @@ export interface components {
          *     its first run created.
          */
         CreateAccount: {
+            /**
+             * Investment Kind
+             * @description A brokerage (investment) account only: its kind, which fills the account's group and tax type. Default: the kind a Quicken exporter database gives the account, else `brokerage`.
+             */
+            investment_kind?: ("brokerage" | "stock_plan" | "traditional_ira" | "roth_ira" | "401k" | "roth_401k" | "hsa" | "529" | "other") | null;
             /** Name */
             name?: string | null;
             /** Path */
@@ -14005,6 +14010,8 @@ export interface components {
             file_account: string;
             /** First Day */
             first_day: string | null;
+            /** Investment Kind */
+            investment_kind?: string | null;
             /** Last Day */
             last_day: string | null;
             plan: components["schemas"]["InvestmentAccountPlan"] | null;
@@ -14502,6 +14509,8 @@ export interface components {
         };
         /** InvestmentWillCreate */
         InvestmentWillCreate: {
+            /** Investment Kind */
+            investment_kind?: string | null;
             /** Name */
             name: string;
             /** Path */
@@ -25496,6 +25505,8 @@ export interface components {
         };
         /** WillCreate */
         WillCreate: {
+            /** Investment Kind */
+            investment_kind?: string | null;
             /** Name */
             name: string;
             /** Path */

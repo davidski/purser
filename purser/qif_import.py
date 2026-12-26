@@ -345,6 +345,8 @@ class NewAccount:
     type: str
     path: str | None = None
     currency: str = "USD"
+    investment_kind: str | None = None  # a brokerage account's; None: the default
+    tax_treatment: str | None = None
 
 
 def _archive_upload(session: Session, content: str, *, source: str) -> RawFetch | None:
@@ -2547,6 +2549,8 @@ def import_qif(
             type_=new.type,
             path=new.path,
             currency=new.currency,
+            investment_kind=new.investment_kind,
+            tax_treatment=new.tax_treatment,
             actor_token_id=actor,
         )
         account_map[qif_name] = str(created.id)

@@ -156,6 +156,8 @@ class CreateAccount:
     name: str | None = None
     type: str | None = None
     path: str | None = None
+    # A brokerage account's kind; default: the one the file gives it, if any.
+    investment_kind: str | None = None
 
 
 Target = str | CreateAccount | None
@@ -173,6 +175,21 @@ class FileAccount:
     file_type: str
     currency: str = "USD"
     closed: bool | None = None
+    # What the file says an investment account is, if it does (a Quicken
+    # exporter database): its kind, and a tax type where the kind's is wrong.
+    investment_kind: str | None = None
+    tax_treatment: str | None = None
+
+
+def created_kind(
+    chosen: str | None, file_kind: str | None, file_tax: str | None
+) -> tuple[str | None, str | None]:
+    """The (kind, tax type) a created brokerage account is sent with: the
+    request's kind, else the file's. The file's tax type goes with the file's
+    own kind only; any other kind takes its own."""
+    if chosen is None or chosen == file_kind:
+        return file_kind, file_tax
+    return chosen, None
 
 
 @dataclass
@@ -230,7 +247,23 @@ def _new_account(name: str, target: CreateAccount, file_account: FileAccount | N
             f"no account path can be made from the name {label!r}; "
             "give the account to create a path"
         )
-    return NewAccount(name=label, type=account_type, path=path, currency=file_account.currency)
+    kind, tax = None, None
+    if account_type == "brokerage":
+        kind, tax = created_kind(
+            target.investment_kind, file_account.investment_kind, file_account.tax_treatment
+        )
+    elif target.investment_kind is not None:
+        raise LedgerError(
+            f"investment_kind applies to a brokerage account, not to {name!r} as {account_type!r}"
+        )
+    return NewAccount(
+        name=label,
+        type=account_type,
+        path=path,
+        currency=file_account.currency,
+        investment_kind=kind,
+        tax_treatment=tax,
+    )
 
 
 def _created_earlier(session: Session, fmt: str) -> dict[str, set[str] | None]:
@@ -671,9 +704,7 @@ def preview_file(
         name = entry["name"]
         new = targets.new.get(name)
         entry["existing_account"] = matches.get(name)
-        entry["will_create"] = (
-            {"name": new.name, "type": new.type, "path": new.path} if new is not None else None
-        )
+        entry["will_create"] = will_create(new)
         entry["found_created"] = targets.found.get(name)
         entry["suggested_path"] = (
             None if name == DEFAULT_ACCOUNT else suggested_path(name, files[name].suggested_type)
@@ -719,6 +750,17 @@ def old_uncleared_rows(parsed: core_qif.QifFile, before: date) -> bool:
     return False
 
 
+def will_create(new: NewAccount | None) -> dict[str, Any] | None:
+    """A preview's ``will_create``: the account a ``create`` entry makes,
+    which a request can send back as that entry."""
+    if new is None:
+        return None
+    out: dict[str, Any] = {"name": new.name, "type": new.type, "path": new.path}
+    if new.investment_kind is not None:
+        out["investment_kind"] = new.investment_kind
+    return out
+
+
 def _target_out(target: Target) -> Any:
     if isinstance(target, CreateAccount):
         return {
@@ -728,6 +770,7 @@ def _target_out(target: Target) -> Any:
                     ("name", target.name),
                     ("type", target.type),
                     ("path", target.path),
+                    ("investment_kind", target.investment_kind),
                 )
                 if value is not None
             }
@@ -1109,5 +1152,7 @@ def _investment_accounts(
             create: dict[str, Any] = {"name": name, "type": "brokerage"}
             if at is not None:
                 create["path"] = at
+            if account.get("investment_kind") is not None:
+                create["investment_kind"] = account["investment_kind"]
             account_map[name] = {"create": create}
     return mapped

@@ -73,7 +73,15 @@ SCHEMA_VERSIONS = range(96, 97)
 
 _REQUIRED: dict[str, tuple[str, ...]] = {
     "metadata": ("key", "value"),
-    "accounts": ("id", "name", "account_type", "account_subtype", "is_closed"),
+    "accounts": (
+        "id",
+        "name",
+        "account_type",
+        "account_subtype",
+        "is_closed",
+        "ira_type",
+        "is_tax_deferred",
+    ),
     "categories": ("name", "is_income"),
     "transactions": (
         "id",
@@ -265,6 +273,31 @@ def _check_schema(path: Path, connection: mac.Connection) -> dict[str, set[str]]
 # ---------------------------------------------------------------------------
 
 
+def _investment_kind(
+    name: str, subtype: str | None, ira_type: str | None, tax_deferred: bool
+) -> tuple[str, str | None]:
+    """The Purser investment kind of an investment account, and a tax
+    treatment when the kind's own is wrong for it. The export's ``ira_type``
+    wins over a name that says otherwise; a name decides only where the
+    export does not say."""
+    label = name.casefold()
+    roth = "roth" in label
+    sub = (subtype or "").casefold()
+    if sub == "401(k)":
+        return ("roth_401k" if roth else "401k"), None
+    if sub == "ira":
+        ira = (ira_type or "").casefold()
+        if ira == "roth" or (ira != "traditional" and roth):
+            return "roth_ira", None
+        return "traditional_ira", None
+    if sub == "brokerage":
+        if tax_deferred:
+            return ("hsa", None) if "hsa" in label else ("other", "tax_deferred")
+        if any(word in label for word in ("espp", "option", "rsu", "stock plan")):
+            return "stock_plan", None
+    return "brokerage", None
+
+
 @dataclass
 class _Account:
     pk: int
@@ -274,6 +307,15 @@ class _Account:
     closed: bool
     # Typed Investing, or holding investment rows (as the Mac reader reads it).
     investing: bool
+    ira_type: str | None = None
+    tax_deferred: bool = False
+
+    @property
+    def investment(self) -> tuple[str | None, str | None]:
+        """The (kind, tax treatment override) of an investment account."""
+        if not self.investing:
+            return None, None
+        return _investment_kind(self.name, self.subtype, self.ira_type, self.tax_deferred)
 
     @property
     def quicken_type(self) -> str:
@@ -351,10 +393,17 @@ def _load(path: Path, connection: mac.Connection) -> _Tables:
     stats["duplicate_account_names"] = sum(
         1 for r in account_rows if _text(r[1]) is not None and labels[r[0]] != _text(r[1])
     )
-    for pk, _name, kind, subtype, closed in account_rows:
+    for pk, _name, kind, subtype, closed, ira_type, tax_deferred in account_rows:
         investing = _text(kind) == _INVESTING or pk in holders
         accounts[pk] = _Account(
-            pk, str(labels[pk]), _text(kind), _text(subtype), bool(closed), investing
+            pk,
+            str(labels[pk]),
+            _text(kind),
+            _text(subtype),
+            bool(closed),
+            investing,
+            _text(ira_type),
+            bool(tax_deferred),
         )
 
     internal: dict[str, str | None] = {}  # Quicken's own ``_Name`` -> its category name
@@ -584,6 +633,8 @@ def _read(path: Path, connection: mac.Connection) -> mac.QuickenFile:
             closed=a.closed,
             closed_on=None,
             currency="USD",
+            investment_kind=a.investment[0],
+            tax_treatment=a.investment[1],
         )
         for a in tables.accounts.values()
     ]
@@ -709,6 +760,8 @@ def _read_investments(path: Path, connection: mac.Connection) -> inv.InvestmentF
                     closed=a.closed,
                     closed_on=None,
                     currency="USD",
+                    investment_kind=a.investment[0],
+                    tax_treatment=a.investment[1],
                 )
             )
             result.cash_lines[a.name] = []

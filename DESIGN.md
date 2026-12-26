@@ -6564,6 +6564,19 @@ the same request sets them; either may then be set alone.
   Accounts page and the Overview list them under Brokerage, Retirement and
   Other, in that order, each with its subtotal. With one group there are no
   sub-headings.
+- **The Quicken import** (§7.6) sends the kind of each investment account it
+  creates, as the feed's mapping proposal does. From a Quicken exporter
+  database the reader proposes it from the account's subtype, its IRA type, its
+  tax-deferred flag and its name: 401(k) is `401k` (`roth_401k` when the name
+  says Roth); IRA is `roth_ira` or `traditional_ira` by the export's IRA type,
+  and by the name only where the export says neither; a tax-deferred
+  brokerage account is `hsa` when the name says HSA, else `other` with the tax
+  type set to tax-deferred; a brokerage account named for an ESPP, options,
+  RSUs or a stock plan is `stock_plan`; any other, and every account of a
+  Quicken for Mac data file, is `brokerage`. The preview shows the kind
+  (`will_create.investment_kind`) and a `create` entry's `investment_kind`
+  replaces it, taking its own group and tax type. An account mapped to an
+  existing Purser account is never changed.
 
 #### The two count sources
 
