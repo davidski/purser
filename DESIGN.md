@@ -6854,8 +6854,9 @@ row's own date (decision 92).
   older than its newest 31 days is asked in spans of 6,500 days.
   - *The free plan* allows 8 credits a minute and 800 a day. Calls are paced
     to the minute (a refusal waits out the minute and asks once more); the
-    daily 429 ("for the day") fails that call as "daily limit reached" and
-    every later call of the run fails the same way without asking. Nothing
+    daily 429 ("for the day") fails that call as "daily limit reached", and
+    so does a minute limit that outlasts that wait; every later call of the
+    run fails the same way without asking. Nothing
     answered is lost: the windows failed are asked again on the next run.
   - *A long first backfill* spans runs without costing a recent close. Each
     window is cut into its newest 31 days and its history, and the run asks

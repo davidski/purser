@@ -393,8 +393,9 @@ class TwelveDataProvider:
 
     The free plan allows 8 credits a minute and 800 a day: calls are paced
     to the minute limit (a refusal anyway waits out the minute and tries
-    once more); the daily limit is reported once and every later call of
-    this instance fails the same way without asking, so the run stores what
+    once more); the daily limit, or a minute limit that outlasts that wait,
+    is reported once and every later call of this instance fails the same
+    way without asking, so the run stores what
     it has and the windows not answered are asked again on the next run. The
     day still open (today's UTC date) is never asked for: its bar is not a
     close yet."""
@@ -423,7 +424,7 @@ class TwelveDataProvider:
         self._pause = pause
         self._now = now
         self._calls: deque[float] = deque()
-        self._exhausted = False
+        self._refused: PriceFetchError | None = None  # the limit that ended this run's asking
 
     def __repr__(self) -> str:  # never the key
         return "TwelveDataProvider()"
@@ -455,8 +456,8 @@ class TwelveDataProvider:
         }
         headers = {"Authorization": f"apikey {self._key}", "Accept": "application/json"}
         for attempt in (1, 2):
-            if self._exhausted:
-                raise PriceFetchError(symbol, 429, "daily limit reached")
+            if self._refused is not None:
+                raise PriceFetchError(symbol, 429, self._refused.reason)
             self._pace()
             try:
                 if self._client is not None:
@@ -488,7 +489,10 @@ class TwelveDataProvider:
                 if failure.reason == "rate limited" and attempt == 1:
                     self._pause(60)  # the minute's credits are spent: wait it out
                     continue
-                self._exhausted = failure.reason == "daily limit reached"
+                # The daily limit, or a minute limit that outlasted a minute's
+                # wait: nothing more is asked of this instance.
+                if failure.status == 429:
+                    self._refused = failure
                 raise failure
             if not isinstance(body, dict):
                 raise PriceFetchError(symbol, 200, "not JSON")
