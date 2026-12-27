@@ -1204,6 +1204,15 @@ def _walk(
         elif hand_tracked and moved is not None:
             out.added += moved  # the events' own value at the projection's price
             out.flows[day] += moved
+            # The rest of the day's residual against the security's own
+            # return was paid out, as on a feed's count-change day: a
+            # dividend reinvested on its ex-date is both paid out and put in.
+            if not v_prev:
+                pass
+            elif rho is None:
+                out.paid_out = None
+            elif out.paid_out is not None:
+                out.paid_out -= (v - v_prev * rho) - moved
         elif q != q_prev and (
             hand_tracked or _split(q_prev, q, v_prev, v, rho if walker is not None else None)
         ):
