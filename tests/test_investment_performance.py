@@ -19,7 +19,7 @@ from sqlalchemy.orm import Session
 from purser import db, ledger
 from purser.core import performance as perf
 from purser.holdings import service
-from purser.models import SecurityPrice
+from purser.models import Position, SecurityPrice
 from tests.conftest import today
 from tests.test_performance_flows import _account, _close, _event, _flat, _position, _transfer
 
@@ -414,6 +414,28 @@ class TestHolding:
         assert D(holding["gain_on_it"]) == D("30.0000")
         assert holding["security_return"]["value"] == "1.00"
         assert D(holding["return"]["value"]) > 0
+
+    def test_a_dividend_reinvested_on_its_ex_date_is_paid_out_and_put_in(
+        self, admin_client: TestClient, session: Session
+    ) -> None:
+        """A hand-tracked holding whose dividend is reinvested the day the
+        total return pays it (a money market fund at a constant $1 NAV, a
+        Quicken import's set_quantity): the new shares are put in and the
+        dividend is paid out, so the gain on it is the dividend, not 0."""
+        a, _ = _ledger(session)
+        _tiingo(admin_client)
+        _provider_closes(session, "QHOLD", 380)
+        row = session.get(SecurityPrice, ("QHOLD", _ago(40), "tiingo"))
+        assert row is not None
+        row.total_return_factor = D("1.01")
+        (position,) = session.scalars(
+            select(Position).where(Position.account_id == a, Position.symbol == "QHOLD")
+        )
+        _event(session, position.id, "set_quantity", "303", _ago(40))  # 1% of 300 shares
+        session.commit()
+        holding = _get(admin_client, account=str(a), symbol="QHOLD", period="1y")["holding"]
+        assert D(holding["paid_out"]) == D("30.0000")
+        assert D(holding["gain_on_it"]) == D("30.0000")
 
     def test_a_holdings_chart_carries_its_price_and_its_own_growth(
         self, admin_client: TestClient, session: Session
