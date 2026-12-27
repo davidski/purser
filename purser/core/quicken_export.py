@@ -155,14 +155,17 @@ _OPTIONAL: dict[str, tuple[str, ...]] = {
 # Where a budget or a schedule names a category (read for the names only): an
 # export lacking a table or its column adds none.
 _USED: dict[str, tuple[str, ...]] = {
-    "budget_lines": ("category_name", "is_budgeted", "category_status"),
+    # ``budget_lines`` is a view, which the reader never reads: its category
+    # rows are a budget row's target found among the categories by handle.
+    "budgets": ("target_qdb_handle", "target_kind", "is_group_row", "is_budgeted"),
     "scheduled_transactions": ("category",),
     "scheduled_transaction_splits": ("category",),
 }
 _USED_SQL = {
-    "budget_lines": (
-        'SELECT "category_name" FROM "budget_lines"'
-        ' WHERE "is_budgeted" = 1 AND "category_status" = \'category\''
+    "budgets": (
+        'SELECT c."name" FROM "budgets" b JOIN "categories" c'
+        ' ON c."qdb_handle" = b."target_qdb_handle"'
+        ' WHERE b."target_kind" = 0 AND b."is_group_row" = 0 AND b."is_budgeted" = 1'
     ),
     "scheduled_transactions": 'SELECT "category" FROM "scheduled_transactions"',
     "scheduled_transaction_splits": 'SELECT "category" FROM "scheduled_transaction_splits"',
@@ -172,7 +175,7 @@ _READS = {
     **_REQUIRED,
     **_OPTIONAL,
     **_USED,
-    "categories": (*_REQUIRED["categories"], "description"),
+    "categories": (*_REQUIRED["categories"], "description", "qdb_handle"),
 }
 
 _INVESTING = "Investing"
@@ -449,10 +452,12 @@ def _extra_categories(path: Path, connection: mac.Connection, category: Any) -> 
     splits) names, as ``category`` shows a transaction's: the import creates
     them although no transaction uses them. Quicken's own ``_`` names, the
     bracketed account names and the split placeholder are not categories."""
-    have = mac.table_columns(connection, _USED)
+    have = mac.table_columns(connection, [*_USED, "categories"])
     found: set[str] = set()
     for table, columns in _USED.items():
         if not set(columns) <= have.get(table, set()):
+            continue
+        if table == "budgets" and "qdb_handle" not in have.get("categories", set()):
             continue
         for (value,) in connection.execute(_USED_SQL[table]):
             text = mac.shared_name(path, value)

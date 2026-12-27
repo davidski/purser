@@ -1103,12 +1103,20 @@ def _budgeted(path: Path) -> Path:
         "UPDATE categories SET description = 'Animal care' WHERE name = 'Pets:Vet'",
         "UPDATE categories SET description = 'Presents' WHERE name = 'Gifts'",
         "UPDATE categories SET description = 'Cuts' WHERE name = 'Hobbies'",
-        "CREATE TABLE budget_lines (id INTEGER PRIMARY KEY, category_name TEXT,"
-        " is_budgeted INTEGER, category_status TEXT)",
-        "INSERT INTO budget_lines (category_name, is_budgeted, category_status) VALUES"
-        " ('Pets:Vet', 1, 'category'), ('Unbudgeted', 0, 'category'),"
-        " ('Hobbies', 1, 'transfer'), ('_IntInc', 1, 'category'), ('[Old Card]', 1, 'category'),"
-        " ('Groceries', 1, 'category'), (NULL, 1, 'category'), ('', 1, 'category')",
+        "ALTER TABLE categories ADD COLUMN qdb_handle INTEGER",
+        "UPDATE categories SET qdb_handle = 100 + rowid",
+        "INSERT INTO categories (name, is_income, qdb_handle) VALUES ('_IntInc', 1, 90)",
+        "CREATE TABLE budgets (id INTEGER PRIMARY KEY, target_qdb_handle INTEGER,"
+        " target_kind INTEGER, is_group_row INTEGER, is_budgeted INTEGER)",
+        # Pets:Vet budgeted; Unbudgeted not; Hobbies' handle as an account target
+        # (kind 1) and as a group row; '_IntInc'; a handle no category has.
+        "INSERT INTO budgets (target_qdb_handle, target_kind, is_group_row, is_budgeted)"
+        " SELECT qdb_handle, 0, 0, 1 FROM categories"
+        " WHERE name IN ('Pets:Vet', 'Groceries', '_IntInc')"
+        " UNION ALL SELECT qdb_handle, 0, 0, 0 FROM categories WHERE name = 'Unbudgeted'"
+        " UNION ALL SELECT qdb_handle, 1, 0, 1 FROM categories WHERE name = 'Hobbies'"
+        " UNION ALL SELECT qdb_handle, 0, 1, 1 FROM categories WHERE name = 'Hobbies'"
+        " UNION ALL SELECT 9999, 0, 0, 1",
         "CREATE TABLE scheduled_transactions (id INTEGER PRIMARY KEY, category TEXT)",
         "INSERT INTO scheduled_transactions (category) VALUES ('Side Gig'), ('--Split--'),"
         " ('_Other'), ('[Pocket Savings]')",
@@ -1125,8 +1133,8 @@ def test_the_categories_budgets_and_schedules_name_are_read(tmp_path: Path) -> N
     assert quicken_mac.read(build(tmp_path / "old.sqlite")).extra_categories == []
     cut = _change(
         build(tmp_path / "cut.sqlite"),
-        "CREATE TABLE budget_lines (id INTEGER PRIMARY KEY, category_name TEXT)",
-        "INSERT INTO budget_lines (category_name) VALUES ('Pets:Vet')",
+        "CREATE TABLE budgets (id INTEGER PRIMARY KEY, target_qdb_handle INTEGER)",
+        "INSERT INTO budgets (target_qdb_handle) VALUES (1)",
     )
     assert quicken_mac.read(cut).extra_categories == []
 
