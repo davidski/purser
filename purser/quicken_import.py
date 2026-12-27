@@ -184,6 +184,7 @@ def _file_accounts(source: quicken_mac.QuickenFile) -> dict[str, FileAccount]:
             investment_kind=account.investment_kind,
             tax_treatment=account.tax_treatment,
             hidden=account.hidden,
+            loan=account.loan,
         )
         for account in source.accounts
     }
@@ -1249,11 +1250,12 @@ def commit(
         if close_closed
         else ([], [])
     )
+    loan_warnings = result.pop("loan_warnings", [])
     return {
         **result,
         "accounts_created": result.get("accounts_created", []),
         "accounts_found": sorted(mapping.found.values()),
-        "warnings": [*file_warnings(source), *_overlap_warnings(overlaps)],
+        "warnings": [*file_warnings(source), *loan_warnings, *_overlap_warnings(overlaps)],
         "overlaps": overlaps,
         "reconciliation": _reconciliation(
             session,

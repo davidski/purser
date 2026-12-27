@@ -56,11 +56,12 @@ from collections import defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from datetime import date as date_type
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from fractions import Fraction
 from pathlib import Path
 from typing import Any
 
+from purser.core import loans as core_loans
 from purser.core import quicken_mac as mac
 from purser.core import quicken_mac_investments as inv
 from purser.core.quicken_mac import QuickenFileError
@@ -130,7 +131,28 @@ _REQUIRED: dict[str, tuple[str, ...]] = {
         "market_value",
     ),
 }
-_READS = _REQUIRED
+# Tables an older export lacks (or has with fewer columns): without them the
+# loan accounts are made without terms.
+_OPTIONAL: dict[str, tuple[str, ...]] = {
+    "loans": (
+        "id",
+        "account_id",
+        "original_balance_cents",
+        "original_length",
+        "length_unit",
+        "payments_per_year",
+        "opening_date",
+        "compounding_period",
+    ),
+    "loan_rate_changes": (
+        "record_qid",
+        "loan_id",
+        "effective_date",
+        "rate_percent",
+        "payment_cents",
+    ),
+}
+_READS = {**_REQUIRED, **_OPTIONAL}
 
 _INVESTING = "Investing"
 _OPENING_PAYEE = "Opening Balance"
@@ -233,7 +255,7 @@ def _unsupported(path: Path, what: str) -> QuickenFileError:
 
 
 def _select(table: str, order: str = "") -> str:
-    columns = ", ".join(f'"{c}"' for c in _REQUIRED[table])
+    columns = ", ".join(f'"{c}"' for c in _READS[table])
     return f'SELECT {columns} FROM "{table}"{order}'
 
 
@@ -570,6 +592,92 @@ def _peer(tables: _Tables, row: _Row, other: int | None, amount: Decimal) -> _Ro
 
 
 # ---------------------------------------------------------------------------
+# Loans
+# ---------------------------------------------------------------------------
+
+_PAYMENTS_A_YEAR: dict[int, core_loans.Frequency] = {
+    12: "monthly",
+    24: "semimonthly",
+    26: "biweekly",
+    52: "weekly",
+}
+_COMPOUNDING: dict[str, core_loans.Method] = {"daily": "daily_simple", "monthly": "monthly"}
+_RATE_STEP = Decimal("0.0001")  # what a Purser rate keeps
+
+
+def _number(value: Any) -> Decimal | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+        return None
+    try:
+        number = Decimal(str(value).strip())
+    except InvalidOperation:
+        return None
+    return number if number.is_finite() else None
+
+
+def _loans(connection: mac.Connection) -> dict[int, mac.QuickenLoan]:
+    """Each loan account's terms (account id -> terms), from the export's
+    ``loans`` and ``loan_rate_changes`` tables. An export without them, or a
+    loan that cannot be read as terms (a unit, payment frequency or length
+    Purser has none for, no amount or start, no rate), gives no entry: the
+    account is then made without terms."""
+    have = mac.table_columns(connection, _OPTIONAL)
+    if any(not set(columns) <= have.get(table, set()) for table, columns in _OPTIONAL.items()):
+        return {}
+    rates: dict[int, dict[date_type, mac.QuickenLoanRate]] = defaultdict(dict)
+    # Two rows for one date: the later record wins.
+    # ponytail: ``record_qid`` orders as the export stores it (text sorts
+    # "10" before "9"), numeric-aware ordering if an export ever needs it.
+    for _qid, loan, on, percent, cents in connection.execute(
+        _select("loan_rate_changes", ' ORDER BY "effective_date", "record_qid"')
+    ):
+        day, rate, payment = _day(on), _number(percent), _number(cents)
+        if day is None or rate is None or not 0 <= rate < 1000:
+            continue
+        rates[loan][day] = mac.QuickenLoanRate(
+            day,
+            rate.quantize(_RATE_STEP),
+            payment / 100 if payment is not None and payment > 0 else None,
+        )
+    out: dict[int, mac.QuickenLoan] = {}
+    for pk, account, cents, length, unit, per_year, opened, compounding in connection.execute(
+        _select("loans", ' ORDER BY "id"')
+    ):
+        amount, size, per = _number(cents), _number(length), _number(per_year)
+        started = _day(opened)
+        unit = (_text(unit) or "").lower()
+        months = 0
+        if size is not None:
+            months = round(size * 12) if unit == "years" else round(size) if unit == "months" else 0
+        frequency = _PAYMENTS_A_YEAR.get(int(per)) if per is not None and per == int(per) else None
+        found = sorted(rates.get(pk, {}).values(), key=lambda r: r.effective_on)
+        if (
+            account in out
+            or amount is None
+            or amount <= 0
+            or started is None
+            or not 0 < months <= 2400
+            or frequency is None
+            or not found
+        ):
+            continue
+        # The rate in force at the start is the loan's own, so a change dated
+        # on or before the start folds into it.
+        folded = [r for r in found if r.effective_on <= started]
+        initial = folded[-1] if folded else found[0]
+        out[account] = mac.QuickenLoan(
+            original_amount=amount / 100,
+            started_on=started,
+            term_months=months,
+            payment_frequency=frequency,
+            interest_method=_COMPOUNDING.get((_text(compounding) or "").lower()),
+            initial=initial,
+            later=tuple(r for r in found if r.effective_on > max(started, initial.effective_on)),
+        )
+    return out
+
+
+# ---------------------------------------------------------------------------
 # The register
 # ---------------------------------------------------------------------------
 
@@ -627,6 +735,7 @@ def _read(path: Path, connection: mac.Connection) -> mac.QuickenFile:
             stats["unlinked_transfers"] += 1
         return mac.QuickenLine(amount, cat, None, None, memo)
 
+    loans = _loans(connection)
     accounts = [
         mac.QuickenAccount(
             name=a.name,
@@ -639,6 +748,7 @@ def _read(path: Path, connection: mac.Connection) -> mac.QuickenFile:
             investment_kind=a.investment[0],
             tax_treatment=a.investment[1],
             hidden=a.hidden,
+            loan=loans.get(a.pk),
         )
         for a in tables.accounts.values()
     ]

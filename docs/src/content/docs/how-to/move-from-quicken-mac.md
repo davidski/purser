@@ -709,6 +709,13 @@ one-sided rows on the register side.
   **hidden** when Quicken hides it (`will_create.hidden`; set `hidden` in its
   `create` entry to override), and a closed one is closed as well. An account
   mapped to one Purser already has keeps its own state.
+- a loan account the request creates from a Quicken exporter database gets
+  **loan terms** from the export's loan and rate-change tables: the original
+  amount, start, term, payment frequency, interest method, and each rate with
+  its payment. A loan the export gives no rate for is created without terms,
+  and terms Purser refuses leave the account without them and add a
+  `loan_terms_not_set` warning to the result. An account mapped to one Purser
+  already has keeps its own terms.
 
 The investment half's preview counts what the register half adds to each
 investment account in the same commit (`cash.register_planned`), so its

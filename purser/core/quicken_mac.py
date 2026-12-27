@@ -81,6 +81,7 @@ from pathlib import Path
 from typing import Any
 
 from purser.core import ledger as core_ledger
+from purser.core import loans as core_loans
 from purser.core import qif as core_qif
 
 # Core Data timestamps count seconds from 2001-01-01T00:00:00Z.
@@ -277,6 +278,27 @@ class QuickenFileError(Exception):
 
 
 @dataclass(frozen=True)
+class QuickenLoanRate:
+    effective_on: date_type
+    annual_rate: Decimal  # percent
+    payment: Decimal | None  # the lender's payment from then on, if the file says
+
+
+@dataclass(frozen=True)
+class QuickenLoan:
+    """A loan account's terms as an exporter database gives them: the loan
+    and its rates, the first of which is the loan's own (``started_on``)."""
+
+    original_amount: Decimal
+    started_on: date_type
+    term_months: int
+    payment_frequency: core_loans.Frequency
+    interest_method: core_loans.Method | None  # None: Purser's default for the loan
+    initial: QuickenLoanRate
+    later: tuple[QuickenLoanRate, ...] = ()  # rate changes after ``started_on``
+
+
+@dataclass(frozen=True)
 class QuickenAccount:
     name: str
     quicken_type: str  # ZTYPENAME, verbatim
@@ -294,6 +316,8 @@ class QuickenAccount:
     tax_treatment: str | None = None
     # Quicken's hidden flag (an exporter database says; a Mac data file does not).
     hidden: bool = False
+    # A loan account's terms, where an exporter database has them.
+    loan: QuickenLoan | None = None
 
 
 @dataclass(frozen=True)

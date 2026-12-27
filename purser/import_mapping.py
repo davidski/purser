@@ -25,6 +25,7 @@ from purser import ledger as ledger_service
 from purser.core import import_overrides as core_overrides
 from purser.core import ledger as core
 from purser.core import qif as core_qif
+from purser.core.quicken_mac import QuickenLoan
 from purser.feed.importer import UNCATEGORIZED_EXPENSE, UNCATEGORIZED_INCOME
 from purser.ledger import LedgerError, NotFoundError
 from purser.models import Account, ApiToken, AuditLog
@@ -182,6 +183,7 @@ class FileAccount:
     investment_kind: str | None = None
     tax_treatment: str | None = None
     hidden: bool = False  # Quicken's hidden flag
+    loan: QuickenLoan | None = None  # a loan account's terms, where the file has them
 
 
 def created_kind(
@@ -267,6 +269,8 @@ def _new_account(name: str, target: CreateAccount, file_account: FileAccount | N
         investment_kind=kind,
         tax_treatment=tax,
         hidden=file_account.hidden if target.hidden is None else target.hidden,
+        # Only a loan gets terms; a type the request chose instead gets none.
+        loan=file_account.loan if account_type == "loan" else None,
     )
 
 
