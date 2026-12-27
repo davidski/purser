@@ -6583,6 +6583,16 @@ the same request sets them; either may then be set alone.
   hide, so it is audited and still closes. The preview shows it
   (`will_create.hidden`) and a `create` entry's `hidden` replaces it; a mapped
   account keeps its own state.
+- **The Quicken import** also carries a loan's terms: a loan account it creates
+  from a Quicken exporter database that has `loans` and `loan_rate_changes`
+  rows gets loan terms (the original amount, start, term, payment frequency,
+  interest method and the first rate and payment) through `loans.set_terms`,
+  and each later rate through `loans.change_rate`, so both are audited as a
+  person's are. A rate dated on or before the loan's start folds into the first;
+  two rates on one date keep the later record. A loan the export gives no rate,
+  a length unit or a payment frequency Purser has no term for is made without
+  terms. Terms Purser refuses leave the account without them and add a
+  `loan_terms_not_set` warning; the import goes on. A mapped account keeps its own terms.
 
 #### The two count sources
 

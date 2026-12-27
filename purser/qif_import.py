@@ -95,6 +95,7 @@ from purser.core import ledger as core
 from purser.core import qif as core_qif
 from purser.core.nearest import NearestByDay
 from purser.core.numkey import number_key
+from purser.core.quicken_mac import QuickenLoan
 from purser.db import id_in
 from purser.ledger import LedgerError, NotFoundError
 from purser.models import Account, ApiToken, LtreeType, Posting, RawFetch, Transaction
@@ -348,6 +349,7 @@ class NewAccount:
     investment_kind: str | None = None  # a brokerage account's; None: the default
     tax_treatment: str | None = None
     hidden: bool = False  # hide it once made, as a person's hide does
+    loan: QuickenLoan | None = None  # a loan account's terms, set once it is made
 
 
 def _archive_upload(session: Session, content: str, *, source: str) -> RawFetch | None:
@@ -2543,6 +2545,7 @@ def import_qif(
 
     accounts_created: list[str] = []
     created_for: dict[str, str] = {}
+    loan_warnings: list[dict[str, Any]] = []
     for qif_name, new in new_accounts.items():
         created = ledger_service.create_account(
             session,
@@ -2558,6 +2561,10 @@ def import_qif(
             ledger_service.update_account(
                 session, account_id=created.id, hidden=True, actor_token_id=actor
             )
+        if new.loan is not None:
+            warning = _set_loan_terms(session, created, new.loan, token=token)
+            if warning is not None:
+                loan_warnings.append(warning)
         account_map[qif_name] = str(created.id)
         accounts_created.append(created.path)
         created_for[qif_name] = created.path
@@ -2824,6 +2831,7 @@ def import_qif(
         "categories_created": sorted(created_categories),
         "per_account": per_account,
         **({"accounts_created": accounts_created} if new_accounts else {}),
+        **({"loan_warnings": loan_warnings} if loan_warnings else {}),
     }
     audit.record(
         session,
@@ -2841,6 +2849,55 @@ def import_qif(
         },
     )
     return result
+
+
+def _set_loan_terms(
+    session: Session, account: Account, loan: QuickenLoan, *, token: ApiToken | None
+) -> dict[str, Any] | None:
+    """Give a loan account the import just made the terms its file has: the
+    first rate sets them, each later one is a rate change. A file whose terms
+    Purser refuses leaves the account without them and says so (a warning
+    shaped as the Quicken import's own), never failing the import."""
+    from pydantic import ValidationError
+
+    from purser import loans
+    from purser.loan_schemas import RateInput, TermsInput
+
+    try:
+        with session.begin_nested():
+            loans.set_terms(
+                session,
+                account.id,
+                TermsInput(
+                    original_amount=loan.original_amount,
+                    started_on=loan.started_on,
+                    term_months=loan.term_months,
+                    annual_rate=loan.initial.annual_rate,
+                    payment_frequency=loan.payment_frequency,
+                    interest_method=loan.interest_method,
+                    required_payment=loan.initial.payment,
+                ),
+                token=token,
+            )
+            for rate in loan.later:
+                loans.change_rate(
+                    session,
+                    account.id,
+                    rate.effective_on,
+                    RateInput(
+                        effective_on=rate.effective_on,
+                        annual_rate=rate.annual_rate,
+                        payment=rate.payment,
+                    ),
+                    token=token,
+                )
+    except (LedgerError, ValidationError) as exc:
+        return {
+            "code": "loan_terms_not_set",
+            "count": 1,
+            "message": f"The loan terms for {account.path} were not set: {exc}",
+        }
+    return None
 
 
 def _uncategorized_count(session: Session, ids: list[uuid.UUID]) -> int:

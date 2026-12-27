@@ -190,7 +190,7 @@ def set_terms(
     account_id: UUID,
     request: TermsInput,
     *,
-    token: ApiToken,
+    token: ApiToken | None,
 ) -> None:
     account = _locked_loan(session, account_id)
     if request.interest_category_id is not None:
@@ -232,7 +232,7 @@ def set_terms(
     after = request.model_dump(mode="json")
     audit.record(
         session,
-        actor_token_id=token.id,
+        actor_token_id=token.id if token else None,
         action="loan.terms_set",
         entity_type="account",
         entity_id=account.id,
@@ -277,7 +277,7 @@ def change_rate(
     on: date,
     request: RateInput | None,
     *,
-    token: ApiToken,
+    token: ApiToken | None,
 ) -> None:
     account = _locked_loan(session, account_id)
     terms = session.get(LoanTerms, account_id)
@@ -309,7 +309,7 @@ def change_rate(
     operation = "delete" if request is None else "set"
     audit.record(
         session,
-        actor_token_id=token.id,
+        actor_token_id=token.id if token else None,
         action="loan.rate_changed",
         entity_type="account",
         entity_id=account.id,

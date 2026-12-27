@@ -848,3 +848,191 @@ def test_an_investments_only_import_hides_the_account_it_creates(
     done = _upload(admin_client, "/import/quicken/investments", path, request)
     assert done.status_code == 200, done.text
     assert (_accounts(admin_client)["Sample Brokerage"]["hidden_at"] is not None) is hidden
+
+
+MORTGAGE, BOAT, ODD, PLAIN_LOAN, FUTURE = 5, 6, 7, 8, 9
+LOAN_SCHEMA = """
+CREATE TABLE loans (id INTEGER PRIMARY KEY, account_id INTEGER, lender TEXT,
+  original_balance_cents INTEGER, original_years INTEGER, original_length REAL,
+  length_unit TEXT, payments_per_year INTEGER, opening_date TEXT, payment_kind TEXT,
+  pay_from_account_id INTEGER, compounding_period TEXT, interest_category_id INTEGER) STRICT;
+CREATE TABLE loan_rate_changes (record_qid INTEGER PRIMARY KEY, loan_id INTEGER,
+  effective_date TEXT, rate_percent TEXT, payment_cents INTEGER) STRICT;
+"""
+
+
+def with_loans(path: Path) -> Path:
+    """Five loan accounts: a 30-year loan with a repeated, an earlier and two
+    later rates; a 60-month biweekly one with one rate; one in a unit Purser has
+    no term for; one with no rate row; one that starts on the last ledger day."""
+    db = sqlite3.connect(path)
+    db.executescript(LOAN_SCHEMA)
+    db.executemany(
+        "INSERT INTO accounts VALUES (?, ?, 'Loan', NULL, 0, NULL, 0, 0)",
+        [
+            (MORTGAGE, "Sample Mortgage"),
+            (BOAT, "Sample Boat Loan"),
+            (ODD, "Sample Weekly Loan"),
+            (PLAIN_LOAN, "Sample Plain Loan"),
+            (FUTURE, "Sample Late Loan"),
+        ],
+    )
+    db.executemany(
+        "INSERT INTO loans VALUES (?, ?, ?, ?, NULL, ?, ?, ?, ?, NULL, NULL, ?, NULL)",
+        [
+            (
+                1,
+                MORTGAGE,
+                "Invented Savings Bank",
+                25000000,
+                30,
+                "years",
+                12,
+                "2020-03-01",
+                "daily",
+            ),
+            (2, BOAT, "Invented Credit Union", 1800000, 60, "months", 26, "2022-06-15", "weekly"),
+            (3, ODD, "Invented Lender", 500000, 3, "weeks", 52, "2022-01-01", "monthly"),
+            (4, PLAIN_LOAN, "Invented Lender", 500000, 5, "years", 12, "2022-01-01", "monthly"),
+            (5, FUTURE, "Invented Lender", 500000, 5, "years", 12, "2100-12-31", "monthly"),
+        ],
+    )
+    db.executemany(
+        "INSERT INTO loan_rate_changes VALUES (?, ?, ?, ?, ?)",
+        [
+            (10, 1, "2019-12-01", "5.00", 100000),  # before the start: folds into the first
+            (11, 1, "2020-03-01", "4.50", 126650),  # on the start: the one in force
+            (12, 1, "2023-03-01", "6.00", 130000),
+            (13, 1, "2023-03-01", "6.25", 131000),  # same date, later record: wins
+            (14, 1, "2024-03-01", "5.12346", None),
+            (20, 2, "2022-06-15", "7.5", 0),
+            (30, 3, "2022-01-01", "3.0", 1000),
+            (50, 5, "2100-12-31", "4.0", 1000),
+        ],
+    )
+    db.commit()
+    db.close()
+    return path
+
+
+def test_a_loans_terms_are_read(tmp_path: Path) -> None:
+    accounts = {
+        a.name: a.loan for a in quicken_mac.read(with_loans(build(tmp_path / "l.sqlite"))).accounts
+    }
+    mortgage = accounts["Sample Mortgage"]
+    assert mortgage is not None
+    assert (mortgage.original_amount, mortgage.started_on) == (D(250000), date(2020, 3, 1))
+    assert (mortgage.term_months, mortgage.payment_frequency) == (360, "monthly")
+    assert mortgage.interest_method == "daily_simple"
+    assert (mortgage.initial.annual_rate, mortgage.initial.payment) == (D("4.5"), D("1266.50"))
+    assert [(r.effective_on, r.annual_rate, r.payment) for r in mortgage.later] == [
+        (date(2023, 3, 1), D("6.25"), D("1310")),
+        (date(2024, 3, 1), D("5.1235"), None),  # a rate keeps four places
+    ]
+    boat = accounts["Sample Boat Loan"]
+    assert boat is not None
+    assert (boat.original_amount, boat.term_months, boat.payment_frequency) == (
+        D(18000),
+        60,
+        "biweekly",
+    )
+    assert boat.interest_method is None  # an unknown compounding takes Purser's default
+    assert boat.initial.payment is None  # a zero payment is none given
+    assert boat.later == ()
+    # No rate row, or a length unit Purser has no term for: no terms.
+    assert accounts["Sample Plain Loan"] is None
+    assert accounts["Sample Weekly Loan"] is None
+    # Not a loan row: none, whatever the type.
+    assert accounts["Everyday Checking"] is None
+
+
+def test_a_rate_after_the_start_is_not_the_initial_one(tmp_path: Path) -> None:
+    path = with_loans(build(tmp_path / "l.sqlite"))
+    _change(path, "DELETE FROM loan_rate_changes WHERE loan_id = 1 AND record_qid < 12")
+    mortgage = {a.name: a.loan for a in quicken_mac.read(path).accounts}["Sample Mortgage"]
+    assert mortgage is not None
+    # The earliest rate is the loan's own even though it is dated after the start.
+    assert mortgage.initial.effective_on == date(2023, 3, 1)
+    assert [r.effective_on for r in mortgage.later] == [date(2024, 3, 1)]
+
+
+@pytest.mark.parametrize(
+    "drop",
+    [
+        "DROP TABLE loans",
+        "DROP TABLE loan_rate_changes",
+        "ALTER TABLE loans DROP COLUMN account_id",
+    ],
+)
+def test_an_export_without_the_loan_tables_reads_without_terms(tmp_path: Path, drop: str) -> None:
+    path = _change(with_loans(build(tmp_path / "l.sqlite")), drop)
+    assert not any(a.loan for a in quicken_mac.read(path).accounts)
+    assert not any(a.loan for a in quicken_mac.read(build(tmp_path / "old.sqlite")).accounts)
+
+
+def _loan_map(**given: Any) -> dict[str, Any]:
+    """Every file account left out but the ones given."""
+    names = ["Everyday Checking", "Pocket Savings", "Sample Brokerage", "Old Card"]
+    names += ["Sample Mortgage", "Sample Boat Loan", "Sample Weekly Loan"]
+    names += ["Sample Plain Loan", "Sample Late Loan"]
+    return {"account_map": {name: given.get(name) for name in names}}
+
+
+def _terms(client: TestClient, account: dict[str, Any]) -> Any:
+    return client.get(f"/accounts/{account['id']}/loan-terms")
+
+
+def test_an_import_sets_the_terms_of_the_loans_it_creates(
+    admin_client: TestClient, tmp_path: Path
+) -> None:
+    path = with_loans(build(tmp_path / "l.sqlite"))
+    mapped = admin_client.post(
+        "/accounts", json={"name": "Mine", "type": "loan", "path": "liabilities.mine"}
+    )
+    assert mapped.status_code == 201, mapped.text
+    request = _loan_map(
+        **{
+            "Sample Mortgage": {"create": {}},
+            "Sample Boat Loan": {"create": {"type": "checking"}},  # not a loan: no terms
+            "Sample Plain Loan": {"create": {}},
+            "Sample Late Loan": {"create": {}},
+        }
+    )
+    done = _upload(admin_client, "/import/quicken", path, request)
+    assert done.status_code == 200, done.text
+    got = _accounts(admin_client)
+
+    terms = _terms(admin_client, got["Sample Mortgage"])
+    assert terms.status_code == 200, terms.text
+    body = terms.json()
+    assert (D(body["original_amount"]), body["started_on"], body["term_months"]) == (
+        D(250000),
+        "2020-03-01",
+        360,
+    )
+    assert (D(body["annual_rate"]), D(body["required_payment"])) == (D("4.5"), D("1266.5"))
+    assert (body["payment_frequency"], body["interest_method"]) == ("monthly", "daily_simple")
+    assert [
+        (r["effective_on"], D(r["annual_rate"]), r["payment"] and D(r["payment"]))
+        for r in body["rates"][1:]
+    ] == [("2023-03-01", D("6.25"), D(1310)), ("2024-03-01", D("5.1235"), None)]
+    # No terms: the account is not a loan, there is no rate row, or Purser refused them.
+    for name in ("Sample Plain Loan", "Sample Late Loan"):
+        assert _terms(admin_client, got[name]).json() is None, name
+    assert got["Sample Boat Loan"]["type"] == "checking"
+    assert _terms(admin_client, got["Sample Boat Loan"]).status_code == 422
+    # Refused terms warn, naming the account, and the import still lands.
+    refused = [w for w in done.json()["warnings"] if w["code"] == "loan_terms_not_set"]
+    assert len(refused) == 1
+    assert "liabilities.sample_late_loan" in refused[0]["message"]
+
+
+def test_a_mapped_loan_keeps_its_terms(admin_client: TestClient, tmp_path: Path) -> None:
+    path = with_loans(build(tmp_path / "l.sqlite"))
+    mine = admin_client.post(
+        "/accounts", json={"name": "Mine", "type": "loan", "path": "liabilities.mine"}
+    ).json()
+    request = _loan_map(**{"Sample Mortgage": "liabilities.mine"})
+    done = _upload(admin_client, "/import/quicken", path, request)
+    assert done.status_code == 200, done.text
+    assert _terms(admin_client, mine).json() is None
