@@ -839,6 +839,7 @@ class TestCreatingAccounts:
             "name": "Rainy Day",
             "type": "savings",
             "path": "assets.rainy_day",
+            "hidden": False,
         }
         assert by_name[CHECKING]["will_create"]["path"] == "assets.example_bank_checking"
         assert admin_client.get("/accounts").json() == []  # the preview created none

@@ -183,6 +183,7 @@ def _file_accounts(source: quicken_mac.QuickenFile) -> dict[str, FileAccount]:
             closed=account.closed,
             investment_kind=account.investment_kind,
             tax_treatment=account.tax_treatment,
+            hidden=account.hidden,
         )
         for account in source.accounts
     }

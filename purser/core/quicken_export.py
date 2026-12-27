@@ -81,6 +81,7 @@ _REQUIRED: dict[str, tuple[str, ...]] = {
         "is_closed",
         "ira_type",
         "is_tax_deferred",
+        "is_hidden",
     ),
     "categories": ("name", "is_income"),
     "transactions": (
@@ -309,6 +310,7 @@ class _Account:
     investing: bool
     ira_type: str | None = None
     tax_deferred: bool = False
+    hidden: bool = False
 
     @property
     def investment(self) -> tuple[str | None, str | None]:
@@ -393,7 +395,7 @@ def _load(path: Path, connection: mac.Connection) -> _Tables:
     stats["duplicate_account_names"] = sum(
         1 for r in account_rows if _text(r[1]) is not None and labels[r[0]] != _text(r[1])
     )
-    for pk, _name, kind, subtype, closed, ira_type, tax_deferred in account_rows:
+    for pk, _name, kind, subtype, closed, ira_type, tax_deferred, hidden in account_rows:
         investing = _text(kind) == _INVESTING or pk in holders
         accounts[pk] = _Account(
             pk,
@@ -404,6 +406,7 @@ def _load(path: Path, connection: mac.Connection) -> _Tables:
             investing,
             _text(ira_type),
             bool(tax_deferred),
+            bool(hidden),
         )
 
     internal: dict[str, str | None] = {}  # Quicken's own ``_Name`` -> its category name
@@ -635,6 +638,7 @@ def _read(path: Path, connection: mac.Connection) -> mac.QuickenFile:
             currency="USD",
             investment_kind=a.investment[0],
             tax_treatment=a.investment[1],
+            hidden=a.hidden,
         )
         for a in tables.accounts.values()
     ]
@@ -762,6 +766,7 @@ def _read_investments(path: Path, connection: mac.Connection) -> inv.InvestmentF
                     currency="USD",
                     investment_kind=a.investment[0],
                     tax_treatment=a.investment[1],
+                    hidden=a.hidden,
                 )
             )
             result.cash_lines[a.name] = []

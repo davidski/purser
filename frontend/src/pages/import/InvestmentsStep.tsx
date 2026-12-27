@@ -77,7 +77,8 @@ export function InvestmentsStep({
   function kindNote(row: InvestmentAccount): string {
     const target = request.account_map[row.file_account];
     const kind = (isCreate(target) ? target.create.investment_kind : null) ?? row.investment_kind;
-    return kind ? ` · ${investmentKindLabel(kind)}` : "";
+    const hidden = (isCreate(target) ? target.create.hidden : null) ?? row.hidden;
+    return (kind ? ` · ${investmentKindLabel(kind)}` : "") + (hidden ? " · hidden" : "");
   }
 
   function valueOf(row: InvestmentAccount): string {

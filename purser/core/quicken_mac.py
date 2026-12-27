@@ -292,6 +292,8 @@ class QuickenAccount:
     # wrong for it); None where the file does not say.
     investment_kind: str | None = None
     tax_treatment: str | None = None
+    # Quicken's hidden flag (an exporter database says; a Mac data file does not).
+    hidden: bool = False
 
 
 @dataclass(frozen=True)

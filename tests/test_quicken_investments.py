@@ -621,6 +621,7 @@ class TestHistory:
             "name": "Old Plan",
             "type": "brokerage",
             "path": "assets.old_plan",
+            "hidden": False,
         }
         closes = {s["security"]: s["closes"] for s in preview["securities"]}
         result = _post(admin_client, IMPORT, history.path, history.request()).json()

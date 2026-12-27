@@ -347,6 +347,7 @@ class NewAccount:
     currency: str = "USD"
     investment_kind: str | None = None  # a brokerage account's; None: the default
     tax_treatment: str | None = None
+    hidden: bool = False  # hide it once made, as a person's hide does
 
 
 def _archive_upload(session: Session, content: str, *, source: str) -> RawFetch | None:
@@ -2553,6 +2554,10 @@ def import_qif(
             tax_treatment=new.tax_treatment,
             actor_token_id=actor,
         )
+        if new.hidden:  # before any close: a hidden account closes as any other
+            ledger_service.update_account(
+                session, account_id=created.id, hidden=True, actor_token_id=actor
+            )
         account_map[qif_name] = str(created.id)
         accounts_created.append(created.path)
         created_for[qif_name] = created.path

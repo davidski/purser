@@ -211,6 +211,8 @@
      "currency": "USD",
      "file_account": "Brokerage One",
      "first_day": "2024-01-10",
+     "hidden": false,
+     "investment_kind": null,
      "last_day": "2025-02-10",
      "plan": null,
      "quicken_type": "BROKERAGENORMAL",
@@ -225,6 +227,8 @@
      "currency": "USD",
      "file_account": "Old Plan",
      "first_day": "2024-01-31",
+     "hidden": false,
+     "investment_kind": null,
      "last_day": "2025-03-15",
      "plan": null,
      "quicken_type": "DEFERREDCOMPRETIREMENT401K",
@@ -557,6 +561,8 @@
      "currency": "USD",
      "file_account": "Brokerage One",
      "first_day": "2024-01-10",
+     "hidden": false,
+     "investment_kind": null,
      "last_day": "2025-02-10",
      "plan": null,
      "quicken_type": "BROKERAGENORMAL",
@@ -571,6 +577,8 @@
      "currency": "USD",
      "file_account": "Old Plan",
      "first_day": "2024-01-31",
+     "hidden": false,
+     "investment_kind": null,
      "last_day": "2025-03-15",
      "plan": null,
      "quicken_type": "DEFERREDCOMPRETIREMENT401K",
@@ -949,6 +957,8 @@
      "currency": "USD",
      "file_account": "Brokerage One",
      "first_day": "2024-01-10",
+     "hidden": false,
+     "investment_kind": null,
      "last_day": "2025-02-10",
      "plan": null,
      "quicken_type": "BROKERAGENORMAL",
@@ -963,6 +973,8 @@
      "currency": "USD",
      "file_account": "Old Plan",
      "first_day": "2024-01-31",
+     "hidden": false,
+     "investment_kind": null,
      "last_day": "2025-03-15",
      "plan": null,
      "quicken_type": "DEFERREDCOMPRETIREMENT401K",
@@ -1138,6 +1150,7 @@
     "transfers_only": false,
     "type": "brokerage",
     "will_create": {
+     "hidden": false,
      "name": "Brokerage One",
      "path": "assets.brokerage_one",
      "type": "brokerage"
@@ -1191,6 +1204,7 @@
     "transfers_only": false,
     "type": "brokerage",
     "will_create": {
+     "hidden": false,
      "name": "Old Plan",
      "path": "assets.old_plan",
      "type": "brokerage"
@@ -1312,6 +1326,8 @@
      "currency": "USD",
      "file_account": "Brokerage One",
      "first_day": "2024-01-10",
+     "hidden": false,
+     "investment_kind": null,
      "last_day": "2025-02-10",
      "plan": {
       "account": null,
@@ -1361,6 +1377,7 @@
       "splits_to_record": 1,
       "switch_to_manual": false,
       "will_create": {
+       "hidden": false,
        "name": "Brokerage One",
        "path": "assets.brokerage_one",
        "type": "brokerage"
@@ -1378,6 +1395,8 @@
      "currency": "USD",
      "file_account": "Old Plan",
      "first_day": "2024-01-31",
+     "hidden": false,
+     "investment_kind": null,
      "last_day": "2025-03-15",
      "plan": {
       "account": null,
@@ -1435,6 +1454,7 @@
       "splits_to_record": 0,
       "switch_to_manual": false,
       "will_create": {
+       "hidden": false,
        "name": "Old Plan",
        "path": "assets.old_plan",
        "type": "brokerage"
@@ -1738,6 +1758,7 @@
    "account_map": {
     "Brokerage One": {
      "create": {
+      "hidden": false,
       "name": "Brokerage One",
       "path": "assets.brokerage_one",
       "type": "brokerage"
@@ -1746,6 +1767,7 @@
     "Everyday Checking": "assets.everyday_checking",
     "Old Plan": {
      "create": {
+      "hidden": false,
       "name": "Old Plan",
       "path": "assets.old_plan",
       "type": "brokerage"
@@ -1824,6 +1846,7 @@
     "transfers_only": false,
     "type": "brokerage",
     "will_create": {
+     "hidden": false,
      "name": "Brokerage One",
      "path": "assets.brokerage_one",
      "type": "brokerage"
@@ -1877,6 +1900,7 @@
     "transfers_only": false,
     "type": "brokerage",
     "will_create": {
+     "hidden": false,
      "name": "Old Plan",
      "path": "assets.old_plan",
      "type": "brokerage"
@@ -1998,6 +2022,8 @@
      "currency": "USD",
      "file_account": "Brokerage One",
      "first_day": "2024-01-10",
+     "hidden": false,
+     "investment_kind": null,
      "last_day": "2025-02-10",
      "plan": {
       "account": null,
@@ -2047,6 +2073,7 @@
       "splits_to_record": 1,
       "switch_to_manual": false,
       "will_create": {
+       "hidden": false,
        "name": "Brokerage One",
        "path": "assets.brokerage_one",
        "type": "brokerage"
@@ -2064,6 +2091,8 @@
      "currency": "USD",
      "file_account": "Old Plan",
      "first_day": "2024-01-31",
+     "hidden": false,
+     "investment_kind": null,
      "last_day": "2025-03-15",
      "plan": {
       "account": null,
@@ -2119,6 +2148,7 @@
       "splits_to_record": 0,
       "switch_to_manual": false,
       "will_create": {
+       "hidden": false,
        "name": "Old Plan",
        "path": "assets.old_plan",
        "type": "brokerage"
@@ -2427,6 +2457,7 @@
    "account_map": {
     "Brokerage One": {
      "create": {
+      "hidden": false,
       "name": "Brokerage One",
       "path": "assets.brokerage_one",
       "type": "brokerage"
@@ -2435,6 +2466,7 @@
     "Everyday Checking": "assets.everyday_checking",
     "Old Plan": {
      "create": {
+      "hidden": false,
       "name": "Old Plan",
       "path": "assets.old_plan",
       "type": "brokerage"
@@ -2493,6 +2525,8 @@
      "currency": "USD",
      "file_account": "Brokerage One",
      "first_day": "2024-01-10",
+     "hidden": false,
+     "investment_kind": null,
      "last_day": "2025-02-10",
      "plan": {
       "account": "assets.brokerage_one",
@@ -2552,6 +2586,8 @@
      "currency": "USD",
      "file_account": "Old Plan",
      "first_day": "2024-01-31",
+     "hidden": false,
+     "investment_kind": null,
      "last_day": "2025-03-15",
      "plan": {
       "account": "assets.old_plan",

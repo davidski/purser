@@ -90,6 +90,12 @@ class CreateAccount(BaseModel):
     type: str | None = None
     path: str | None = None
     investment_kind: CreateKind = None
+    hidden: bool | None = Field(
+        default=None,
+        exclude_if=is_none,
+        description="Hide the account once created (display only, as a person's hide). "
+        "Default: Quicken's hidden flag in a Quicken exporter database, else not hidden.",
+    )
 
 
 class CreateTarget(BaseModel):
@@ -108,6 +114,7 @@ def service_targets(
                 type=target.create.type,
                 path=target.create.path,
                 investment_kind=target.create.investment_kind,
+                hidden=target.create.hidden,
             )
         else:
             out[name] = target
@@ -490,6 +497,7 @@ class WillCreate(BaseModel):
     type: str
     path: str
     investment_kind: str | None = Field(default=None, exclude_if=is_none)
+    hidden: bool = False
 
 
 class ExistingAccount(BaseModel):

@@ -6577,6 +6577,12 @@ the same request sets them; either may then be set alone.
   (`will_create.investment_kind`) and a `create` entry's `investment_kind`
   replaces it, taking its own group and tax type. An account mapped to an
   existing Purser account is never changed.
+- **The Quicken import** also carries Quicken's hidden flag: an account it
+  creates from a Quicken exporter database is hidden (§3.4, display only) when
+  the export says so, through the same `update_account` call as a person's
+  hide, so it is audited and still closes. The preview shows it
+  (`will_create.hidden`) and a `create` entry's `hidden` replaces it; a mapped
+  account keeps its own state.
 
 #### The two count sources
 

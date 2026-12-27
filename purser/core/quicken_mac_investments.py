@@ -226,6 +226,7 @@ class InvestmentAccount:
     currency: str
     investment_kind: str | None = None  # as ``QuickenAccount.investment_kind``
     tax_treatment: str | None = None
+    hidden: bool = False  # as ``QuickenAccount.hidden``
 
 
 @dataclass(frozen=True)

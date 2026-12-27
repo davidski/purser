@@ -38,6 +38,12 @@ class InvestmentCreateAccount(BaseModel):
         default=None, description="Its account path; default `assets.<name as a label>`."
     )
     investment_kind: CreateKind = None
+    hidden: bool | None = Field(
+        default=None,
+        exclude_if=is_none,
+        description="Hide the account once created (display only). Default: Quicken's hidden "
+        "flag in a Quicken exporter database, else not hidden.",
+    )
 
 
 class InvestmentCreateTarget(BaseModel):
@@ -125,6 +131,7 @@ class InvestmentWillCreate(BaseModel):
     type: str
     path: str
     investment_kind: str | None = Field(default=None, exclude_if=is_none)
+    hidden: bool = False
 
 
 class InvestmentConflict(BaseModel):
@@ -322,6 +329,7 @@ class InvestmentFileAccount(BaseModel):
     last_day: date | None
     suggested_path: str | None
     investment_kind: str | None = None  # what the file says the account is, if it does
+    hidden: bool = False  # Quicken's hidden flag
     plan: InvestmentAccountPlan | None
 
 
@@ -630,6 +638,7 @@ def _targets(
                 name=target.create.name,
                 path=target.create.path,
                 investment_kind=target.create.investment_kind,
+                hidden=target.create.hidden,
             )
         else:
             out[name] = target

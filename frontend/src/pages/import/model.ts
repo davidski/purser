@@ -36,7 +36,7 @@ export type Kind = "qif" | "csv" | "quicken";
 
 /** A file account's target: an account (id or path), one to create, or
  * null (left out). */
-export type Target = string | { create: { name?: string | null; type?: string | null; path?: string | null; investment_kind?: string | null } } | null;
+export type Target = string | { create: { name?: string | null; type?: string | null; path?: string | null; investment_kind?: string | null; hidden?: boolean | null } } | null;
 
 export type AccountOption = {
   cutoff?: string | null;
@@ -237,7 +237,7 @@ export function accountNeed(
 export const unresolved = (account: Preview["accounts"][number], target: Target | undefined) =>
   target === undefined && account.transactions > 0 && !account.investment && !account.transfers_only;
 
-export const isCreate = (target: Target | undefined): target is { create: Record<string, string | null | undefined> } =>
+export const isCreate = (target: Target | undefined): target is { create: Record<string, string | boolean | null | undefined> } =>
   typeof target === "object" && target !== null;
 
 export function accountGroup(
