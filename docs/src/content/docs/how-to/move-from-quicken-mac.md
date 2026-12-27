@@ -721,6 +721,12 @@ one-sided rows on the register side.
   empty or only repeats the category's name. A category Purser already has, or
   one you map to, keeps its own description. Categories that only the investment
   half creates get none.
+- the request also creates the categories an export's **budgets and scheduled
+  transactions** name even when no transaction uses them (budget lines that are
+  budgeted, and schedule and schedule-split categories; not Quicken's own `_`
+  names or account transfers). The preview lists them with 0 entries, and they
+  are mapped, created and described like any other. The budgets and schedules
+  themselves are not imported.
 
 The investment half's preview counts what the register half adds to each
 investment account in the same commit (`cash.register_planned`), so its

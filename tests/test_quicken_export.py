@@ -1091,3 +1091,87 @@ def test_an_import_describes_the_categories_it_creates(
     assert got["expenses.home.repairs"] == "x" * 500  # cut to what an account holds
     assert got["expenses.home"] is None  # a parent the file gives none
     assert got["income.pay"] == "Mine"  # a mapped category keeps its own
+
+
+def _budgeted(path: Path) -> Path:
+    """A budget and a schedule that name categories no transaction uses."""
+    return _change(
+        path,
+        "ALTER TABLE categories ADD COLUMN description TEXT",
+        "INSERT INTO categories (name, is_income) VALUES ('Pets:Vet', 0), ('Side Gig', 1),"
+        " ('Gifts', 0), ('Hobbies', 0), ('Unbudgeted', 0)",
+        "UPDATE categories SET description = 'Animal care' WHERE name = 'Pets:Vet'",
+        "UPDATE categories SET description = 'Presents' WHERE name = 'Gifts'",
+        "UPDATE categories SET description = 'Cuts' WHERE name = 'Hobbies'",
+        "CREATE TABLE budget_lines (id INTEGER PRIMARY KEY, category_name TEXT,"
+        " is_budgeted INTEGER, category_status TEXT)",
+        "INSERT INTO budget_lines (category_name, is_budgeted, category_status) VALUES"
+        " ('Pets:Vet', 1, 'category'), ('Unbudgeted', 0, 'category'),"
+        " ('Hobbies', 1, 'transfer'), ('_IntInc', 1, 'category'), ('[Old Card]', 1, 'category'),"
+        " ('Groceries', 1, 'category'), (NULL, 1, 'category'), ('', 1, 'category')",
+        "CREATE TABLE scheduled_transactions (id INTEGER PRIMARY KEY, category TEXT)",
+        "INSERT INTO scheduled_transactions (category) VALUES ('Side Gig'), ('--Split--'),"
+        " ('_Other'), ('[Pocket Savings]')",
+        "CREATE TABLE scheduled_transaction_splits (id INTEGER PRIMARY KEY, category TEXT)",
+        "INSERT INTO scheduled_transaction_splits (category) VALUES ('Gifts'), ('Gifts')",
+    )
+
+
+def test_the_categories_budgets_and_schedules_name_are_read(tmp_path: Path) -> None:
+    source = quicken_mac.read(_budgeted(build(tmp_path / "b.sqlite")))
+    # Not the unbudgeted line, a transfer line, '_' and '[' names or the split mark.
+    assert source.extra_categories == ["Gifts", "Groceries", "Pets:Vet", "Side Gig"]
+    # Without the tables (an older export), or without a column, nothing is added.
+    assert quicken_mac.read(build(tmp_path / "old.sqlite")).extra_categories == []
+    cut = _change(
+        build(tmp_path / "cut.sqlite"),
+        "CREATE TABLE budget_lines (id INTEGER PRIMARY KEY, category_name TEXT)",
+        "INSERT INTO budget_lines (category_name) VALUES ('Pets:Vet')",
+    )
+    assert quicken_mac.read(cut).extra_categories == []
+
+
+def test_an_import_creates_the_categories_only_budgets_and_schedules_name(
+    admin_client: TestClient, tmp_path: Path
+) -> None:
+    path = _budgeted(build(tmp_path / "b.sqlite"))
+    request: dict[str, Any] = {
+        "account_map": {
+            "Everyday Checking": {"create": {}},
+            "Pocket Savings": {"create": {}},
+            "Sample Brokerage": None,
+            "Old Card": None,
+        }
+    }
+    preview = _upload(admin_client, "/import/quicken/preview", path, request)
+    assert preview.status_code == 200, preview.text
+    listed = {c["name"]: c for c in preview.json()["category_details"]}
+    assert listed["Pets:Vet"]["entries"] == 0
+    assert listed["Side Gig"]["resolves_to"][0]["path"] == "income.side_gig"
+    assert listed["Gifts"]["resolves_to"][0]["path"] == "expenses.gifts"
+    assert not {"Unbudgeted", "Hobbies", "_IntInc", "[Old Card]", "--Split--"} & listed.keys()
+    assert "expenses.pets.vet" in preview.json()["categories_created"]
+    done = _upload(admin_client, "/import/quicken", path, request)
+    assert done.status_code == 200, done.text
+    got = {r["path"]: r["description"] for r in admin_client.get("/categories").json()}
+    assert got["expenses.pets.vet"] == "Animal care"
+    assert got["expenses.gifts"] == "Presents"
+    assert "income.side_gig" in got
+    assert "expenses.unbudgeted" not in got
+    assert "expenses.hobbies" not in got
+
+
+def test_an_export_without_budgets_or_schedules_still_imports(
+    admin_client: TestClient, tmp_path: Path
+) -> None:
+    path = build(tmp_path / "old.sqlite")
+    request: dict[str, Any] = {
+        "account_map": {
+            "Everyday Checking": {"create": {}},
+            "Pocket Savings": {"create": {}},
+            "Sample Brokerage": None,
+            "Old Card": None,
+        }
+    }
+    done = _upload(admin_client, "/import/quicken", path, request)
+    assert done.status_code == 200, done.text

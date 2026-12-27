@@ -522,6 +522,15 @@ def category_details(
             elif t.transfer_account is None:
                 note(t.category, t.amount, invert)
 
+    # Categories a budget or a schedule names: listed with no line, and made.
+    for category in qif_import.extra_categories_to_create(parsed, resolved_map, balance_only):
+        try:
+            path = qif_import.category_path(category, ZERO, resolved_map)
+        except LedgerError as exc:
+            errors.setdefault(category, str(exc))
+        else:
+            usage[category].setdefault(path, [0, ZERO])
+
     paths = {path for by_path in usage.values() for path in by_path if path}
     existing = (
         set(session.execute(select(Account.path).where(Account.path.in_(paths))).scalars())
