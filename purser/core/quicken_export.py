@@ -152,7 +152,8 @@ _OPTIONAL: dict[str, tuple[str, ...]] = {
         "payment_cents",
     ),
 }
-_READS = {**_REQUIRED, **_OPTIONAL}
+# A column an older export lacks: without it the categories carry no description.
+_READS = {**_REQUIRED, **_OPTIONAL, "categories": (*_REQUIRED["categories"], "description")}
 
 _INVESTING = "Investing"
 _OPENING_PAYEE = "Opening Balance"
@@ -255,7 +256,7 @@ def _unsupported(path: Path, what: str) -> QuickenFileError:
 
 
 def _select(table: str, order: str = "") -> str:
-    columns = ", ".join(f'"{c}"' for c in _READS[table])
+    columns = ", ".join(f'"{c}"' for c in _REQUIRED.get(table) or _READS[table])
     return f'SELECT {columns} FROM "{table}"{order}'
 
 
@@ -392,6 +393,7 @@ class _Tables:
     rows: dict[int, _Row]
     splits: dict[int, list[_Split]]
     category_kinds: dict[str, str]
+    category_descriptions: dict[str, str]
     # (a, b): row a points at row b as the other side of a transfer.
     edges: set[tuple[int, int]]
     # Row -> its investment row's transfer leg: what it moves to or from the
@@ -404,6 +406,21 @@ class _Tables:
     stats: dict[str, int]
     # Investment ``transaction_type`` -> its category name, as ``category`` reads it.
     action_categories: dict[str, str | None]
+
+
+def _descriptions(connection: mac.Connection, category: Any) -> dict[str, str]:
+    """Each category's own description (category path -> text), where the
+    export has the column. Quicken often repeats the category's name there, and
+    that says nothing: it is left out, as is an empty one."""
+    if "description" not in mac.table_columns(connection, ["categories"]).get("categories", ()):
+        return {}
+    sql = 'SELECT "name", "description" FROM "categories" ORDER BY "name"'
+    out: dict[str, str] = {}
+    for name, text in connection.execute(sql):
+        shown, text = category(name) if isinstance(name, str) and name else None, _text(text)
+        if shown is not None and text and text.casefold() != shown.split(":")[-1].casefold():
+            out.setdefault(shown, text)
+    return out
 
 
 def _load(path: Path, connection: mac.Connection) -> _Tables:
@@ -463,6 +480,7 @@ def _load(path: Path, connection: mac.Connection) -> _Tables:
         shown = category(name) if name else None
         if shown is not None and is_income in (0, 1):
             kinds[shown] = "income" if is_income else "expense"
+    descriptions = _descriptions(connection, category)
     action_categories = {kind: category(name) for kind, name in _ACTION_CATEGORIES.items()}
     for shown in action_categories.values():
         if shown is not None:
@@ -555,7 +573,16 @@ def _load(path: Path, connection: mac.Connection) -> _Tables:
             if len(group) > 1:
                 fan[other] = [(-ln.amount, ln.memo) for ln in group]
     return _Tables(
-        accounts, rows, dict(splits), kinds, edges, transfer_legs, fan, stats, action_categories
+        accounts,
+        rows,
+        dict(splits),
+        kinds,
+        descriptions,
+        edges,
+        transfer_legs,
+        fan,
+        stats,
+        action_categories,
     )
 
 
@@ -809,6 +836,7 @@ def _read(path: Path, connection: mac.Connection) -> mac.QuickenFile:
         accounts=accounts,
         transactions=transactions,
         category_kinds=tables.category_kinds,
+        category_descriptions=tables.category_descriptions,
         model_version=None,
         stats=stats,
     )

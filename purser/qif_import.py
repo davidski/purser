@@ -2826,6 +2826,8 @@ def import_qif(
     reseated = starting_balance.reseat_all(session)
     stats["uncategorized"] = _uncategorized_count(session, created_rows)
 
+    _describe_new_categories(session, parsed, category_map, created_categories, actor)
+
     result = {
         **stats,
         "categories_created": sorted(created_categories),
@@ -2849,6 +2851,27 @@ def import_qif(
         },
     )
     return result
+
+
+def _describe_new_categories(
+    session: Session,
+    parsed: core_qif.QifFile,
+    category_map: Mapping[str, str | None],
+    created: set[str],
+    actor: uuid.UUID | None,
+) -> None:
+    """Give each category this import created the description its file has
+    (a Quicken exporter database's), cut to the 500 characters an account's
+    description holds. A category the ledger already had keeps its own."""
+    for name, note in sorted(parsed.category_descriptions.items()):
+        path = category_map.get(name)
+        if path is None or path not in created:
+            continue
+        account = ledger_service.account_by_path(session, path)
+        if account.description is None:
+            ledger_service.update_category(
+                session, category_id=account.id, description=note[:500], actor_token_id=actor
+            )
 
 
 def _set_loan_terms(
