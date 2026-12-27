@@ -6593,6 +6593,13 @@ the same request sets them; either may then be set alone.
   a length unit or a payment frequency Purser has no term for is made without
   terms. Terms Purser refuses leave the account without them and add a
   `loan_terms_not_set` warning; the import goes on. A mapped account keeps its own terms.
+- **The Quicken import** also describes the categories it creates: a category
+  created from a Quicken exporter database whose `categories` table has a
+  `description` column gets that text (trimmed, cut to 500 characters) through
+  `update_category`, so it is audited as a person's edit is. An empty one, or one
+  that only repeats the category's own name, is left out. A category the ledger
+  already had, mapped or not, keeps its own description. The register half sets
+  it; a category only the investment half creates gets none.
 
 #### The two count sources
 

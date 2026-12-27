@@ -141,6 +141,9 @@ class QifFile:
     # ``!Type:Cat`` list marks each ``I`` or ``E``, a Quicken data file tags
     # each. The planner roots an unmapped category by it (#821).
     category_kinds: dict[str, str] = field(default_factory=dict)
+    # A category's own description, set on it when the import creates it (a
+    # Quicken exporter database has them; a QIF file does not).
+    category_descriptions: dict[str, str] = field(default_factory=dict)
 
 
 _TYPE_MAP = {

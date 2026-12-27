@@ -1036,3 +1036,58 @@ def test_a_mapped_loan_keeps_its_terms(admin_client: TestClient, tmp_path: Path)
     done = _upload(admin_client, "/import/quicken", path, request)
     assert done.status_code == 200, done.text
     assert _terms(admin_client, mine).json() is None
+
+
+def _described(path: Path) -> Path:
+    return _change(
+        path,
+        "ALTER TABLE categories ADD COLUMN description TEXT",
+        "UPDATE categories SET description = ' Food and household ' WHERE name = 'Groceries'",
+        # The category's own name, in another case: nothing to say.
+        "UPDATE categories SET description = 'REPAIRS' WHERE name = 'Home:Repairs'",
+        "UPDATE categories SET description = '  ' WHERE name = 'Salary'",
+    )
+
+
+def test_a_categorys_description_is_read(tmp_path: Path) -> None:
+    source = quicken_mac.read(_described(build(tmp_path / "d.sqlite")))
+    assert source.category_descriptions == {"Groceries": "Food and household"}
+    # An older export has no such column: no descriptions, and the file reads.
+    assert quicken_mac.read(build(tmp_path / "old.sqlite")).category_descriptions == {}
+
+
+def test_an_import_describes_the_categories_it_creates(
+    admin_client: TestClient, tmp_path: Path
+) -> None:
+    path = _change(
+        _described(build(tmp_path / "d.sqlite")),
+        "UPDATE categories SET description = 'Pay from the job' WHERE name = 'Salary'",
+        f"UPDATE categories SET description = '{'x' * 600}' WHERE name = 'Home:Repairs'",
+    )
+    mine = admin_client.post(
+        "/accounts",
+        json={
+            "name": "Pay",
+            "type": "category_income",
+            "path": "income.pay",
+            "description": "Mine",
+        },
+    )
+    assert mine.status_code == 201, mine.text
+    request: dict[str, Any] = {
+        "account_map": {
+            "Everyday Checking": {"create": {}},
+            "Pocket Savings": {"create": {}},
+            "Sample Brokerage": None,
+            "Old Card": None,
+        },
+        "category_map": {"Salary": "income.pay"},
+    }
+    done = _upload(admin_client, "/import/quicken", path, request)
+    assert done.status_code == 200, done.text
+    rows = admin_client.get("/categories").json()
+    got = {r["path"]: r["description"] for r in rows}
+    assert got["expenses.groceries"] == "Food and household"
+    assert got["expenses.home.repairs"] == "x" * 500  # cut to what an account holds
+    assert got["expenses.home"] is None  # a parent the file gives none
+    assert got["income.pay"] == "Mine"  # a mapped category keeps its own

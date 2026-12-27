@@ -716,6 +716,11 @@ one-sided rows on the register side.
   and terms Purser refuses leave the account without them and add a
   `loan_terms_not_set` warning to the result. An account mapped to one Purser
   already has keeps its own terms.
+- a category the request creates from a Quicken exporter database gets the
+  **description** the export gives it (up to 500 characters), unless that is
+  empty or only repeats the category's name. A category Purser already has, or
+  one you map to, keeps its own description. Categories that only the investment
+  half creates get none.
 
 The investment half's preview counts what the register half adds to each
 investment account in the same commit (`cash.register_planned`), so its
