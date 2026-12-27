@@ -6858,7 +6858,7 @@ row's own date (decision 92).
 
 | Setting | Values | Default |
 |---|---|---|
-| `price_provider` | `none`, `tiingo`, `eodhd` | `none` |
+| `price_provider` | `none`, `tiingo`, `eodhd`, `twelvedata` | `none` |
 | `price_fallback_provider` | the same, not the same one | `none` |
 | `price_crypto_provider` | `none`, `coinbase` (no key) | `none` |
 | `price_stale_days` | days before a close is stale | 7 |
@@ -6887,6 +6887,32 @@ row's own date (decision 92).
   asked as its last year first, so a refusal of the older part never costs a
   recent close, and a 403 on a window that ended more than a year ago counts as
   answered when no fallback is asked after it.
+- *Twelve Data.* `GET /time_series` with `interval=1day`, the key in the
+  `Authorization: apikey` header, prices as JSON strings newest first. Its
+  default series is split adjusted, so every window is asked twice (two
+  credits): `adjust=none` gives the stored close and `adjust=all` (splits and
+  dividends) the factors, chained as above. Two series, not `/dividends` and
+  `/splits` beside one, because that is two credits and nothing to
+  reconstruct. `end_date` is exclusive on daily rows, so a day later is sent;
+  a window with no rows answers 400 "No data is available" and is an empty
+  answer. A share class keeps its dot (`BRK.B`); mutual funds are served.
+  The open UTC day is never asked. A request holds 5,000 rows, so a window
+  older than its newest 31 days is asked in spans of 6,500 days.
+  - *The free plan* allows 8 credits a minute and 800 a day, counted per key
+    by clock minute. Calls are paced to 6 a minute, leaving room for other
+    users of the key. A minute refusal waits into the next clock minute and
+    asks again, up to 3 times; one that outlasts them fails that window only.
+    The daily 429 ("for the day") fails that call as "daily limit reached",
+    and every later call of the run fails the same way without asking. Nothing
+    answered is lost: the windows failed are asked again on the next run.
+  - *A long first backfill* spans runs without costing a recent close. Each
+    window is cut into its newest 31 days and its history, and the run asks
+    every symbol's newest window (in the order of the table below) before any
+    symbol's history, so the credits run out in history. The history window
+    reaches a week into the newest one, and each older span a week into the
+    span after it (in the same call or a later run), so every seam keeps its
+    factor and only a symbol's first day has none. A
+    symbol's first backfill costs 4 credits, each day after 2 per symbol.
 - Settings repeats the chosen provider's condition of use and links to it;
   Purser promises nothing about a licence (decision 240).
 
@@ -6950,7 +6976,7 @@ zero but not yet closed is history.
 
 #### Total-return data and benchmarks
 
-Beside its unadjusted close, a Tiingo or EODHD row stores `total_return_factor`:
+Beside its unadjusted close, a Tiingo, EODHD or Twelve Data row stores `total_return_factor`:
 the provider's split- and dividend-adjusted close over the adjusted close of the
 previous row **of the same answer**. Providers recompute their adjusted series
 backwards after each dividend or split, so a stored adjusted close would go
