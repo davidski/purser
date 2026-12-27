@@ -359,6 +359,7 @@
     "transfers_only": false,
     "type": "checking",
     "will_create": {
+     "hidden": false,
      "name": "Rainy Day Savings",
      "path": "assets.rainy_day_savings",
      "type": "checking"

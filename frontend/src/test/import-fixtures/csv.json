@@ -228,6 +228,7 @@
     "transfers_only": false,
     "type": "checking",
     "will_create": {
+     "hidden": false,
      "name": "Example Bank",
      "path": "assets.example_bank",
      "type": "checking"

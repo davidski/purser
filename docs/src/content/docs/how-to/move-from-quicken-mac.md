@@ -705,6 +705,10 @@ one-sided rows on the register side.
   not say, and the account is a brokerage one. Send another
   `investment_kind` to change it. An account mapped to one Purser already has
   is left as it is.
+- an account the request creates from a Quicken exporter database is created
+  **hidden** when Quicken hides it (`will_create.hidden`; set `hidden` in its
+  `create` entry to override), and a closed one is closed as well. An account
+  mapped to one Purser already has keeps its own state.
 
 The investment half's preview counts what the register half adds to each
 investment account in the same commit (`cash.register_planned`), so its

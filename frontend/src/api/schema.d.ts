@@ -11269,6 +11269,11 @@ export interface components {
          */
         CreateAccount: {
             /**
+             * Hidden
+             * @description Hide the account once created (display only, as a person's hide). Default: Quicken's hidden flag in a Quicken exporter database, else not hidden.
+             */
+            hidden?: boolean | null;
+            /**
              * Investment Kind
              * @description A brokerage (investment) account only: its kind, which fills the account's group and tax type. Default: the kind a Quicken exporter database gives the account, else `brokerage`.
              */
@@ -14124,6 +14129,11 @@ export interface components {
             file_account: string;
             /** First Day */
             first_day: string | null;
+            /**
+             * Hidden
+             * @default false
+             */
+            hidden: boolean;
             /** Investment Kind */
             investment_kind?: string | null;
             /** Last Day */
@@ -14623,6 +14633,11 @@ export interface components {
         };
         /** InvestmentWillCreate */
         InvestmentWillCreate: {
+            /**
+             * Hidden
+             * @default false
+             */
+            hidden: boolean;
             /** Investment Kind */
             investment_kind?: string | null;
             /** Name */
@@ -25725,6 +25740,11 @@ export interface components {
         };
         /** WillCreate */
         WillCreate: {
+            /**
+             * Hidden
+             * @default false
+             */
+            hidden: boolean;
             /** Investment Kind */
             investment_kind?: string | null;
             /** Name */

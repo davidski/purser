@@ -174,6 +174,7 @@ class TestQifAccounts:
             "name": "Example Card",
             "type": "credit_card",
             "path": "liabilities.example_card",
+            "hidden": False,
         }
         # Two rows; the payment is the checking side's transfer.
         assert _account(planned, "Example Card")["counts"]["would_import"] == 2

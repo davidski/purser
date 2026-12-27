@@ -13129,6 +13129,18 @@
       "CreateAccount": {
         "description": "The Purser account to create for a file account at the commit\n(decision 204: nothing is created before it). Every field is optional:\nthe name defaults to the file account's (a file that names no account,\n`__default__`, needs one), the type to the one suggested for it and the\npath to its `suggested_path`. The same request again finds the account\nits first run created.",
         "properties": {
+          "hidden": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Hide the account once created (display only, as a person's hide). Default: Quicken's hidden flag in a Quicken exporter database, else not hidden.",
+            "title": "Hidden"
+          },
           "investment_kind": {
             "anyOf": [
               {
@@ -20515,6 +20527,11 @@
             ],
             "title": "First Day"
           },
+          "hidden": {
+            "default": false,
+            "title": "Hidden",
+            "type": "boolean"
+          },
           "investment_kind": {
             "anyOf": [
               {
@@ -21648,6 +21665,11 @@
       },
       "InvestmentWillCreate": {
         "properties": {
+          "hidden": {
+            "default": false,
+            "title": "Hidden",
+            "type": "boolean"
+          },
           "investment_kind": {
             "anyOf": [
               {
@@ -49908,6 +49930,11 @@
       },
       "WillCreate": {
         "properties": {
+          "hidden": {
+            "default": false,
+            "title": "Hidden",
+            "type": "boolean"
+          },
           "investment_kind": {
             "anyOf": [
               {
@@ -58712,6 +58739,18 @@
                                   "create": {
                                     "description": "The Purser account to create for a file account at the commit\n(decision 204: nothing is created before it). Every field is optional:\nthe name defaults to the file account's (a file that names no account,\n`__default__`, needs one), the type to the one suggested for it and the\npath to its `suggested_path`. The same request again finds the account\nits first run created.",
                                     "properties": {
+                                      "hidden": {
+                                        "anyOf": [
+                                          {
+                                            "type": "boolean"
+                                          },
+                                          {
+                                            "type": "null"
+                                          }
+                                        ],
+                                        "description": "Hide the account once created (display only, as a person's hide). Default: Quicken's hidden flag in a Quicken exporter database, else not hidden.",
+                                        "title": "Hidden"
+                                      },
                                       "investment_kind": {
                                         "anyOf": [
                                           {
@@ -59350,6 +59389,18 @@
                                   "create": {
                                     "description": "A brokerage account the import creates, its holdings entered in Purser.",
                                     "properties": {
+                                      "hidden": {
+                                        "anyOf": [
+                                          {
+                                            "type": "boolean"
+                                          },
+                                          {
+                                            "type": "null"
+                                          }
+                                        ],
+                                        "description": "Hide the account once created (display only). Default: Quicken's hidden flag in a Quicken exporter database, else not hidden.",
+                                        "title": "Hidden"
+                                      },
                                       "investment_kind": {
                                         "anyOf": [
                                           {
@@ -59810,6 +59861,18 @@
                                   "create": {
                                     "description": "A brokerage account the import creates, its holdings entered in Purser.",
                                     "properties": {
+                                      "hidden": {
+                                        "anyOf": [
+                                          {
+                                            "type": "boolean"
+                                          },
+                                          {
+                                            "type": "null"
+                                          }
+                                        ],
+                                        "description": "Hide the account once created (display only). Default: Quicken's hidden flag in a Quicken exporter database, else not hidden.",
+                                        "title": "Hidden"
+                                      },
                                       "investment_kind": {
                                         "anyOf": [
                                           {
@@ -60264,6 +60327,18 @@
                                   "create": {
                                     "description": "The Purser account to create for a file account at the commit\n(decision 204: nothing is created before it). Every field is optional:\nthe name defaults to the file account's (a file that names no account,\n`__default__`, needs one), the type to the one suggested for it and the\npath to its `suggested_path`. The same request again finds the account\nits first run created.",
                                     "properties": {
+                                      "hidden": {
+                                        "anyOf": [
+                                          {
+                                            "type": "boolean"
+                                          },
+                                          {
+                                            "type": "null"
+                                          }
+                                        ],
+                                        "description": "Hide the account once created (display only, as a person's hide). Default: Quicken's hidden flag in a Quicken exporter database, else not hidden.",
+                                        "title": "Hidden"
+                                      },
                                       "investment_kind": {
                                         "anyOf": [
                                           {

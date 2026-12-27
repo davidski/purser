@@ -119,6 +119,7 @@ class CreateAccount:
     path: str | None = None
     investment_kind: str | None = None  # default: the file's, else brokerage
     tax_treatment: str | None = None  # the file's, which goes with its kind only
+    hidden: bool | None = None  # hide it once made; default: the file's flag
 
 
 Target = str | CreateAccount | None
@@ -288,7 +289,13 @@ def _mapping(
             kind, tax = import_mapping.created_kind(
                 target.investment_kind, known[name].investment_kind, known[name].tax_treatment
             )
-            made = CreateAccount(name=label, path=path, investment_kind=kind, tax_treatment=tax)
+            made = CreateAccount(
+                name=label,
+                path=path,
+                investment_kind=kind,
+                tax_treatment=tax,
+                hidden=known[name].hidden if target.hidden is None else target.hidden,
+            )
             out.append(_Mapped([known[name]], None, made, cutoff, cash_cutoff))
             continue
         account = ledger_service.resolve_account(session, target)
@@ -2025,6 +2032,7 @@ def _account_view(plan: _AccountPlan) -> dict[str, Any]:
                 "name": create.name,
                 "type": "brokerage",
                 "path": create.path,
+                "hidden": create.hidden,
                 **(
                     {"investment_kind": create.investment_kind}
                     if create.investment_kind is not None
@@ -2094,6 +2102,7 @@ def _file_accounts(
                 "last_day": max(days) if days else None,
                 "suggested_path": suggested_path(file_account.name),
                 "investment_kind": file_account.investment_kind,
+                "hidden": file_account.hidden,
                 "plan": views[id(plan)] if plan is not None else None,
             }
         )
@@ -2775,6 +2784,10 @@ def commit(
                 holdings_source="manual",
                 actor_token_id=actor,
             )
+            if mapped.create.hidden:
+                ledger_service.update_account(
+                    session, account_id=made.id, hidden=True, actor_token_id=actor
+                )
             mapped.account = made
             created.append(made.path)
     for plan in first:
@@ -3219,8 +3232,14 @@ def _whole_file_request(
                     source_account.investment_kind,
                     source_account.tax_treatment,
                 )
+                hidden = getattr(target, "hidden", None)
+                hidden = source_account.hidden if hidden is None else hidden
                 targets[name] = CreateAccount(
-                    name=label, path=path, investment_kind=chosen, tax_treatment=tax
+                    name=label,
+                    path=path,
+                    investment_kind=chosen,
+                    tax_treatment=tax,
+                    hidden=hidden,
                 )
                 to_create[name] = qif_import.NewAccount(
                     name=label,
@@ -3229,6 +3248,7 @@ def _whole_file_request(
                     currency=source_account.currency,
                     investment_kind=chosen,
                     tax_treatment=tax,
+                    hidden=hidden,
                 )
         given = options.account_options.get(name, AccountOptions())
         own[name] = AccountOptions(

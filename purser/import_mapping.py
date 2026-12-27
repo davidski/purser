@@ -158,6 +158,8 @@ class CreateAccount:
     path: str | None = None
     # A brokerage account's kind; default: the one the file gives it, if any.
     investment_kind: str | None = None
+    # Hidden (display only), as Quicken's flag says; default: the file's.
+    hidden: bool | None = None
 
 
 Target = str | CreateAccount | None
@@ -179,6 +181,7 @@ class FileAccount:
     # exporter database): its kind, and a tax type where the kind's is wrong.
     investment_kind: str | None = None
     tax_treatment: str | None = None
+    hidden: bool = False  # Quicken's hidden flag
 
 
 def created_kind(
@@ -263,6 +266,7 @@ def _new_account(name: str, target: CreateAccount, file_account: FileAccount | N
         currency=file_account.currency,
         investment_kind=kind,
         tax_treatment=tax,
+        hidden=file_account.hidden if target.hidden is None else target.hidden,
     )
 
 
@@ -759,7 +763,14 @@ def will_create(new: NewAccount | None) -> dict[str, Any] | None:
     which a request can send back as that entry."""
     if new is None:
         return None
-    out: dict[str, Any] = {"name": new.name, "type": new.type, "path": new.path}
+    # ``hidden`` is always said, so a request that sends this entry back keeps
+    # a ``create.hidden: false`` that overrode the file's flag.
+    out: dict[str, Any] = {
+        "name": new.name,
+        "type": new.type,
+        "path": new.path,
+        "hidden": new.hidden,
+    }
     if new.investment_kind is not None:
         out["investment_kind"] = new.investment_kind
     return out
@@ -775,6 +786,7 @@ def _target_out(target: Target) -> Any:
                     ("type", target.type),
                     ("path", target.path),
                     ("investment_kind", target.investment_kind),
+                    ("hidden", target.hidden),
                 )
                 if value is not None
             }
@@ -1160,5 +1172,7 @@ def _investment_accounts(
                 create["path"] = at
             if account.get("investment_kind") is not None:
                 create["investment_kind"] = account["investment_kind"]
+            if account.get("hidden"):
+                create["hidden"] = True
             account_map[name] = {"create": create}
     return mapped

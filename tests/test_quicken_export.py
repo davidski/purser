@@ -9,6 +9,7 @@ carries a view and a generated column, as a real export does.
 
 import json
 import sqlite3
+import uuid
 from datetime import date
 from decimal import Decimal
 from fractions import Fraction
@@ -17,16 +18,20 @@ from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import Engine, select
+from sqlalchemy.orm import Session
 
 from purser.core import quicken_export, quicken_mac
 from purser.core import quicken_mac_investments as investments
+from purser.models import AuditLog
 
 D = Decimal
 
 SCHEMA = """
 CREATE TABLE metadata (key TEXT PRIMARY KEY, value TEXT) STRICT;
 CREATE TABLE accounts (id INTEGER PRIMARY KEY, name TEXT UNIQUE, account_type TEXT,
-  account_subtype TEXT, is_closed INTEGER, ira_type TEXT, is_tax_deferred INTEGER) STRICT;
+  account_subtype TEXT, is_closed INTEGER, ira_type TEXT, is_tax_deferred INTEGER,
+  is_hidden INTEGER) STRICT;
 CREATE TABLE categories (id INTEGER PRIMARY KEY, name TEXT UNIQUE, is_income INTEGER) STRICT;
 CREATE TABLE transactions (id INTEGER PRIMARY KEY, account_id INTEGER, transaction_date TEXT,
   amount TEXT, payee TEXT, memo TEXT, number TEXT, category TEXT, transfer_account_id INTEGER,
@@ -58,7 +63,7 @@ def build(path: Path, *, version: str = "96", open_shares: str = "19.00000000") 
     db.executescript(SCHEMA)
     db.execute("INSERT INTO metadata VALUES ('schema_version', ?)", (version,))
     db.executemany(
-        "INSERT INTO accounts VALUES (?, ?, ?, ?, ?, NULL, 0)",
+        "INSERT INTO accounts VALUES (?, ?, ?, ?, ?, NULL, 0, 0)",
         [
             (CHECKING, "Everyday Checking", "Banking", None, 0),
             (SAVINGS, "Pocket Savings", "Banking", "Savings", 0),
@@ -392,7 +397,7 @@ def test_account_names_are_unique(tmp_path: Path) -> None:
     path = _change(
         build(tmp_path / "names.sqlite"),
         "UPDATE accounts SET name = ' Everyday Checking' WHERE id = 4",
-        "INSERT INTO accounts VALUES (5, 'Everyday Checking ', 'Banking', NULL, 0, NULL, 0)",
+        "INSERT INTO accounts VALUES (5, 'Everyday Checking ', 'Banking', NULL, 0, NULL, 0, 0)",
     )
     file = quicken_mac.read(path)
     names = [a.name for a in file.accounts]
@@ -614,7 +619,7 @@ GROUPS = {
 def with_kinds(path: Path) -> Path:
     db = sqlite3.connect(path)
     db.executemany(
-        "INSERT INTO accounts VALUES (?, ?, 'Investing', ?, 0, ?, ?)",
+        "INSERT INTO accounts VALUES (?, ?, 'Investing', ?, 0, ?, ?, 0)",
         [(100 + i, n, sub, ira, deferred) for i, (n, sub, ira, deferred, *_) in enumerate(KINDS)],
     )
     db.commit()
@@ -718,3 +723,128 @@ def test_the_suggested_request_creates_an_investment_account_with_its_kind(
     assert create["investment_kind"] == "roth_ira"
     accounts = {a["file_account"]: a for a in preview.json()["investments"]["accounts"]}
     assert accounts["Sample Brokerage"]["investment_kind"] == "roth_ira"
+
+
+def test_an_accounts_hidden_flag_is_read(tmp_path: Path) -> None:
+    path = _change(
+        build(tmp_path / "hidden.sqlite"),
+        "UPDATE accounts SET is_hidden = 1 WHERE id IN (2, 3, 4)",
+    )
+    register = {a.name: a.hidden for a in quicken_mac.read(path).accounts}
+    half = {a.name: a.hidden for a in investments.read(path).accounts}
+    assert register == {
+        "Everyday Checking": False,
+        "Pocket Savings": True,
+        "Sample Brokerage": True,
+        "Old Card": True,
+    }
+    assert half == {"Sample Brokerage": True}
+    assert not any(a.hidden for a in quicken_mac.read(build(tmp_path / "plain.sqlite")).accounts)
+
+
+def test_an_export_without_is_hidden_is_refused(tmp_path: Path) -> None:
+    path = build(tmp_path / "old.sqlite")
+    _change(path, "ALTER TABLE accounts DROP COLUMN is_hidden")
+    with pytest.raises(quicken_mac.QuickenFileError, match=r"accounts\.is_hidden"):
+        quicken_export.read(path)
+
+
+def _upload(client: TestClient, url: str, path: Path, request: dict[str, Any]) -> Any:
+    with path.open("rb") as handle:
+        return client.post(
+            url,
+            files={"file": ("data", handle, "application/octet-stream")},
+            data={"request": json.dumps(request)},
+        )
+
+
+def _accounts(client: TestClient) -> dict[str, dict[str, Any]]:
+    rows = client.get("/accounts", params={"include_hidden": True, "include_closed": True})
+    return {r["name"]: r for r in rows.json()}
+
+
+def test_an_import_hides_the_accounts_it_creates_that_the_file_hides(
+    admin_client: TestClient, migrated_engine: Engine, tmp_path: Path
+) -> None:
+    path = _change(
+        build(tmp_path / "hidden.sqlite"),
+        # All four are hidden in the file; the card is closed too.
+        "UPDATE accounts SET is_hidden = 1",
+    )
+    mapped = admin_client.post(
+        "/accounts", json={"name": "Mine", "type": "savings", "path": "assets.mine"}
+    )
+    assert mapped.status_code == 201, mapped.text
+    request: dict[str, Any] = {
+        "close_closed": True,
+        "account_map": {
+            "Everyday Checking": {"create": {"hidden": False}},  # a person's override
+            "Pocket Savings": "assets.mine",  # mapped: its own state stays
+            "Sample Brokerage": {"create": {}},
+            "Old Card": {"create": {}},
+        },
+    }
+    preview = _upload(admin_client, "/import/quicken/preview", path, request)
+    assert preview.status_code == 200, preview.text
+    will = {a["name"]: a["will_create"] for a in preview.json()["accounts"]}
+    assert will["Everyday Checking"]["hidden"] is False
+    assert will["Old Card"]["hidden"] is True
+    assert will["Sample Brokerage"]["hidden"] is True
+    assert will["Pocket Savings"] is None
+    done = _upload(admin_client, "/import/quicken", path, request)
+    assert done.status_code == 200, done.text
+
+    got = _accounts(admin_client)
+    assert got["Mine"]["hidden_at"] is None
+    assert got["Everyday Checking"]["hidden_at"] is None
+    assert got["Sample Brokerage"]["hidden_at"] is not None
+    # Closed, and hidden too.
+    assert got["Old Card"]["closed_at"] is not None
+    assert got["Old Card"]["hidden_at"] is not None
+    assert "Sample Brokerage" not in {r["name"] for r in admin_client.get("/accounts").json()}
+    # Audited as a person's hide is: an `account.update` that sets hidden_at.
+    with Session(migrated_engine) as session:
+        rows = session.scalars(
+            select(AuditLog).where(
+                AuditLog.action == "account.update",
+                AuditLog.entity_id == uuid.UUID(got["Old Card"]["id"]),
+            )
+        ).all()
+    assert [r.before_after["after"]["hidden_at"] is not None for r in rows] == [True]
+
+
+def test_the_suggested_request_keeps_a_hidden_override(
+    admin_client: TestClient, tmp_path: Path
+) -> None:
+    path = _change(build(tmp_path / "hidden.sqlite"), "UPDATE accounts SET is_hidden = 1")
+    request: dict[str, Any] = {
+        "account_map": {"Pocket Savings": {"create": {"hidden": False}}},
+        "investments": {},
+    }
+    preview = _upload(admin_client, "/import/quicken/preview", path, request)
+    assert preview.status_code == 200, preview.text
+    suggested = preview.json()["suggested_request"]["account_map"]
+    assert suggested["Pocket Savings"]["create"]["hidden"] is False
+    assert suggested["Sample Brokerage"]["create"]["hidden"] is True
+    accounts = {a["file_account"]: a for a in preview.json()["investments"]["accounts"]}
+    assert accounts["Sample Brokerage"]["hidden"] is True
+
+
+@pytest.mark.parametrize(("override", "hidden"), [(None, True), (True, True), (False, False)])
+def test_an_investments_only_import_hides_the_account_it_creates(
+    admin_client: TestClient, tmp_path: Path, override: bool | None, hidden: bool
+) -> None:
+    path = _change(
+        build(tmp_path / "hidden.sqlite"), "UPDATE accounts SET is_hidden = 1 WHERE id = 3"
+    )
+    create: dict[str, Any] = {"path": "assets.plan"}
+    if override is not None:
+        create["hidden"] = override
+    request = {"account_map": {"Sample Brokerage": {"create": create}}}
+    preview = _upload(admin_client, "/import/quicken/investments/preview", path, request)
+    assert preview.status_code == 200, preview.text
+    plan = {a["file_account"]: a for a in preview.json()["accounts"]}["Sample Brokerage"]
+    assert plan["plan"]["will_create"]["hidden"] is hidden
+    done = _upload(admin_client, "/import/quicken/investments", path, request)
+    assert done.status_code == 200, done.text
+    assert (_accounts(admin_client)["Sample Brokerage"]["hidden_at"] is not None) is hidden

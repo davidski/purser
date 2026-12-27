@@ -242,6 +242,7 @@ export function AccountsStep({
         <div key="new" className="mt-0.5 text-xs text-muted-foreground">
           New{path ? <> at <span className="font-mono">{path}</span></> : null}
           {willCreate?.investment_kind ? <> · {investmentKindLabel(willCreate.investment_kind)}</> : null}
+          {willCreate?.hidden ? <> · hidden</> : null}
         </div>,
       );
     } else if (account) {
