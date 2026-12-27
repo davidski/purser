@@ -62,7 +62,7 @@ const PROVIDERS: { value: Provider; label: string; help: string }[] = [
     value: "twelvedata",
     label: "Twelve Data (end-of-day)",
     help:
-      "US stocks, ETFs and mutual funds. A free key allows 8 requests a minute and 800 a day, and each symbol takes two requests a day, so a long first history of many symbols fills over a few days.",
+      "US stocks, ETFs and mutual funds. A free key allows 8 requests a minute and 800 a day.",
   },
 ];
 
