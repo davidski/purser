@@ -1408,6 +1408,10 @@ def _ask(
             if (ask_from, ask_to) != (start, end):
                 closes = _within(closes, start, end)
             answers.append(_Answer(start, end, closes, None))
+            # Windows are asked newest first: this one is answered for the
+            # older ones asked after it in this call, which then reach a week
+            # into it (``precedes``) so its first close gets its factor.
+            answered.append((start, end))
         except inert.InertError:
             raise  # an inert copy's refusal is no failed window (decision 200)
         except Exception as exc:  # isolation is per window (decision 89)
