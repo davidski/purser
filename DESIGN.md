@@ -6863,7 +6863,9 @@ row's own date (decision 92).
     window is cut into its newest 31 days and its history, and the run asks
     every symbol's newest window (in the order of the table below) before any
     symbol's history, so the credits run out in history. The history window
-    reaches a week into the newest one, so the seam keeps its factor. A
+    reaches a week into the newest one, and each older span a week into the
+    span after it (in the same call or a later run), so every seam keeps its
+    factor and only a symbol's first day has none. A
     symbol's first backfill costs 4 credits, each day after 2 per symbol.
 - Settings repeats the chosen provider's condition of use and links to it;
   Purser promises nothing about a licence (decision 240).
