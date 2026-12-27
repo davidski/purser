@@ -359,10 +359,15 @@ def _close_on(day: date) -> Decimal:
 
 
 def _server(
-    seen: list[tuple[str, str, date, date]], *, daily_after: int | None = None
+    seen: list[tuple[str, str, date, date]],
+    *,
+    daily_after: int | None = None,
+    weekdays: bool = False,
 ) -> Callable[[httpx.Request], httpx.Response]:
     """Answers any window: close 100 + weekday-ish; the adjusted series is 2%
-    lower before the ex-date 20 days ago, so a dividend sits in the chain."""
+    lower before the ex-date 20 days ago, so a dividend sits in the chain.
+    ``weekdays``: no rows for weekends, so a long span stays under the
+    provider's row cap as a real one does."""
     ex = today() - timedelta(days=20)
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -375,6 +380,8 @@ def _server(
         rows = []
         for n in range((end - start).days, -1, -1):
             day = start + timedelta(days=n)
+            if weekdays and day.weekday() >= 5:
+                continue
             close = _close_on(day)
             if p["adjust"] == "all" and day < ex:
                 close = (close * Decimal("0.98")).quantize(Decimal("0.00001"))
@@ -432,6 +439,37 @@ class TestRun:
         again: list[tuple[str, str, date, date]] = []
         prices.run_fetch(today=today(), client=_client(_server(again)))
         assert all(start > today() - timedelta(days=10) for _s, _a, start, _e in again)
+
+    @pytest.mark.parametrize("limits", [(), (8,), (8, 5), (7, 3, 9), (6, 4, 4, 4)])
+    def test_no_window_after_a_symbols_first_day_lacks_a_factor(
+        self,
+        broker: str,
+        admin_client: TestClient,
+        limits: tuple[int, ...],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """A held span of about five years and a benchmark's of over thirty
+        (two history spans), filled by runs the daily limit cuts short: every
+        window after a symbol's first stored day overlaps an answered one,
+        in the run that asks it or a later one, so only that first day has
+        no factor."""
+        monkeypatch.setattr(TwelveDataProvider, "CALLS_PER_MINUTE", 10**6)  # no real pacing
+        _configure(admin_client)
+        held, other, bench = _symbol(), _symbol(), _symbol()
+        _hold(broker, held, "1", days_ago=1800)
+        _hold(broker, other, "1", days_ago=1800)
+        _hold(broker, bench, "1", days_ago=12000)
+        for limit in limits:
+            prices.run_fetch(
+                today=today(),
+                client=_client(_server([], daily_after=limit, weekdays=True)),
+            )
+        result = prices.run_fetch(today=today(), client=_client(_server([], weekdays=True)))
+        assert result.failed == []
+        for symbol in (held, other, bench):
+            factors = _factors(symbol)
+            assert len(factors) > 1000
+            assert [d for d, f in sorted(factors.items()) if f is None] == [min(factors)], symbol
 
     def test_recent_closes_of_every_symbol_come_before_any_history(
         self, broker: str, admin_client: TestClient
