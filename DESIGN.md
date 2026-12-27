@@ -6600,6 +6600,16 @@ the same request sets them; either may then be set alone.
   that only repeats the category's own name, is left out. A category the ledger
   already had, mapped or not, keeps its own description. The register half sets
   it; a category only the investment half creates gets none.
+- **The Quicken import** also creates the categories the export's budgets and
+  scheduled transactions name though no transaction uses them: a `budget_lines`
+  row with `is_budgeted = 1` and `category_status = 'category'`, and a
+  `scheduled_transactions` or `scheduled_transaction_splits` category. Names
+  starting with `[` or `_`, empty ones and `--Split--` are left out; an export
+  without those tables or columns adds none. Each is a file category with no
+  lines (`entries` 0 in the preview's `category_details`, listed in
+  `categories_created`), rooted by the `categories` table's kind, mapped, created
+  and described like the rest. A category already mapped to a Purser one is left
+  alone. The budgets and schedules themselves are not imported.
 
 #### The two count sources
 

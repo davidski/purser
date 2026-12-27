@@ -2436,7 +2436,9 @@ def preview(
         "total_transactions": sum(len(txns) for txns in parsed.transactions.values()),
         **override_report,
         **_balance_only_report(collected, _actions, decisions, effective_map, balance_names),
-        **_planned_categories(session, _actions, decisions, effective_map, options, skip),
+        **_planned_categories(
+            session, parsed, _actions, decisions, effective_map, options, skip, balance_names
+        ),
     }
 
 
@@ -2825,6 +2827,12 @@ def import_qif(
 
     reseated = starting_balance.reseat_all(session)
     stats["uncategorized"] = _uncategorized_count(session, created_rows)
+
+    # Categories only a budget or a schedule names: made, though no line uses them.
+    for name in extra_categories_to_create(parsed, category_map, balance_names):
+        path = category_path(name, Decimal(0), category_map)
+        if path not in _PLACEHOLDERS:
+            _category_at(session, path, actor_token_id=actor, created=created_categories)
 
     _describe_new_categories(session, parsed, category_map, created_categories, actor)
 
@@ -3454,6 +3462,10 @@ def file_category_lines(
                         yield line.category, _effective_amount(line.amount, opts)
             elif t.transfer_account is None and t.category is not None:
                 yield t.category, _effective_amount(t.amount, opts)
+    # Categories the file names with no line (a budget's, a schedule's): rooted
+    # like the rest, by their kind.
+    for name in parsed.extra_categories:
+        yield name, Decimal(0)
 
 
 def _rooted(
@@ -3464,13 +3476,30 @@ def _rooted(
     return rooted_map(file_category_lines(parsed, options), parsed.category_kinds, category_map)
 
 
+def extra_categories_to_create(
+    parsed: core_qif.QifFile,
+    category_map: Mapping[str, str | None],
+    balance_names: Collection[str] = (),
+) -> list[str]:
+    """The file's categories no line uses (a budget's, a schedule's) that the
+    import creates: all but those the request sends to "No category" or to the
+    balance adjustments. ``category_map`` is the rooted one."""
+    return [
+        name
+        for name in parsed.extra_categories
+        if name not in balance_names and category_map.get(name, "") is not None
+    ]
+
+
 def _planned_categories(
     session: Session,
+    parsed: core_qif.QifFile,
     actions: Sequence["_Action"],
     decisions: "_Decisions",
     category_map: Mapping[str, str | None],
     options: dict[str, QifAccountOptions],
     skip: frozenset[str],
+    balance_names: Collection[str] = (),
 ) -> dict[str, Any]:
     """The categories the commit of this plan resolves, chosen line by line
     as the commit chooses them (#820): ``category_paths``, each file
@@ -3493,6 +3522,14 @@ def _planned_categories(
                 targets.add(target.path)
                 if target.file_category is not None:
                     paths[target.file_category] = target.path
+    for name in extra_categories_to_create(parsed, category_map, balance_names):
+        try:
+            path = category_path(name, Decimal(0), category_map)
+        except LedgerError as exc:
+            unresolved.setdefault(name, str(exc))
+            continue
+        targets.add(path)
+        paths[name] = path
     # Each target and every ancestor the commit would create along it. The
     # placeholders are found or made as for a line without a category, never
     # listed as created (decision 204).

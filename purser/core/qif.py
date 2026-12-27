@@ -144,6 +144,8 @@ class QifFile:
     # A category's own description, set on it when the import creates it (a
     # Quicken exporter database has them; a QIF file does not).
     category_descriptions: dict[str, str] = field(default_factory=dict)
+    # Categories to create though no line uses them (see ``QuickenFile``).
+    extra_categories: list[str] = field(default_factory=list)
 
 
 _TYPE_MAP = {

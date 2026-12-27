@@ -361,6 +361,9 @@ class QuickenFile:
     category_kinds: dict[str, str] = field(default_factory=dict)
     # A category's own description, where an exporter database has one.
     category_descriptions: dict[str, str] = field(default_factory=dict)
+    # Categories the import creates though no transaction uses them (an
+    # exporter database's budgets and schedules name them).
+    extra_categories: list[str] = field(default_factory=list)
     model_version: str | None = None
     stats: dict[str, int] = field(default_factory=dict)
     # How the file was opened, when that matters to the reader of the result:
@@ -1597,6 +1600,7 @@ def to_qif_file(source: QuickenFile) -> core_qif.QifFile:
     result.investment_accounts = {a.name for a in source.accounts if a.investment}
     result.category_kinds = dict(source.category_kinds)
     result.category_descriptions = dict(source.category_descriptions)
+    result.extra_categories = list(source.extra_categories)
     for name, rows in source.transactions.items():
         out: list[core_qif.QifTransaction] = []
         for row in rows:

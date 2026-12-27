@@ -152,8 +152,28 @@ _OPTIONAL: dict[str, tuple[str, ...]] = {
         "payment_cents",
     ),
 }
+# Where a budget or a schedule names a category (read for the names only): an
+# export lacking a table or its column adds none.
+_USED: dict[str, tuple[str, ...]] = {
+    "budget_lines": ("category_name", "is_budgeted", "category_status"),
+    "scheduled_transactions": ("category",),
+    "scheduled_transaction_splits": ("category",),
+}
+_USED_SQL = {
+    "budget_lines": (
+        'SELECT "category_name" FROM "budget_lines"'
+        ' WHERE "is_budgeted" = 1 AND "category_status" = \'category\''
+    ),
+    "scheduled_transactions": 'SELECT "category" FROM "scheduled_transactions"',
+    "scheduled_transaction_splits": 'SELECT "category" FROM "scheduled_transaction_splits"',
+}
 # A column an older export lacks: without it the categories carry no description.
-_READS = {**_REQUIRED, **_OPTIONAL, "categories": (*_REQUIRED["categories"], "description")}
+_READS = {
+    **_REQUIRED,
+    **_OPTIONAL,
+    **_USED,
+    "categories": (*_REQUIRED["categories"], "description"),
+}
 
 _INVESTING = "Investing"
 _OPENING_PAYEE = "Opening Balance"
@@ -394,6 +414,7 @@ class _Tables:
     splits: dict[int, list[_Split]]
     category_kinds: dict[str, str]
     category_descriptions: dict[str, str]
+    extra_categories: list[str]
     # (a, b): row a points at row b as the other side of a transfer.
     edges: set[tuple[int, int]]
     # Row -> its investment row's transfer leg: what it moves to or from the
@@ -421,6 +442,24 @@ def _descriptions(connection: mac.Connection, category: Any) -> dict[str, str]:
         if shown is not None and text and text.casefold() != shown.split(":")[-1].casefold():
             out.setdefault(shown, text)
     return out
+
+
+def _extra_categories(path: Path, connection: mac.Connection, category: Any) -> list[str]:
+    """The categories a budget line or a scheduled transaction (or one of its
+    splits) names, as ``category`` shows a transaction's: the import creates
+    them although no transaction uses them. Quicken's own ``_`` names, the
+    bracketed account names and the split placeholder are not categories."""
+    have = mac.table_columns(connection, _USED)
+    found: set[str] = set()
+    for table, columns in _USED.items():
+        if not set(columns) <= have.get(table, set()):
+            continue
+        for (value,) in connection.execute(_USED_SQL[table]):
+            text = mac.shared_name(path, value)
+            if text and text[0] not in "[_" and text != "--Split--":
+                found.add(text)
+                mac.too_many_categories(path, len(found))
+    return sorted(n for n in map(category, found) if n is not None)
 
 
 def _load(path: Path, connection: mac.Connection) -> _Tables:
@@ -481,6 +520,7 @@ def _load(path: Path, connection: mac.Connection) -> _Tables:
         if shown is not None and is_income in (0, 1):
             kinds[shown] = "income" if is_income else "expense"
     descriptions = _descriptions(connection, category)
+    extra = _extra_categories(path, connection, category)
     action_categories = {kind: category(name) for kind, name in _ACTION_CATEGORIES.items()}
     for shown in action_categories.values():
         if shown is not None:
@@ -578,6 +618,7 @@ def _load(path: Path, connection: mac.Connection) -> _Tables:
         dict(splits),
         kinds,
         descriptions,
+        extra,
         edges,
         transfer_legs,
         fan,
@@ -837,6 +878,7 @@ def _read(path: Path, connection: mac.Connection) -> mac.QuickenFile:
         transactions=transactions,
         category_kinds=tables.category_kinds,
         category_descriptions=tables.category_descriptions,
+        extra_categories=tables.extra_categories,
         model_version=None,
         stats=stats,
     )
