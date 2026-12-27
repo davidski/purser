@@ -430,5 +430,9 @@ def _mount_spa(app: FastAPI) -> None:
         # outside the bundle — unknown paths fall back to the SPA shell.
         candidate = (static_dir / spa_path).resolve()
         if spa_path and candidate.is_relative_to(static_dir) and candidate.is_file():
+            # .ico's type is named here: mimetypes reads the system's
+            # mime.types, which can map it to image/x-icon (macOS does).
+            if candidate.suffix == ".ico":
+                return FileResponse(candidate, media_type="image/vnd.microsoft.icon")
             return FileResponse(candidate)
         return FileResponse(static_dir / "index.html")
