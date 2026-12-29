@@ -488,7 +488,16 @@ describe("the holding's Performance card and lot returns (#1344)", () => {
     expect(await within(card).findByText(/the database is unavailable/)).toBeInTheDocument();
   });
 
-  it("tells a feed holding's paid-out figure carries the bank's prices", async () => {
+  it("shows the dividends paid on a holding entered in Purser without the bank's note", async () => {
+    mockApi({ ...detailMocks(), "GET /investments/performance": ok(holdingPerformanceOut()) });
+    renderWithProviders(holdingRoutes(), { route });
+    const tiles = await screen.findByRole("region", { name: "Summary" });
+    const tip = await focusTip(within(tiles).getByText("+$48.00"));
+    expect(tip).toHaveTextContent("Dividends paid$6.00");
+    expect(tip).not.toHaveTextContent("your bank's prices");
+  });
+
+  it("tells a feed holding's dividends paid carry the bank's prices", async () => {
     mockApi({
       ...clock,
       "GET /accounts/{account_id}": ok(feedAccount),
@@ -504,7 +513,7 @@ describe("the holding's Performance card and lot returns (#1344)", () => {
     renderWithProviders(holdingRoutes(), { route: "/accounts/feed/holdings/XLOT" });
     const tiles = await screen.findByRole("region", { name: "Summary" });
     const tip = await focusTip(within(tiles).getByText("+$48.00"));
-    expect(tip).toHaveTextContent("Paid out to cash$6.00");
+    expect(tip).toHaveTextContent("Dividends paid$6.00");
     expect(tip).toHaveTextContent("Includes differences between your bank's prices and market closes.");
   });
 

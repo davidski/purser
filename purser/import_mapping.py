@@ -690,7 +690,11 @@ def preview_file(
         "account_options": {},
     }
     result["suggested_request"]["account_options"] = _suggested_options(
-        session, fmt, account_options, result["suggested_request"]["account_map"], parsed
+        session,
+        fmt,
+        account_options,
+        {**result["suggested_request"]["account_map"], **targets.found},
+        parsed,
     )
     # Decision 204 (3), every format: post uncleared rows older than 90 days,
     # as a date, when the file has any; the route keeps the request's own rule.
@@ -795,7 +799,9 @@ def _suggested_options(
     feed's cutoff (its earliest row less the format's margin) and invert
     when the signs look reversed for that type. Only what differs from no
     option is written. An account mapped to a closed Purser account gets
-    none: the match was judged on the plan without options."""
+    none: the match was judged on the plan without options. ``account_map``
+    names the account a ``create`` entry found (``Targets.found``), not the
+    entry: its rows go into that account (#1700)."""
     out: dict[str, dict[str, Any]] = {
         name: {"cutoff": opt.cutoff.isoformat() if opt.cutoff else None, "invert": opt.invert}
         for name, opt in given.items()

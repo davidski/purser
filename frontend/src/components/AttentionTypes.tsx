@@ -56,7 +56,8 @@ type AttachedAutomatically = components["schemas"]["AttachedAutomaticallyOut"];
 export type DoneRow =
   | { kind: "rule"; at: string; row: RuleConfirmed }
   | { kind: "split_backing"; at: string; row: AttachedAutomatically };
-type Kind = SuggestionOut["kind"];
+// transfer_link cards are history only: no page lists them.
+type Kind = Exclude<SuggestionOut["kind"], "transfer_link">;
 export type Sort = "oldest" | "confidence" | "difference";
 
 /** The suggestion kinds SuggestionCard draws. A kind outside it (one a newer
@@ -410,11 +411,11 @@ export function AutoConfirmedList({ rows, focus }: { rows: DoneRow[]; focus: str
                   <p className="font-medium">{r.label}</p>
                   <p className="text-xs text-muted-foreground">
                     {r.account_name} · <span className="font-medium tabular-nums text-foreground">{formatMoney(r.posted_amount)}</span> on{" "}
-                    {formatDate(r.posted_date)} · attached to the split of{" "}
+                    {formatDate(r.posted_date)} · matched to the split of{" "}
                     {formatDate(r.split_date)}
                   </p>
                 </div>
-                <Hint text="Detach the row from the split line; it comes back as it was and is never attached to that line again automatically">
+                <Hint text="The bank transaction comes back as it was and is never matched to this split entry again automatically">
                   <Button size="sm" variant="ghost" disabled={undo.isPending} onClick={() => undo.mutate(id)}>
                     Undo
                   </Button>
@@ -1058,7 +1059,7 @@ export function SplitEntriesCards({ groups }: { groups: SplitEntries[] }) {
           name={g.account_name}
           fact={[
             (g.combinations ?? []).length > 0 && plural((g.combinations ?? []).length, "combined match", "combined matches"),
-            (g.undone ?? []).length > 0 && `${plural((g.undone ?? []).length, "merge", "merges")} undone by the bank`,
+            (g.undone ?? []).length > 0 && `${plural((g.undone ?? []).length, "match", "matches")} undone by the bank`,
           ]
             .filter(Boolean)
             .join(" · ")}

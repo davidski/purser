@@ -173,6 +173,9 @@ def test_transaction_restored(ledger: TestClient) -> None:
 def test_bill_late(ledger: TestClient) -> None:
     # Entered by hand after the fact: late once past the matcher's 5-day date
     # window plus 2 days (#824).
+    from tests.test_attention import _connect
+
+    _connect("assets.checking")
     tx = _tx(ledger, "-60.00", today() - timedelta(days=8), "expected")
     ledger.post("/webhooks/deliver")
     (data,) = validate_all("bill.late")

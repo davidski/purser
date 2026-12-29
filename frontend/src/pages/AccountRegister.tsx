@@ -51,7 +51,7 @@ const VIEWS: readonly { value: View; label: string; hint: string }[] = [
   {
     value: "all",
     label: "All activity",
-    hint: "Pending and posted transactions, with the entries still waiting for the bank's row",
+    hint: "Pending and posted transactions, with the entries still waiting for the bank's transaction",
   },
   {
     value: "unmatched",
@@ -254,7 +254,7 @@ function AccountPage() {
     },
     enabled: !!accountId,
   });
-  const waitingHere = useSplitEntries(accountId ?? "", !!accountId && !!account.data?.connection_id);
+  const waitingHere = useSplitEntries(accountId ?? "", !!accountId && !!account.data?.feed_provider);
 
   // A saved link can name an older revision, or a row outside the page.
   const linkedTransaction = params.get("transaction");
@@ -287,7 +287,10 @@ function AccountPage() {
   const snapshot = account.data?.bank_snapshot;
   const figures = snapshot?.comparison ?? snapshot?.register_balance;
   const manualBalance = account.data?.today_balance;
-  const showBalanceSummary = figures != null || manualBalance != null;
+  // No bank feed fills the account: its marks are the person's own, there is
+  // no balance to compare and nothing to wait for (#1665, decision 461).
+  const noFeed = !!account.data && !account.data.feed_provider;
+  const showBalanceSummary = (figures != null && !noFeed) || manualBalance != null;
   const total = registerTotal.data;
   const shown = page.data?.items.length ?? 0;
   const manualHoldings = account.data?.type === "brokerage" && account.data?.holdings_source === "manual";
@@ -508,7 +511,7 @@ function AccountPage() {
         <Card role="region" aria-label="Transactions" className="p-0 sm:p-0">
           <div className="flex gap-1 border-b border-border px-2 sm:px-4" role="tablist" aria-label="View">
             {VIEWS.map((v) => (
-              <Hint key={v.value} text={v.hint}>
+              <Hint key={v.value} text={v.value === "all" && noFeed ? "Pending and posted transactions" : v.hint}>
                 <button
                   type="button"
                   role="tab"
@@ -585,7 +588,7 @@ function AccountPage() {
                 }}
               />
             </div>
-            <Explainer name="Needs review" body="A bank-sync row with no category, or a reconciliation adjustment nobody has explained or accepted.">
+            <Explainer name="Needs review" body="A bank transaction with no category, or a reconciliation adjustment nobody has explained or accepted.">
               <Button
                 type="button"
                 variant="outline"
@@ -607,7 +610,7 @@ function AccountPage() {
             </Explainer>
             <Explainer
               name="Voided rows"
-              body="Rows you voided: a duplicate or an information-only row the bank sent. They count zero."
+              body="Rows you voided: a duplicate or an information-only transaction the bank sent. They count zero."
             >
               <Button
                 type="button"
@@ -624,7 +627,7 @@ function AccountPage() {
             </Explainer>
             <SelectButton selection={selection} />
             {canMerge && (
-              <Hint text="Match split entries waiting on this account to its bank rows: the rows become their record">
+              <Hint text="Match split entries waiting on this account to its bank transactions, which become their record">
                 <Button
                   type="button"
                   variant="outline"
@@ -634,7 +637,7 @@ function AccountPage() {
                     setSaved(null);
                   }}
                 >
-                  Merge…
+                  Match…
                 </Button>
               </Hint>
             )}
@@ -660,7 +663,7 @@ function AccountPage() {
                 setAdding(false);
                 setSaved(
                   waiting
-                    ? `${transfer ? "Saved. It stays out of the balance until it matches the bank's row." : "Saved. It counts from its date and remains not cleared until it matches."}${
+                    ? `${transfer ? "Saved. It stays out of the balance until it matches the bank's transaction." : "Saved. It counts from its date and remains not cleared until it matches."}${
                         ahead && view !== "upcoming" ? " Dated ahead, it is listed under Upcoming until its date." : ""
                       }`
                     : "Saved.",
@@ -677,7 +680,7 @@ function AccountPage() {
                 onDone={(result) => {
                   setMerging(false);
                   setSaved(
-                    `Merged. The bank ${(result.rows ?? []).length === 1 ? "row is" : "rows are"} now the record of ${result.entries.length} split ${result.entries.length === 1 ? "entry" : "entries"}.`,
+                    `Matched. The bank ${(result.rows ?? []).length === 1 ? "transaction is" : "transactions are"} now the record of ${result.entries.length} split ${result.entries.length === 1 ? "entry" : "entries"}.`,
                   );
                 }}
               />
@@ -694,11 +697,13 @@ function AccountPage() {
             </div>
           )}
           {view === "unmatched" && reconcile && <AccountReconciliation group={reconcile} currency={currency} />}
-          {view === "unmatched" && figures && (
+          {view === "unmatched" && figures && !(noFeed && figures.not_cleared_count === 0) && (
             <p className="border-b border-border px-4 py-3 text-sm text-muted-foreground sm:px-6">
-              {figures.not_cleared_count > figures.uncleared_count
+              {noFeed
+                ? "In Purser and not marked cleared yet."
+                : figures.not_cleared_count > figures.uncleared_count
                 ? "In Purser today, still to clear. The online balance leaves out transactions pending at the bank."
-                : "In Purser today, not yet seen by the online sync. Each one clears by itself when the bank's row arrives."}
+                : "In Purser today, not yet seen by the online sync. Each one clears by itself when the bank's transaction arrives."}
             </p>
           )}
           {selection.on && <SelectionLine selection={selection} total={total} />}
@@ -709,7 +714,7 @@ function AccountPage() {
             empty={
               <p className="px-4 py-6 text-sm text-muted-foreground sm:px-6">
                 {view === "unmatched" && !filtered
-                  ? "Nothing is waiting for the bank on this account."
+                  ? noFeed && figures ? "Everything on this account is cleared." : "Nothing is waiting for the bank on this account."
                   : view === "upcoming" && !filtered
                     ? "Nothing is planned on this account."
                     : "No transactions match."}
@@ -744,7 +749,7 @@ function AccountPage() {
                 editing={params.get("edit") === "1" ? targetId : null}
                 currency={currency}
                 brokerageFeed={account.data?.type === "brokerage" && account.data?.holdings_source === "feed"}
-                noFeed={!!account.data && !account.data.connection_id}
+                noFeed={noFeed}
                 selection={selection.on ? selection : undefined}
                 outside={linkedRow?.id}
                 sorting={{

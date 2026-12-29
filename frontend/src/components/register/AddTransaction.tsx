@@ -75,13 +75,23 @@ const DIRECTIONS = [
   { value: "in", label: "Money in" },
 ] as const;
 
-type Fed = Pick<AccountOut, "connection_id" | "type">;
+/** `feed_provider` says an account has a feed, here as everywhere (#1665);
+ * `connection_id` only finds the connection. */
+type Fed = Pick<AccountOut, "feed_provider" | "type">;
 
-/** Whether a transfer's side on `account` waits for that account's own bank
- * row: a feed, and not a loan or property, which follows the balance its
- * feed reports (decision 406; the server's `hand_entries.sends_own_rows`). */
+/** Whether an entry on `account` waits for that account's own bank row: a
+ * feed, and not a loan or property, which follows the balance its feed
+ * reports (decisions 406 and 469; the server's
+ * `hand_entries.sends_own_rows`). */
 export function sendsOwnRows(account: Fed): boolean {
-  return !!account.connection_id && account.type !== "loan" && account.type !== "property";
+  return !!account.feed_provider && account.type !== "loan" && account.type !== "property";
+}
+
+/** A loan or property with a feed: an entry there waits for no bank row, and
+ * stays pending so that one can still match it (decision 469; the server's
+ * `due_entries.stays_pending`). */
+export function staysPending(account: Fed): boolean {
+  return !!account.feed_provider && !sendsOwnRows(account);
 }
 
 /** How an entry on `account` is saved: `waits` for the bank's row
@@ -97,10 +107,10 @@ const SAVED_AS: Record<EntryMode, "expected" | "posted" | "pending"> = {
 };
 
 export function entryMode(account: Fed, other?: Fed | null): EntryMode {
-  // An entry on one account waits whenever that account has a feed; a
-  // transfer asks which side's bank sends a row for it (decision 406).
-  if (other === undefined || other === null) return account.connection_id ? "waits" : "posts";
+  // One question for both: whose bank sends a row for it. An entry on one
+  // account asks it of that account, a transfer of each side.
   const here = sendsOwnRows(account);
+  if (other === undefined || other === null) return here ? "waits" : "posts";
   const there = sendsOwnRows(other);
   if (here && there) return "waits";
   if (!here && !there) return "posts";
@@ -260,13 +270,13 @@ export function AddTransaction({
       <p className="text-xs text-muted-foreground">
         {mode === "waits" &&
           (transferTo
-            ? "Both accounts have a bank feed, so the transfer waits for both bank rows before it counts."
-            : "The manual transaction counts from its date. When the bank’s row matches, it takes the entry’s place.")}
+            ? "Both accounts have a bank feed, so the transfer waits for both bank transactions before it counts."
+            : "The manual transaction counts from its date. When the bank’s transaction matches, it takes the entry’s place.")}
         {mode === "one-side" &&
-          `Only ${fedName}'s bank sends a row for this transfer, so it counts on both accounts now; ${fedName}'s bank row joins it when it arrives.`}
+          `Only ${fedName}'s bank sends a transaction for this transfer, so it counts on both accounts now; ${fedName}'s bank transaction joins it when it arrives.`}
         {mode === "posts" &&
           (transferTo
-            ? "Neither account's bank sends a row for this transfer, so it is posted and counts in both balances now."
+            ? "Neither account's bank sends a transaction for this transfer, so it is posted and counts in both balances now."
             : "The manual transaction counts from its date.")}
         {trimmed !== "" && !AMOUNT.test(trimmed) && " Enter an amount such as 25.00, without a sign."}
       </p>

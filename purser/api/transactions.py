@@ -88,7 +88,7 @@ class VoidOut(BaseModel):
 
 
 class MergeCoverOut(BaseModel):
-    """One split entry a merge's record covers (#1042)."""
+    """One split entry a matched bank transaction covers (#1042)."""
 
     transaction_id: uuid.UUID | None = Field(description="the split, as it stands now")
     date: date_type | None
@@ -99,7 +99,7 @@ class MergeCoverOut(BaseModel):
 
 
 class MergeRecordOut(BaseModel):
-    """Set on a bank row that is the record of a merge (#1042, decision
+    """Set on a bank transaction matched to split entries (#1042, decision
     185): the split entries it covers, which the account's register no
     longer lists. `DELETE /merges/{merge_id}` undoes it."""
 
@@ -110,7 +110,7 @@ class MergeRecordOut(BaseModel):
 
 class ScheduleBrief(BaseModel):
     """The schedule a register row belongs to (#1485): the occurrence's own
-    schedule, or the one whose occurrence the bank row matched."""
+    schedule, or the one whose occurrence the bank transaction matched."""
 
     id: uuid.UUID
     name: str
@@ -151,9 +151,10 @@ class SplitBriefLine(BaseModel):
     )
     unbacked: bool = Field(
         default=False,
-        description="an account line no bank row matches yet: a split entry, counted on its "
-        "account until that account's own row matches it (#1042), as the detail's split "
-        "line says (#1114); false on a category line",
+        description="an account line no bank transaction matches yet: a split entry, counted "
+        "on its "
+        "account until that account's own bank transaction matches it (#1042), as the detail's "
+        "split line says (#1114); false on a category line",
     )
 
 
@@ -246,7 +247,7 @@ class TransactionOut(BaseModel):
     split_unbacked: bool = Field(
         default=False,
         description="A split a person or an agent made has an [Account] line on a "
-        "bank-connected account that no bank row backs, more than 7 days after its date "
+        "bank-connected account that no bank transaction backs, more than 7 days after its date "
         "(decision 180): the register's 'no matching row yet' badge. Filled by the register "
         "list; false elsewhere and on every other row.",
     )
@@ -259,7 +260,8 @@ class TransactionOut(BaseModel):
     )
     split_card_id: uuid.UUID | None = Field(
         default=None,
-        description="An open split card for this bank row (a split suggestion, not snoozed, "
+        description="An open split card for this bank transaction (a split suggestion, not "
+        "snoozed, "
         "the register's Recommended split; #1080): GET /suggestions/{id} reads it and "
         "POST /suggestions/{id}/decide decides it. Not offered while a match is proposed for "
         "the row (#1486). Filled by the list; null elsewhere.",
@@ -281,25 +283,28 @@ class TransactionOut(BaseModel):
     )
     merge: MergeRecordOut | None = Field(
         default=None,
-        description="Set on a bank row that matches split entries (a merge's record, #1042): "
-        "what it covers. Its category is the merge; DELETE /merges/{merge_id} undoes it.",
+        description="Set on a bank transaction that matches split entries (#1042): "
+        "what it covers. Its category is the match; DELETE /merges/{merge_id} undoes it.",
     )
     split_entry: str | None = Field(
         default=None,
         description="Seen from an account a split's [Account] line books to (#1042): waiting "
-        "(for that account's own bank row), kept (the feed will not send it), "
+        "(for that account's own bank transaction), kept (the feed will not send it), "
         "covered_by_starting_balance (dated before the account's starting balance, which "
         "counts it), before_feed, no_feed, follows_balance (a loan or property whose feed "
-        "reports its balance: nothing there waits for a bank row) or imported. Filled by the "
-        "register list; null elsewhere.",
+        "reports its balance: nothing there waits for a bank transaction) or imported. Filled by "
+        "the register list; null elsewhere.",
     )
     waiting_for_bank: bool | None = Field(
         default=None,
-        description="This pending entry uses expected-entry actions until its bank row matches.",
+        description="This pending entry uses expected-entry actions until its bank "
+        "transaction matches.",
     )
     clearing_status: ClearingStatus | None = Field(
         default=None,
-        description="Bank clearing mark for this account, or null when no mark applies.",
+        description="Whether this account's side is in the bank's balance, or null when no mark "
+        "applies. On an account no bank feeds (checking, savings, cash, credit card) a side is "
+        "not_cleared until a person marks it, and what a file posted has no mark (decision 461).",
     )
     clearing_date: date_type | None = Field(
         default=None, description="The date explained by the clearing mark."
@@ -311,22 +316,24 @@ class TransactionOut(BaseModel):
     )
     unmatched: Literal["hand_entry", "transfer_side", "split_entry"] | None = Field(
         default=None,
-        description="Why the row is still waiting for the bank's row (decision 225; the rows "
-        "status=unmatched selects): hand_entry, an entry a person or an agent made, dated on "
-        "or before today, that the bank's row has not matched; transfer_side, a pending "
-        "transfer a person or an agent made whose side on a bank-fed account no bank row "
+        description="Why the row is still waiting for the bank's transaction (decision 225), "
+        "marked "
+        "cleared by a person or not: hand_entry, an entry a person or an agent made, dated on "
+        "or before today, that the bank's transaction has not matched; transfer_side, a pending "
+        "transfer a person or an agent made whose side on a bank-fed account no bank transaction "
         "backs yet; split_entry, a split whose [Account] line on a bank-fed account waits for "
-        "that account's own row. With `account` naming a real account, the waiting side or "
-        "line is on that account. Filled by the list (GET /transactions); null elsewhere and "
-        "on every other row.",
+        "that account's own bank transaction. With `account` naming a real account, the waiting "
+        "side or line is on that account. Filled by the list (GET /transactions); null elsewhere "
+        "and on every other row.",
     )
     has_linked_originals: bool = False  # voided bank rows hang off this row (unlink-able)
     transfer_editable: bool = Field(
         default=False,
-        description="A transfer a person or an agent made by hand that no bank row backs on "
+        description="A transfer a person or an agent made by hand that no bank transaction "
+        "backs on "
         "either side (decision 230): expected, pending or posted, two real legs, no linked "
-        "bank rows and not a bank row converted to a transfer. Its amount, date, payee and "
-        "description are edited from either account and both legs move together: PATCH "
+        "bank transactions and not a bank transaction converted to a transfer. Its amount, date, "
+        "payee and description are edited from either account and both legs move together: PATCH "
         "/transactions/{id} while it is expected or pending (`account` names the side an "
         "amount is for), POST /transactions/{id}/edit-preview then /edit-apply once it is "
         "posted. false on every other row. Filled by the list and the detail.",
@@ -349,8 +356,8 @@ class TransactionOut(BaseModel):
     review_reason: ReviewReason | None = Field(
         default=None,
         description=(
-            "why the row needs review, null when it does not: uncategorized (a bank-sync "
-            "row with no category, or a split line with none; clears when it is "
+            "why the row needs review, null when it does not: uncategorized (a bank "
+            "transaction with no category, or a split line with none; clears when it is "
             "categorized) or reconciliation_adjustment (the difference a reconcile "
             "posted; clears when it is recategorized or split away from "
             "expenses.reconciliation_adjustments, or accepted with "
@@ -364,7 +371,7 @@ class TransactionOut(BaseModel):
     schedule: ScheduleBrief | None = Field(
         default=None,
         description="The schedule this row belongs to (#1485): an occurrence's own "
-        "(schedule_id), or, on a bank row, the schedule whose occurrence the row "
+        "(schedule_id), or, on a bank transaction, the schedule whose occurrence the row "
         "has a confirmed match with. Filled by the list (GET /transactions); null elsewhere and on "
         "every other row.",
     )
@@ -530,7 +537,7 @@ class TransactionOut(BaseModel):
 class SplitLineOut(BaseModel):
     """One line of a split (decision 118): a category, or an `[Account]`
     line booking a leg on another account, which `backing_ids` — that
-    account's bank rows merged into the split — may back."""
+    account's bank transactions matched to the line — may back."""
 
     target: str = Field(description="category path, or [account path] for an account line")
     kind: Literal["category", "account"]
@@ -540,28 +547,31 @@ class SplitLineOut(BaseModel):
     )
     memo: str | None = None
     backing_ids: list[uuid.UUID] = Field(
-        default_factory=list, description="bank rows backing an account line's leg"
+        default_factory=list, description="bank transactions backing an account line's leg"
     )
     unbacked: bool = Field(
         default=False,
-        description="an account line no bank row matches yet: a split entry, counted on its "
-        "account until that account's own row matches it (#1042)",
+        description="an account line no bank transaction matches yet: a split entry, counted "
+        "on its "
+        "account until that account's own bank transaction matches it (#1042)",
     )
     merge_id: uuid.UUID | None = Field(
         default=None,
-        description="the merge that covers (or keeps) this account line (#1042); "
+        description="the match that covers (or keeps) this account line (#1042); "
         "DELETE /merges/{merge_id} undoes it",
     )
     merge_kind: Literal["feed_rows", "kept"] | None = None
     backed_automatically: "BackedAutomaticallyOut | None" = Field(
         default=None,
-        description="set when the rows backing this line were attached automatically at "
+        description="set when the bank transactions matched to this line were attached "
+        "automatically at "
         "import (an exact, unique match): when, and the suggestion whose Undo "
         "(POST /suggestions/{id}/undo) detaches them",
     )
     suggestion_id: uuid.UUID | None = Field(
         default=None,
-        description="an open split_backing suggestion waiting for this line: a row that may "
+        description="an open split_backing suggestion waiting for this line: a bank "
+        "transaction that may "
         "be its other side",
     )
 
@@ -748,7 +758,7 @@ class TransferCreate(BaseModel):
         default="pending",
         description=(
             "expected: a transfer entered ahead of the bank, outside the balances until the "
-            "matching engine matches it to the bank's row (§5)"
+            "matching engine matches it to the bank's transaction (§5)"
         ),
     )
 
@@ -940,8 +950,8 @@ def _split_briefs(
 
     An account line is ``unbacked`` (#1114) as the detail's line is
     (``_split_lines``): no live merge holds it (settled or kept) and no bank
-    row backs it the old way. The merges are read in one pass for the page;
-    the rare split a bank row still backs the old way (``superseded_by``
+    transaction backs it the old way. The merges are read in one pass for the page;
+    the rare split a bank transaction still backs the old way (``superseded_by``
     it) takes the detail's own lines for the flag."""
     from purser import merges, transfers
 
@@ -1021,7 +1031,7 @@ def _split_briefs(
 
 def _schedule_briefs(session: Session, rows: list[Transaction]) -> dict[uuid.UUID, dict[str, Any]]:
     """A page's rows -> the schedule each belongs to (#1485): an occurrence
-    names its own; a bank row the schedule of the occurrence a confirmed
+    names its own; a bank transaction the schedule of the occurrence a confirmed
     match of its bank line settled (a correction leaves the match on the
     row it was decided on, so the whole correction chain is read). A fixed
     number of queries per page."""
@@ -1071,7 +1081,7 @@ def _schedule_briefs(session: Session, rows: list[Transaction]) -> dict[uuid.UUI
 def _open_split_cards(
     session: Session, rows: list[Transaction], roots: dict[uuid.UUID, uuid.UUID]
 ) -> dict[uuid.UUID, dict[str, Any]]:
-    """A page's bank rows -> the open, unsnoozed split card for each
+    """A page's bank transactions -> the open, unsnoozed split card for each
     (#1080) and what its preview needs (#1486): a fixed number of queries for
     the page. A card names its row by the first row of the row's correction
     chain (its fingerprint, ``roots``). A row a proposed match waits on has none
@@ -1265,10 +1275,10 @@ class _TransactionFilters:
                 "statuses to return (default pending and posted): pending, posted, expected, "
                 "void, and three values that are views, not stored statuses. hand_entered: "
                 "the open expected rows no schedule made that a person or an agent entered "
-                "(origin human or agent), waiting for the bank's row to match them (a manual "
-                "import's uncleared rows are not among them). unmatched: the Not cleared view "
-                "through today, including entries waiting for the bank and rows pending at the "
-                "bank on an account whose online balance excludes them. With account naming a "
+                "(origin human or agent), waiting for the bank's transaction to match them (a "
+                "manual import's uncleared rows are not among them). unmatched: the Not cleared "
+                "view through today, including entries waiting for the bank and rows pending at "
+                "the bank on an account whose online balance excludes them. With account naming a "
                 "real account, only its side is considered. upcoming: plans and transactions "
                 "dated after today. status=pending&status=posted&status=unmatched is All "
                 "activity through today, status=unmatched is Not cleared and status=upcoming is "
@@ -1286,7 +1296,7 @@ class _TransactionFilters:
     needs_review: Annotated[
         bool | None,
         Query(
-            description="true = the rows that need review (decision 141: a bank-sync row "
+            description="true = the rows that need review (decision 141: a bank transaction "
             "with no category, an unaccepted reconciliation adjustment); false = every "
             "other row"
         ),
@@ -1365,7 +1375,7 @@ def search_transactions(
         bool,
         Query(
             description="fill category_source from the audit trail on every row; without it "
-            "only a pending bank row's is filled"
+            "only a pending bank transaction's is filled"
         ),
     ] = False,
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
@@ -1619,7 +1629,7 @@ class ReviewAccountSummary(BaseModel):
     path: str
     name: str
     total: int = Field(description="rows on this account that need review")
-    uncategorized: int = Field(description="of them, bank-sync rows with no category")
+    uncategorized: int = Field(description="of them, bank transactions with no category")
     reconciliation_adjustments: int = Field(
         description="of them, reconciliation adjustments nobody has explained or accepted"
     )
@@ -1645,7 +1655,7 @@ class UncategorizedOther(BaseModel):
 
 class ReviewSummary(BaseModel):
     total: int = Field(description="rows that need review, each counted once")
-    uncategorized: int = Field(description="of them, bank-sync rows with no category")
+    uncategorized: int = Field(description="of them, bank transactions with no category")
     reconciliation_adjustments: int = Field(
         description="of them, reconciliation adjustments nobody has explained or accepted"
     )
@@ -1668,7 +1678,7 @@ class ReviewSummary(BaseModel):
 @live(LEDGER, SCHEDULES)
 def review_summary(token: ReadToken, session: DbSession) -> ReviewSummary:
     """How many transactions need review, by reason (decision 141: a
-    bank-sync row with no category, a reconciliation adjustment nobody has
+    bank transaction with no category, a reconciliation adjustment nobody has
     explained or accepted), and on which accounts. Transfers count once
     globally but appear on both accounts; per-account totals must not be
     summed."""
@@ -1781,7 +1791,7 @@ class CategorizeResult(BaseModel):
     transaction_id: str
     result: CategorizeResultKind = Field(
         description="changed: given the category (would be, on a dry run) · unchanged: it "
-        "already has it · refused: not changed (`reason`)"
+        "already has it, now recorded as the caller's choice · refused: not changed (`reason`)"
     )
     category: str | None = Field(None, description="changed: the category it has now")
     id: str | None = Field(
@@ -1810,11 +1820,15 @@ def categorize(body: CategorizeIn, token: WriteToken, session: DbSession) -> Cat
     with a category would (a pending row in place, a posted one by a reversal
     and a replacement, one audit row each) and answers `changed`,
     `unchanged` or `refused` with the reason; a refused row never stops the
-    others. A `[account]` transfer target, a split, a transfer, a row on a
-    closed account are refused.
+    others. A row that already has the category is `unchanged`: the category
+    is recorded as the caller's choice, which no rule applied to history or
+    automatic link replaces, and the row is not rewritten. A `[account]`
+    transfer target, a split, a transfer, a row on a closed account are
+    refused.
     Every row it names stays locked until the call ends, changed or not:
     a bank sync that meets one can deadlock with it, and the 409 that
-    ends it is safe to retry. A retry after a lost answer finds the current row. `batch_id` ties the
+    ends it is safe to retry. A retry after a lost answer finds the rows
+    already changed `unchanged`. `batch_id` ties the
     call's audit rows together (GET /audit?request_id=, admin). `dry_run`
     checks every row the same way and writes nothing."""
     from purser import categorize as categorize_service
@@ -2074,7 +2088,9 @@ def update_transaction(
     tx_id: uuid.UUID, body: TransactionUpdate, token: WriteToken, session: DbSession
 ) -> SavedTransactionDetail | Response:
     """pending/expected edit in place; posted becomes an atomic
-    reversal + replacement pair. category='[account]'
+    reversal + replacement pair. Naming only the category a pending or posted
+    row already has records it as the caller's choice and changes nothing else:
+    no reversal, no event. category='[account]'
     converts the row to a transfer; a plain category on a transfer converts
     it back (send `account` = the side that keeps the row). An amount on an
     expected/pending transfer is the leg of `account` (a schedule instance
@@ -2132,7 +2148,9 @@ def update_transaction(
 def post_transaction(tx_id: uuid.UUID, token: WriteToken, session: DbSession) -> TransactionDetail:
     """Post an expected or pending entry as it stands (write scope). 422 for
     an expected entry on an account a bank feeds, or an entry waiting for its
-    bank row (match that row instead, or it would count the money twice), and
+    bank transaction (match that instead, or it would count the money twice), for
+    an entry on a loan or property with a feed (it counts while it is pending,
+    open to the lender's own transaction), and
     for a planned occurrence with a proposed match (`match_proposed`, with
     `match_id` and `posted_id`: confirm or reject it first)."""
     try:
@@ -2157,7 +2175,7 @@ class UnlinkResult(BaseModel):
 
 @router.post("/{tx_id}/unlink-transfer")
 def unlink_transfer(tx_id: uuid.UUID, token: WriteToken, session: DbSession) -> UnlinkResult:
-    """Undo a transfer merge/absorb: resurrect the voided bank rows (their
+    """Undo a transfer's link: resurrect the voided bank transactions (their
     content hashes move with them, so re-imports stay no-ops) and suppress
     the automatic relink paths."""
     from purser import transfers
@@ -2189,13 +2207,15 @@ class SplitLineIn(BaseModel):
     memo: str | None = Field(default=None, max_length=splits.MAX_MEMO_CHARS)
     takes_difference: bool | None = Field(
         default=None,
-        description="category line that takes any difference when the bank row replaces this split",
+        description="category line that takes any difference when the bank transaction "
+        "replaces this split",
     )
     backing_ids: list[uuid.UUID] = Field(
         default_factory=list,
         max_length=splits.MAX_BACKING_ROWS,
-        description="account line only: bank rows on that account whose amounts sum exactly to"
-        " the line's leg (its amount, negated); they are merged into the split. At most"
+        description="account line only: bank transactions on that account whose amounts sum "
+        "exactly to"
+        " the line's leg (its amount, negated); they are matched to it. At most"
         f" {splits.MAX_BACKING_ROWS} across the split's lines",
     )
 
@@ -2231,7 +2251,9 @@ class BackingCandidate(BaseModel):
     id: uuid.UUID
     date: date_type
     amount: PlainDecimal
-    status: str = Field(description="pending | posted, or merged for a row backing this split")
+    status: str = Field(
+        description="pending | posted, or merged for one already matched to this split"
+    )
     payee: str | None
     description: str | None
     backing: bool = Field(description="already backs this split")
@@ -2252,8 +2274,8 @@ def split_transaction(
     """Split a row across categories and `[Account]` lines, or replace the
     lines of a split (decision 118). The row keeps its real leg at the
     bank's amount; the lines must sum to it. An account line's
-    `backing_ids` merge that account's bank rows into the split, so nothing
-    is counted twice; rows that backed it before and are not named again
+    `backing_ids` match that account's bank transactions to it, so nothing
+    is counted twice; those that backed it before and are not named again
     come back. A posted row becomes a reversal + replacement; a manual
     pending row changes in place; a bank pending is refused until it posts.
     A request whose lines equal the split's current lines and differ only in
@@ -2331,7 +2353,7 @@ def unsplit_transaction(
         result = transaction_identity.write(
             session,
             tx_id,
-            lambda exact: splits.unsplit_transaction(
+            lambda exact: splits.remove_split(
                 session, tx_id=exact, token=token, category_ref=category, dry_run=dry_run
             ),
         )
@@ -2367,7 +2389,7 @@ def split_backing_candidates(
         Query(description="the leg the line books on that account (its amount, negated)"),
     ] = None,
 ) -> BackingCandidates:
-    """Bank rows that could back an account line of this row's split: live
+    """Bank transactions that could back an account line of this row's split: live
     single rows on that account within 7 days of the row, nearest amount
     then nearest date first; the rows already backing it come first."""
     from purser import splits
@@ -2380,9 +2402,6 @@ def split_backing_candidates(
     return BackingCandidates(**found)
 
 
-_VOID_IGNORED = "Ignored. Sent by Purser for Linux 2026.12.7 and earlier."
-
-
 class VoidIn(BaseModel):
     """An optional note on the void (decisions 174 and 427); an expected row
     (a schedule instance) is skipped and takes none."""
@@ -2393,10 +2412,6 @@ class VoidIn(BaseModel):
     dry_run: bool = Field(
         default=False, description="check the void and answer what it would do; write nothing"
     )
-    # The previous release's clients send these two (decision 312). They go
-    # when those clients are out of the accepted window (#1578).
-    reason: Any = Field(default=None, deprecated=True, description=_VOID_IGNORED)
-    duplicate_of: Any = Field(default=None, deprecated=True, description=_VOID_IGNORED)
 
 
 class VoidResult(TransactionDetail):
@@ -2448,14 +2463,14 @@ def void_transaction(
       (the VOID row). The original stays in the ledger and keeps its bank
       identity, so no sync, backfill or refetch brings it back. Refused
       (422, with what to do instead) on a transfer (unless a person, an
-      agent or a schedule entered it and no bank row backs it: then both
+      agent or a schedule entered it and no bank transaction backs it: then both
       sides go to zero), a split, a recorded trade's cash, a row marked as a
       securities trade, a true-up, a
       starting balance, an asset value change, a corrected row (void the row
       that stands now), a row a match holds (reject or unmatch it first) and
       a closed account's row.
     - **pending**: voided; a match it held is released as before. A manual
-      transaction still waiting for its bank row, on an account with a bank
+      transaction still waiting for its bank transaction, on an account with a bank
       feed, is skipped like an expected entry instead and takes no note.
     - **expected**: skipped; the slot stays filled. No note.
 
@@ -2605,14 +2620,22 @@ class ClearedIn(BaseModel):
 def set_cleared(
     tx_id: uuid.UUID, body: ClearedIn, token: WriteToken, session: DbSession
 ) -> TransactionDetail:
-    """Mark a posted row's side cleared, or take the mark away (decision 392),
-    for a row the bank will never send: a check, like the bank's, dated the
-    day it was marked. The bank's own row still wins when it arrives. Only a
-    posted row whose side shows a clearing mark can be marked (422 otherwise:
-    a pending or manual transaction clears when its bank row matches it, or
-    is voided); unmarking is always allowed. Idempotent; audited
+    """Mark a transaction's side cleared, or take the mark away (decision
+    392): the bank's balance has it though no bank transaction does. It shows a
+    check, like the bank's, dated the day it was marked. Any row the
+    account's Not cleared view lists can be marked (decision 457): a manual
+    transaction, a transfer's side and a split's account line waiting for
+    their bank transactions included. The mark changes what is cleared and nothing
+    else: such an entry still waits for its bank transaction (`unmatched`, late rows,
+    matching), and once the two match the money counts once. On an account no
+    bank feeds nothing waits, and the mark is the only evidence (decision
+    461). A transfer still `expected` is entered (`pending`) first, and a row
+    a file left uncleared is posted. 422 for one the bank lists as pending,
+    posted by hand or not (it clears when the bank posts it), and for a side
+    with no clearing mark. Unmarking is always allowed. Idempotent; audited
     `transaction.mark_cleared` / `transaction.unmark_cleared`. A reconcile
-    marks the rows its statement covered (decision 393)."""
+    marks the rows its statement covered or the caller chose (decisions 393
+    and 457)."""
     from purser import clearing
 
     try:
@@ -2622,7 +2645,7 @@ def set_cleared(
             tx_id=exact,
             account_id=ledger.resolve_account(session, body.account).id if body.account else None,
             cleared=body.cleared,
-            token_id=token.id,
+            token=token,
             today=clock.ledger_today(),
         )
     except ledger.LedgerError as exc:

@@ -691,7 +691,7 @@ class TestDetectionV2:
         assert row["draft"]["dtstart"] == _month_day(0, 5).isoformat()
         # The manual confirms file no rule card (decision 241): a link makes
         # its rule only when asked (create_rule).
-        assert client.get("/suggestions", params={"kind": "transfer_link"}).json() == []
+        assert {c["kind"] for c in client.get("/suggestions").json()} <= {"schedule"}
 
     def test_new_liability_scans_one_sided_payments_that_name_it(
         self, admin_client: TestClient, migrated_engine: Engine

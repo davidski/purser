@@ -89,7 +89,7 @@ account's own postings as spending.
 Renaming a real account, in the app or with the MCP `update_account` tool,
 changes only its display name and keeps its path, so tools, rules and
 outside integrations that refer to it by path keep working. The name still
-matters to matching: a bank row that mentions an account's name is one of
+matters to matching: a bank transaction that mentions an account's name is one of
 the signals that links a transfer to it.
 
 ## Born categorized
@@ -156,8 +156,3 @@ You can use the bracket form in a direct edit or a categorization rule.
 The optional AI classifier receives the category tree. If it identifies a
 possible transfer, Purser records that answer and keeps the row available for
 its own transfer matching.
-
-The authoritative spec is
-[`DESIGN.md`](https://github.com/mlamoure/purser/blob/main/DESIGN.md)
-sections 3.2 (categories as virtual accounts), 3.3 (bracket transfers), and 11
-(AI categorization).

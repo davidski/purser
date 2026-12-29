@@ -40,17 +40,23 @@ def _bearer(raw: str) -> dict[str, str]:
     return {"Authorization": f"Bearer {raw}"}
 
 
-# What a JSON answer holds that can never carry an amount (#1101): random
-# ids, and dates and timestamps. A substring check for an amount's digits
-# looks only at the rest, so an id that happens to contain them cannot fail it.
+# What a JSON answer holds that can never carry an amount or an account number
+# (#1101, #1645): random ids, keyed references (crypto.payee_ref and
+# feed_account_ref), and dates and timestamps. A substring check for digits
+# looks only at the rest, so an id or a clock that happens to contain them
+# cannot fail it.
 _UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.I)
 _STAMP = re.compile(r"\d{4}-\d{2}-\d{2}(?:[T ][0-9:.]+(?:Z|[+-]\d{2}:?\d{2})?)?")
 
 
+_REF = re.compile(r"\b(?:fa|py)_[a-z2-7]+")
+
+
 def _without_ids(answer: Any) -> str:
-    """The answer's text with every uuid and every date or timestamp taken out."""
+    """The answer's text with every uuid, every keyed reference and every date
+    or timestamp taken out."""
     text = answer if isinstance(answer, str) else json.dumps(answer, ensure_ascii=False)
-    return _STAMP.sub("", _UUID.sub("", text))
+    return _STAMP.sub("", _REF.sub("", _UUID.sub("", text)))
 
 
 def _history(client: TestClient, tx_id: str, raw: str | None = None, **params: Any) -> Any:
@@ -678,7 +684,7 @@ class TestReviewFixes:
         assert body["created"]["source"] == "api_token"
         assert body["created"]["actor"]["token"]["name"] == "my-agent"
         assert [c["action"] for c in body["changes"]] == ["match_undone", "matched"]
-        assert body["changes"][1]["detail"] == "Matched to a bank row"
+        assert body["changes"][1]["detail"] == "Matched to a bank transaction"
         assert body["changes"] == before["changes"]
         # The bank row shows the settlement and its undoing, not the entry.
         assert [c["action"] for c in _history(admin_client, bank)["changes"]] == [

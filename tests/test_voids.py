@@ -450,28 +450,9 @@ class TestNote:
         with pytest.raises(LedgerError, match="at most 500 characters"):
             voids.void(db_session, tx_id=row.id, token=token, note="x" * 501)
 
-    @pytest.mark.parametrize("reason", ["duplicate", "information_only", "other"])
-    def test_an_older_clients_reason_is_ignored(self, harness: FeedHarness, reason: str) -> None:
-        """The released Linux client sends `reason` and `duplicate_of`
-        (decisions 312 and 427, #1578): the void goes through and keeps neither."""
-        from purser.models import AuditLog, Event
-
-        dup = _Duplicate(harness)
-        voided = dup.void(reason=reason, duplicate_of=dup.first_id, dry_run=False)
-        assert voided["amount"] == "0.0000" and voided["void"]["note"] is None
-        assert not {"reason", "duplicate_of"} & (voided.keys() | voided["void"].keys())
-        with db.get_sessionmaker()() as session:
-            (recorded,) = session.execute(
-                select(AuditLog).where(AuditLog.action == "transaction.void_recorded")
-            ).scalars()
-            (event,) = session.execute(
-                select(Event).where(Event.type == "transaction.voided")
-            ).scalars()
-            for kept in ((recorded.before_after or {})["after"], event.payload):
-                assert not {"reason", "duplicate_of"} & kept.keys()
-
-    def test_any_other_field_is_refused(self, admin_client: TestClient) -> None:
-        resp = admin_client.post(f"/transactions/{uuid.uuid4()}/void", json={"why": "duplicate"})
+    @pytest.mark.parametrize("field", ["reason", "duplicate_of", "why"])
+    def test_any_other_field_is_refused(self, admin_client: TestClient, field: str) -> None:
+        resp = admin_client.post(f"/transactions/{uuid.uuid4()}/void", json={field: "duplicate"})
         assert resp.status_code == 422 and "extra_forbidden" in resp.text
 
 

@@ -84,7 +84,13 @@ CATEGORIES = ("expenses.food_s", "expenses.fuel_s", "expenses.home_s", "income.p
 TRAIL = {"audit_log", "audit_receipts", "events", "webhook_deliveries", "alembic_version"}
 # Bookkeeping stamps of derived state: when a value was last computed, not
 # what it is. The values themselves are compared.
-STAMPS = {"net_worth_daily": "computed_at", "balance_watermark": "updated_at"}
+# ``clearing_open.version`` counts how often a side was reopened: a purge
+# changes the rows it restores, and the triggers say so (migration 0149).
+STAMPS = {
+    "net_worth_daily": "computed_at",
+    "balance_watermark": "updated_at",
+    "clearing_open": "version",
+}
 
 
 def _snapshot() -> dict[str, list[str]]:
@@ -465,12 +471,13 @@ def _correct_with_services(
     with get_sessionmaker()() as session:
         token = session.get(ApiToken, token_id)
         assert token is not None
+        food, fuel, home = [ledger.account_by_path(session, path).id for path in CATEGORIES[:3]]
         for tx_id in by_person:
-            ledger.update_transaction(
-                session, tx_id=tx_id, token=token, category_ref="expenses.fuel_s"
-            )
-        food = ledger.account_by_path(session, "expenses.food_s").id
-        home = ledger.account_by_path(session, "expenses.home_s").id
+            tx = session.get(Transaction, tx_id)
+            assert tx is not None
+            # Another category: naming the one it has corrects nothing.
+            category = home if any(p.account_id == fuel for p in tx.postings) else fuel
+            ledger.update_transaction(session, tx_id=tx_id, token=token, category_ref=str(category))
         for tx_id in by_rule:
             tx = session.get(Transaction, tx_id)
             assert tx is not None
@@ -585,7 +592,8 @@ def _correct_in_bulk(
             return transfer
 
         for tx_id in by_person:
-            recategorize(by_id[tx_id], fuel)
+            tx = by_id[tx_id]
+            recategorize(tx, home if any(p.account_id == fuel for p in tx.postings) else fuel)
         for tx_id in by_rule:
             tx = by_id[tx_id]
             recategorize(

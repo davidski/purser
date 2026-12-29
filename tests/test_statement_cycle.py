@@ -41,7 +41,7 @@ def _months_back(close: date, months: int) -> date:
     return core_cycles.close_date(year, month, _close_day())
 
 
-def _charge(client: TestClient, amount: str, on: date) -> None:
+def _charge(client: TestClient, amount: str, on: date, *, status: str = "posted") -> None:
     resp = client.post(
         "/transactions",
         json={
@@ -49,7 +49,7 @@ def _charge(client: TestClient, amount: str, on: date) -> None:
             "category": "expenses.housing",
             "amount": amount,
             "date": on.isoformat(),
-            "status": "posted",
+            "status": status,
         },
     )
     assert resp.status_code == 201, resp.text

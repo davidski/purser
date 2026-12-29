@@ -2325,9 +2325,8 @@ class TestProposedMatchSettlement:
             ids = [uuid.UUID(expected_id)]
             assert (
                 matching.proposed_settlements(session, account_id=checking.id, expected_ids=ids)
-                == {}
+                == set()
             )
-            assert matching.proposed_settlements(session, account_id=None, expected_ids=ids) == {}
         forecast = self._forecast(client, "assets.checking")
         assert [e["transaction_id"] for e in self._events(forecast)] == [expected_id]
 

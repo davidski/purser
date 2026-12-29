@@ -1210,7 +1210,10 @@ class TestCanary:
         migrated_engine: Any,
     ) -> None:
         from purser.mcp._registry import EMITS
+        from tests.test_attention import _connect
 
+        # The hand-entered bill is late only where a bank row can come for it.
+        _connect("assets.checking")
         # The Plaid investment history (#688 slice 2) is in the ledger for
         # every call, and its own rows, states and starting balances are read too.
         calls = (
@@ -2331,8 +2334,8 @@ def plaid_history(
     undone after the test (connections outlive reset_db). Yields the ids a
     canary needs."""
     import purser.db
-    from purser import appsettings, starting_balance
-    from purser.feed import movements, plaid_link, service
+    from purser import appsettings, lineage, starting_balance
+    from purser.feed import plaid_link, service
     from purser.models import ShareMovement, Transaction
 
     plaid = plaid_fake.FakePlaid().standard(item_id=PLAID_ITEM)
@@ -2398,8 +2401,10 @@ def plaid_history(
                 .first()
             )
             assert buy is not None
-            marked_buy = movements.cash_row_id(session, buy)
-            assert marked_buy is not None
+            landed = session.execute(
+                select(Transaction.id).where(Transaction.content_hash == buy.cash_identity)
+            ).scalar_one()
+            marked_buy = lineage.current_rows(session, {landed})[landed]
             assert session.get(Transaction, marked_buy) is not None
         yield {
             "connection": str(connection_id),
@@ -2796,7 +2801,7 @@ class TestSplitBackingCanary:
             assert r.status_code == 200, r.text
             heads.append(r.json()["transaction_id"])
         with purser.db.get_sessionmaker()() as session:
-            assert split_backing.attach_arrivals(session) == 1
+            assert split_backing.settle_arrivals(session) == 1
             split_backing.sync_cards(session)
             session.commit()
         token = c.post("/tokens", json={"name": "agent", "scopes": ["read", "write"]}).json()[

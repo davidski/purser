@@ -1,12 +1,12 @@
 ---
 title: Transactions that need review
-description: Purser flags a transaction only when there is something to fix — a bank-sync row with no category, or a reconciliation adjustment — and the flag clears when you fix it.
+description: Purser flags a transaction only when there is something to fix — a bank transaction with no category, or a reconciliation adjustment — and the flag clears when you fix it.
 ---
 
 Purser flags a transaction as **needs review** only when there is a reason,
 and it tells you which:
 
-- **No category.** A row the bank feed (SimpleFIN) brought in has no
+- **No category.** A transaction the bank feed (SimpleFIN) brought in has no
   category: `expenses.uncategorized` or `income.uncategorized`, on the row or
   on a line of a split.
 - **Reconciliation adjustment.** The difference Purser posted when you
@@ -15,9 +15,9 @@ and it tells you which:
 
 Nothing else is ever flagged. Rows you type in, rows your agent writes, QIF
 and CSV files you import, starting balances, brokerage balance adjustments,
-changes in an asset's value, merged transfers and upcoming rows a schedule
+changes in an asset's value, linked transfers and upcoming rows a schedule
 expects never need review. Who or what wrote a row does not matter either: a
-bank row your rule or Purser's payee memory already filed is as done as one
+bank transaction your rule or Purser's payee memory already filed is as done as one
 you filed yourself.
 
 The flag is not a mark someone sets. Purser reads it from the row every time,
@@ -26,17 +26,17 @@ as reviewed.
 
 ## Rows with no category
 
-A bank-sync row needs review while it has no category. It clears as soon as
+A bank transaction needs review while it has no category. It clears as soon as
 anything gives it one: a rule, Purser's memory of the payee, the AI
 categorizer, you, or your agent. A split clears when none of its lines is
 uncategorized.
 
-The flag follows the bank line, not the row id. If you edit a posted bank row
+The flag follows the bank line, not the row id. If you edit a posted bank transaction
 (its payee, say) without giving it a category, the corrected row still
 needs review; once the bank posts a pending row, the pending row drops out and
 the posted row is the one that counts. A linked posted row keeps the
 category or split applied to the pending row. When Purser has no link
-between the rows, it handles the posting as a new bank row.
+between the rows, it handles the posting as a new bank transaction.
 
 When you file the same payee over and over, write a rule so it never comes
 back: see [Write deterministic rules](../../how-to/rules/).
@@ -55,8 +55,8 @@ uncategorized, so it needs review. See
 a possible transfer, Purser records the answer and leaves the row for
 [transfer matching](../../how-to/transfers/).
 
-A bank row held for a scheduled transfer waits for the other account's
-bank row. Purser leaves it out of the automatic categorization pass while
+A bank transaction held for a scheduled transfer waits for the other account's
+bank transaction. Purser leaves it out of the automatic categorization pass while
 it waits. You can still set a category directly in the Purser UI.
 
 ### Imported rows with no category
@@ -68,7 +68,7 @@ but they leave your spending and income reports for those years under
 lists them as one recommendation, **Other uncategorized transactions**, with
 how many there are and their first and last dates, and **Show them** opens
 **Transactions** searched to them (`category:uncategorized
--is:needs-review status:pending,posted`). With the `review_uncategorized` setting off, bank rows
+-is:needs-review status:pending,posted`). With the `review_uncategorized` setting off, bank transactions
 with no category are counted there too. Over REST the count is
 `uncategorized_other` in `GET /transactions/review-summary`; an agent finds it
 in `describe` and `needs_attention`.
@@ -128,13 +128,16 @@ account to its register narrowed that way.
 
 A manual transaction never needs category review. Use **Add transaction** to
 record it before the bank reports it. It counts from its date. On a synced
-account, it appears under **Not cleared** until the bank's row matches it.
+account, it appears under **Not cleared** until the bank's transaction matches it. On a
+loan or property it never does, because no bank transaction has to come for it. On a
+checking, savings, cash or credit-card account with no bank feed, it stays there
+until you [mark it cleared](../../how-to/reconcile-an-account/#an-account-with-no-bank-feed).
 A future-dated transaction stays under **Upcoming** until its date. See
 [Register views](../../explanation/matching/#register-views) and
 [Manual transactions](../../explanation/matching/#manual-transactions).
 
-The clearing mark describes what the bank has sent, or that you marked a
-posted row cleared because no bank record will come
+The clearing mark describes what the bank has sent, or that you marked the
+row cleared because the bank's balance already has it
 ([Register views](../../explanation/matching/#register-views)). Rules, AI
 categorization and your own category edits keep the mark on the row.
 
@@ -158,10 +161,10 @@ Example Grocer, by the rule “EXMPL GROCER → Example Grocer”"), an archived
 rule included. A category Purser chose on its own says **automatically** and,
 on newer rows, why: from the payee's earlier rows or as a
 payment on a loan. The AI's choice says how sure it was ("by AI (82% sure)"),
-and a transfer Purser linked from two bank rows says "Linked as a transfer
+and a transfer Purser linked from two bank transactions says "Linked as a transfer
 automatically", with the rule when one declared the pair. Agents still read
 the source as `category_source` on a transaction (every row with
-`with_category_provenance=true`; a pending bank row always).
+`with_category_provenance=true`; a pending bank transaction always).
 
 Over the REST API:
 
@@ -173,7 +176,7 @@ Over the REST API:
 | Counts by reason and account | `GET /transactions/review-summary` |
 | The rows with what it takes to fix them | `GET /transactions/review-batch`, newest first, at most 25 a call: `reason` keeps one reason, `offset` pages on, and `remaining` counts the rows after this page |
 | Accept an adjustment | `POST /transactions/{id}/accept-adjustment`, optionally with `{"note": "..."}` (write scope; repeating it changes nothing) |
-| Categorize many rows at once | `POST /transactions/categorize` with `{"rows": [{"transaction_id": "...", "category": "expenses.dining"}]}`, or `{"transaction_ids": ["..."], "category": "expenses.dining"}` (write scope; 1 to 500 rows; `"dry_run": true` changes nothing). Each row answers `changed` (with the id that carries the category now), `unchanged` or `refused` with the reason; a refused row never stops the others. An agent uses `categorize_transactions`. See [Categorize many at once](#categorize-many-at-once) |
+| Categorize many rows at once | `POST /transactions/categorize` with `{"rows": [{"transaction_id": "...", "category": "expenses.dining"}]}`, or `{"transaction_ids": ["..."], "category": "expenses.dining"}` (write scope; 1 to 500 rows; `"dry_run": true` changes nothing). Each row answers `changed` (with the id that carries the category now), `unchanged` (it already had it, and it is recorded as your choice) or `refused` with the reason; a refused row never stops the others. An agent uses `categorize_transactions`. See [Categorize many at once](#categorize-many-at-once) |
 | Ask the AI categorizer about chosen rows | `POST /categorize/ask` with `{"transaction_ids": ["..."]}` (write scope; 1 to 100 ids; `"dry_run": true` changes no category). With an API token each transaction sent counts toward the AI daily limit. Needs a provider set up. |
 
 ### Categorize many at once
@@ -184,9 +187,21 @@ it was changed or not. A bank sync
 that touches one of those rows at the same moment can collide with it:
 the database stops one side, the call answers 409, and sending it again
 works. On a slow host, send smaller batches. If the answer is lost and you
-send the same rows again, the posted rows the first call changed come back
-`refused` ("a later row replaced this one"), not `changed`: their category
-is already set, on the row that replaced them.
+send the same rows again, the rows the first call changed come back
+`unchanged`: their category is already set.
+
+A row that already has the category you name comes back `unchanged` too, and
+Purser records that category as your choice: no rule you apply to past
+transactions, automatic transfer link or match replaces it. The transaction
+itself is not rewritten. Your confirmation is also the latest choice for its
+payee, so confirming a batch of old transactions makes their category the one
+the payee's next new transaction gets. Naming the same category on a single
+transaction does the same.
+
+A transaction whose category you confirmed reads `person` in
+`category_source`. To take the choice back, set the transaction to
+Uncategorized: a rule may then file it again, and the category it gets is
+the rule's.
 
 Read `needs_review` rather than working it out yourself: the server applies the
 one rule above, and every count uses the same rule.
@@ -209,7 +224,10 @@ and [Change the look-back window](../../how-to/suggestions/#change-the-look-back
 In the register, choose **More actions → Edit transaction** to change the date,
 amount, payee, description, or category of a posted transaction. For a split,
 open its lines to change the transaction amount or distribute it differently.
-You can correct an existing transaction in a hidden or closed account.
+You can correct an existing transaction in a hidden or closed account. Setting
+categories on many transactions at once skips the ones in a closed account:
+[reopen it](../../explanation/ledger/#closed-and-reopened-accounts) first, or
+edit them one at a time.
 
 To take a payee off a transaction, clear the field and save. Over the API, send
 `"payee": null` to `PATCH /transactions/{id}`; leave `payee` out to keep it.
@@ -217,19 +235,19 @@ To take a payee off a transaction, clear the field and save. Over the API, send
 Choose **Review edit** (or **Review split edit**) to see the balance changes.
 A description edit keeps an existing match. If the edited amount would
 break a match, the preview lists the entries that would be released, including
-any other paycheck covered by the same bank row. **Back to edit** keeps your
+any other paycheck covered by the same bank transaction. **Back to edit** keeps your
 draft. **Remove match and save edit** applies both changes together. After
 saving, **Undo edit** in the register reverses the edit.
 
 ## Void a duplicate or information-only row
 
-Some bank rows should not count at all:
+Some bank transactions should not count at all:
 
 - **A duplicate.** The bank delivered one charge twice, the second copy a day
   later or with a store number added, so Purser could not tell it from a
   second purchase. Only you can.
 - **An information-only row.** Some lenders list each month's interest as its
-  own row beside a payment that already includes it. Once you record the
+  own transaction beside a payment that already includes it. Once you record the
   payment as principal plus interest, the interest row counts it twice.
 
 In its account's register, open the row's **More actions** menu, pick
@@ -250,10 +268,10 @@ refused as already voided or already restored.
 Void only a row that should not exist. A real row in the wrong category is
 recategorized, and a balance that differs from the bank with no wrong row is
 a reconciliation (see [Reconcile an account](../../how-to/reconcile-an-account/)),
-never a void. A transfer with a bank row behind it, a split, a securities
+never a void. A transfer with a bank transaction behind it, a split, a securities
 trade's cash and Purser's own entries (a starting balance, a balance true-up)
 are not voided; the refusal says what to do instead. A transfer you, an agent
-or a schedule entered, with no bank row on either side, is voided like any
+or a schedule entered, with no bank transaction on either side, is voided like any
 row. A reconciliation adjustment is voided like any row
 (see [Reconcile an account](../../how-to/reconcile-an-account/#undo-a-reconciliation)).
 
@@ -303,6 +321,3 @@ agent's, the agent can ask it about the rows you name with
 - [Write deterministic rules](../../how-to/rules/)
 - [Use a local model](../../how-to/local-model/)
 - [What needs your attention](../../how-to/suggestions/#what-needs-your-attention)
-- [`DESIGN.md`](https://github.com/mlamoure/purser/blob/main/DESIGN.md)
-  section 4 (transactions that need review, and voiding a row) and decisions
-  141 and 174

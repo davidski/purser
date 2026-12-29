@@ -66,8 +66,8 @@ class ForecastEventOut(TypedDict):
 class ForecastCoverage(TypedDict):
     """What the projection is made of (#235). schedules_active == 0 means
     the line is flat by construction, not a quiet month. matches_pending
-    counts instances left out as paid because an open match proposal names
-    a live bank row already in the balance (decision 76);
+    counts instances left out as paid because an open match proposal's
+    payment is already in the account's balance (decisions 76 and 478);
     matches_pending_net is their net, present only when nonzero."""
 
     schedules_active: int
@@ -394,6 +394,7 @@ class DigestBudgetLine(TypedDict):
     # An active budget's expense line that went over or is projected to
     # (budget.threshold, #706): one per category and period.
     category: str
+    name: str  # the category's, with its parents' where two lines share it
     period: str  # YYYY-MM for a monthly line, YYYY for a yearly one
     level: str  # projected_over | over
     budget: NotRequired[str]  # withheld with amount
@@ -1186,6 +1187,7 @@ class BudgetStatusLine(TypedDict):
     (all but ``actual``) are withheld with amount."""
 
     category: str
+    name: NotRequired[str]
     kind: NotRequired[str]
     period: NotRequired[str]
     parent: NotRequired[str]
@@ -1212,6 +1214,7 @@ class BudgetCoveringLine(TypedDict):
     withheld with amount), ``line_actual`` its whole actual."""
 
     category: str
+    name: NotRequired[str]
     kind: NotRequired[str]
     period: str
     budget: NotRequired[str]

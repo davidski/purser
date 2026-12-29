@@ -530,7 +530,7 @@ function WebhookForm({
         </label>
         <p id={`${id}-corrections-help`} className="text-xs text-muted-foreground">
           Without it, a webhook announces a row once, when it first matches, if the row was first
-          posted after the webhook was added and within the last 7 days. So a bank row categorized
+          posted after the webhook was added and within the last 7 days. So a bank transaction categorized
           a day later is sent then, marked as a correction; an edit of a row already sent, or old
           history categorized today, is not.
         </p>

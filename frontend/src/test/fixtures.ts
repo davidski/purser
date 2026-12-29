@@ -395,6 +395,7 @@ export const configOut = (
     ai_daily_limit: 200,
     review_uncategorized: true,
     attention_uncategorized_days: 90,
+    schedule_materialize_days: 60,
     grafana_url: null,
     session_ttl_days: 7,
     session_idle_hours: 8,
@@ -461,7 +462,7 @@ export const splitSuggestion = (
   status: "open",
   source: "detected",
   confidence: null,
-  headline: "Split the 2550.00 row of 2026-11-14 on Checking like last time (3 lines)",
+  headline: "Split the 2550.00 transaction of 2026-11-14 on Checking like last time (3 lines)",
   draft: {
     version: 1,
     transaction_id: "t-pay",
@@ -832,10 +833,10 @@ const ATTENTION_TYPES: [string, string, Schemas["AttentionTypeOut"]["level"], st
   ["rules_to_closed_accounts", "Rules to closed accounts", "problem", "An active rule sends rows to an account that is closed, so it files nothing. Reopen the account or change the rule.", [], []],
   ["payment_variations", "Confirm matches", "decide", "Compare bank transactions with their planned payments before confirming.", ["match"], ["match"]],
   ["possible_transfers", "Possible transfers", "decide", "Bank transactions that may be one movement between your accounts, or the other side of a split's account line.", ["transfer_pair", "split_backing"], ["transfer_pair", "split_backing"]],
-  ["split_entries", "Split entries to merge", "decide", "A bank row that equals several split lines counted before it came. Review them and merge the row with the lines it covers.", [], []],
+  ["split_entries", "Split entries to match", "decide", "A bank transaction that equals several split lines counted before it came. Review and match it with the lines it covers.", [], []],
   ["uncategorized", "Uncategorized transactions", "decide", "Bank transactions with no category. Only recent ones count toward the total; every one stays listed.", [], []],
   ["recommended_schedules", "Recommended scheduled transactions", "recommended", "Repeating payments Purser found, to add to your forecast.", ["schedule"], ["schedule"]],
-  ["category_rules", "Category rules", "recommended", "Ways to file incoming transactions like ones you filed before. A new rule stays a draft until you activate it.", ["split", "transfer_link", "trade_rule"], ["split", "transfer_link", "trade_rule"]],
+  ["category_rules", "Category rules", "recommended", "Ways to file incoming transactions like ones you filed before. A new rule stays a draft until you activate it.", ["split", "trade_rule"], ["split", "transfer_link", "trade_rule"]],
   ["uncategorized_other", "Other uncategorized transactions", "recommended", "Transactions with no category that need no review, such as imported history. Categorize them for complete reports.", [], []],
   ["stale_prices", "Stale prices", "recommended", "Holdings still valued at an old price, so the account's value and net worth may be off. Record a newer price.", [], []],
   ["confirmed_automatically", "Confirmed automatically", "done", "Matched by a schedule's rule, or to a split entry, in the last 7 days. Nothing to decide.", [], ["auto_confirmed"]],
@@ -918,7 +919,7 @@ export const splitBackingSuggestion = (
   source: "detected",
   confidence: null,
   headline:
-    "Attach the 600.00 row of 2026-11-26 on Example 401(k) to the split of 2026-11-24 on " +
+    "Match the 600.00 transaction of 2026-11-26 on Example 401(k) to the split entry of 2026-11-24 from " +
     "Checking (its line to Example 401(k))",
   draft: {
     version: 1,
@@ -1172,8 +1173,8 @@ export const priceStatusOut = (over: Partial<Schemas["PriceStatusOut"]> = {}): S
 });
 
 /** GET /investments/performance for one holding (#1344 D2): XLOT over a
- * year, its own total return 12.5%, a $300.00 purchase on Jun 2, what it
- * paid out to cash, and SPY beside it. Every figure is the server's. */
+ * year, its own total return 12.5%, a $300.00 purchase on Jun 2, the
+ * dividends it paid, and SPY beside it. Every figure is the server's. */
 export const holdingPerformanceOut = (
   over: Partial<Schemas["InvestmentPerformanceOut"]> = {},
 ): Schemas["InvestmentPerformanceOut"] => performanceOut({

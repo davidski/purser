@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useSearchParams } from "react-router-dom";
 import type { components, operations } from "../../api/schema";
 import { api, errorDetail } from "../../lib/api";
-import { absMoney, formatMoney, negateMoney, percentOf, sumMoney } from "../../lib/money";
+import { absMoney, formatMoney } from "../../lib/money";
 import { postingAccountsQuery, readPostingAccounts, writePostingAccounts } from "../../lib/postingAccounts";
 import type { DayRange } from "./periods";
 
@@ -59,10 +59,6 @@ export function useFilteredSpendingSummary(query: SummaryQuery) {
   return useSpendingSummary({ ...query, ...postingAccountsQuery(readPostingAccounts(params)) });
 }
 
-/** The difference `current - previous`, exactly (two server totals). */
-export const moneyDifference = (current: string, previous: string) =>
-  sumMoney([current, negateMoney(previous)]);
-
 /** "$46.30 more than October", "$18.20 less than October", "the same as
  * October": a change from the period before (the server's), its sign in
  * the words. */
@@ -74,29 +70,12 @@ export function changeWords(diff: string, previousName: string): string {
     : `${amount} more than ${previousName}`;
 }
 
-/** The change from `previous` to `current` in words (two server totals,
- * for the payee list, which no chart read covers). */
-export const changeText = (current: string, previous: string, previousName: string) =>
-  changeWords(moneyDifference(current, previous), previousName);
-
 /** A whole percent the server sent, as a share label and a bar width:
  * "<1%" for a positive part whose share rounds to 0. */
 export function sharePercent(pct: number | null | undefined, part: string): { label: string; width: number } | null {
   if (pct == null) return null;
   const positive = formatMoney(part) !== formatMoney("0") && !part.trim().startsWith("-");
   return { label: pct === 0 && positive ? "<1%" : `${pct}%`, width: Math.min(100, Math.max(0, pct)) };
-}
-
-/** A group's share of the total in whole percent, by magnitude: null when
- * the total is not positive; "<1%" for a positive share that rounds to 0. */
-export function shareOf(part: string, total: string): { label: string; width: number } | null {
-  if (!/^\+?\d/.test(total.trim()) || formatMoney(total) === formatMoney("0")) return null;
-  const percent = part.trim().startsWith("-") ? 0 : (percentOf(part, total) ?? 0);
-  const positive = formatMoney(part) !== formatMoney("0") && !part.trim().startsWith("-");
-  return {
-    label: percent === 0 && positive ? "<1%" : `${percent}%`,
-    width: Math.min(100, Math.max(0, percent)),
-  };
 }
 
 /** A Transactions link for the rows a figure counts (#828). */

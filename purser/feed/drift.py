@@ -85,10 +85,10 @@ class DriftComparison:
     # Issue #307 (decision 83): ``pinned`` = ``basis`` is the account's
     # ``drift_basis_override``; ``learned_basis`` is what the history rule
     # picks either way (== ``basis`` when unpinned).
-    pinned: bool = False
-    learned_basis: str = PENDING_INCLUSIVE
-    bank_posted: Decimal | None = None
-    bank_pending: Decimal | None = None
+    pinned: bool
+    learned_basis: str
+    bank_posted: Decimal
+    bank_pending: Decimal
 
 
 def parse_balance_instant(raw: object) -> datetime | None:
@@ -204,39 +204,6 @@ def choose_basis(history: Sequence[tuple[Decimal, Decimal]], *, previous: str | 
     return PENDING_INCLUSIVE if abs(delta_pending) <= abs(delta_posted) else POSTED_ONLY
 
 
-def compare(
-    *,
-    reported: Decimal,
-    posted: Decimal,
-    pending: Decimal,
-    balance_date: date | None,
-    basis: str,
-    pinned: bool = False,
-    learned_basis: str | None = None,
-) -> DriftComparison:
-    """The fallback of ``compare_with_history`` for a caller without the
-    bank-side sums (``bank_posted``, ``bank_pending``): every check Purser runs
-    passes them and compares the account's own basis only. Here the account is
-    clean when EITHER basis matches exactly
-    (exact Decimal numeric equality — 950.00 == 950.0000). Otherwise the drift
-    is the delta on the account's ``basis`` (``choose_basis``, or the pin)."""
-    delta_posted, delta_pending = basis_deltas(reported=reported, posted=posted, pending=pending)
-    if delta_posted == 0 or delta_pending == 0:
-        delta = Decimal(0)
-    else:
-        delta = delta_posted if basis == POSTED_ONLY else delta_pending
-    return DriftComparison(
-        reported=reported,
-        posted=posted,
-        pending=pending,
-        delta=delta,
-        basis=basis,
-        balance_date=balance_date,
-        pinned=pinned,
-        learned_basis=learned_basis if learned_basis is not None else basis,
-    )
-
-
 def pinned_basis(account: Account) -> str | None:
     """The account's drift-basis pin (issue #307, decision 83), or None when
     the history rule decides. An unknown stored value (the CHECK forbids
@@ -294,12 +261,14 @@ def compare_with_history(
     posted: Decimal,
     pending: Decimal,
     balance_date: date | None,
+    bank_posted: Decimal,
+    bank_pending: Decimal,
     pinned_basis: str | None = None,
-    bank_posted: Decimal | None = None,
-    bank_pending: Decimal | None = None,
 ) -> DriftComparison:
-    """``compare`` on the basis the account's history selects, or on
+    """``reported`` less the bank's side of the ledger (``bank_posted`` or
+    ``bank_pending``) on the basis the account's history selects, or on
     ``pinned_basis`` when the account has a pin (issue #307, decision 83).
+    That basis alone decides: a match on the other one is still drift.
     ``blocks`` are the connection's recent observation blocks, newest first
     (``recent_blocks``); the current comparison is the last history step.
 
@@ -313,34 +282,23 @@ def compare_with_history(
         account_id,
         current=basis_deltas(
             reported=reported,
-            posted=posted if bank_posted is None else bank_posted,
-            pending=pending if bank_pending is None else bank_pending,
+            posted=bank_posted,
+            pending=bank_pending,
         ),
     )
     pinned = pinned_basis in BASES
     basis = str(pinned_basis) if pinned else learned
-    selected = bank_posted if basis == POSTED_ONLY else bank_pending
-    if selected is not None:
-        return DriftComparison(
-            reported=reported,
-            posted=posted,
-            pending=pending,
-            delta=reported - selected,
-            basis=basis,
-            balance_date=balance_date,
-            pinned=pinned,
-            learned_basis=learned,
-            bank_posted=bank_posted,
-            bank_pending=bank_pending,
-        )
-    return compare(
+    return DriftComparison(
         reported=reported,
         posted=posted,
         pending=pending,
-        balance_date=balance_date,
+        delta=reported - (bank_posted if basis == POSTED_ONLY else bank_pending),
         basis=basis,
+        balance_date=balance_date,
         pinned=pinned,
         learned_basis=learned,
+        bank_posted=bank_posted,
+        bank_pending=bank_pending,
     )
 
 
@@ -600,11 +558,7 @@ def _observe(
         # the pin (issue #307, decision 83).
         obs["pinned"] = True
         obs["learned"] = comp.learned_basis
-    if (
-        comp.bank_posted is not None
-        and comp.bank_pending is not None
-        and (comp.bank_posted, comp.bank_pending) != (comp.posted, comp.pending)
-    ):
+    if (comp.bank_posted, comp.bank_pending) != (comp.posted, comp.pending):
         obs["bank_posted"] = canonical(comp.bank_posted)
         obs["bank_pending"] = canonical(comp.bank_pending)
     if comp.delta == 0:

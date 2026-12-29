@@ -173,11 +173,12 @@ write-only and encrypted at rest.
 | `PURSER_AI_API_KEY` | unset | Provider API key (write-only secret), optional for `local`. **Clear key** on the settings card (`PUT /config` with `"ai_api_key": null`) stores "no key", which also overrides this variable; `DELETE /config/ai_api_key` returns to it. Or `PURSER_AI_API_KEY_FILE`; see [Secrets in files](#secrets-in-files). |
 | `PURSER_AI_MODEL` | unset | Model name. The settings card's **Find models** lists the server's models (`POST /config/ai/models`). |
 | `PURSER_AI_TIMEOUT_SECONDS` | `30` | Seconds to wait for one provider answer. A model on modest hardware can need 120 or more. 5 to 600 through the settings card or `PUT /config` (`ai_timeout_seconds`). |
-| `PURSER_AI_MIN_CONFIDENCE` | `0.7` | The AI categorizer's confidence floor, 0 to 1: a category guess below it is not applied, so the row stays uncategorized (and a bank-sync row then [needs review](../../how-to/review-new-transactions/)). A `transfer` answer is recorded and leaves the row unchanged. Runtime-editable in **Settings -> Categories -> AI categorization** (**Minimum confidence**, as a percentage) or `PUT /config` (`ai_min_confidence`). |
+| `PURSER_AI_MIN_CONFIDENCE` | `0.7` | The AI categorizer's confidence floor, 0 to 1: a category guess below it is not applied, so the row stays uncategorized (and a bank transaction then [needs review](../../how-to/review-new-transactions/)). A `transfer` answer is recorded and leaves the row unchanged. Runtime-editable in **Settings -> Categories -> AI categorization** (**Minimum confidence**, as a percentage) or `PUT /config` (`ai_min_confidence`). |
 | `PURSER_AI_DAILY_LIMIT` | `200` | The most transactions Purser's automatic categorization (after a bank sync, and `POST /categorize/run`) and [asks by an API token](../../how-to/local-model/#ask-about-transactions-you-choose) (`POST /categorize/ask` with a token, the MCP tool `recategorize_with_ai`; dry runs included) together send to the AI provider in one day of the household time zone. Automatic categorization goes newest first; the rest stay uncategorized and are sent on a later day. An ask by a token past the limit is refused or cut short. `0` sends none, so no API token can send anything. Rules and your earlier choices for a payee are not limited, and neither are transactions a person signed in to the web app sends to the AI. 0 to 10000. Runtime-editable in **Settings -> Categories -> AI categorization** (**Daily limit**) or `PUT /config` (`ai_daily_limit`). |
 | `PURSER_REVIEW_UNCATEGORIZED` | `true` | Flag bank-sync transactions with no category as [needing review](../../how-to/review-new-transactions/). Reconciliation adjustments are flagged whatever this says. Runtime-editable on the **Categories** tab of **Settings -> Categories** or `PUT /config` (`review_uncategorized`). |
 | `PURSER_ATTENTION_UNCATEGORIZED_DAYS` | `90` | Needs attention counts an uncategorized transaction toward its total (the number on the **Needs attention** link, the Overview card's header and `needs_attention`'s `total`) only when its transaction date is today or one of this many days before it, in the household time zone (`90` counts today and the 90 days before). Every one stays listed, and **Uncategorized transactions** always shows the full count too; nothing is hidden. Counted by transaction date, never by arrival, so a first sync that brings months of history does not flood the count. 1 to 3650. Runtime-editable under **Settings -> General** or `PUT /config` (`attention_uncategorized_days`). |
-| `PURSER_OIDC_ISSUER` | unset | OpenID Provider issuer URL (e.g. an Authentik instance). SSO enables when issuer, client id, and secret are all set; password login always remains as fallback. |
+| `PURSER_SCHEDULE_MATERIALIZE_DAYS` | `60` | How many days ahead scheduled transactions are created, from 30 to 365. Also **Settings → General → Scheduled transactions** (`schedule_materialize_days`), which overrides it and applies at once. The forecast looks a year ahead whatever this says. |
+| `PURSER_OIDC_ISSUER` | unset | OpenID Provider issuer URL (e.g. an Authentik instance). SSO enables when issuer, client id, and secret are all set; signing in with a password works either way, and people who sign in only through SSO need all three to be right. |
 | `PURSER_OIDC_CLIENT_ID` | unset | OIDC client id. |
 | `PURSER_OIDC_CLIENT_SECRET` | unset | OIDC client secret (write-only secret). Or `PURSER_OIDC_CLIENT_SECRET_FILE`; see [Secrets in files](#secrets-in-files). |
 | `PURSER_OIDC_AUTO_PROVISION` | `false` | Auto-create a member account for an SSO identity whose email matches no account, ignoring letter case (requires the provider to assert `email_verified`). Off by default: such sign-ins get "account not provisioned" — add users first under **Settings -> Users** instead. |
@@ -212,7 +213,7 @@ compromised agent runtime or a script holding the token, and the same writes
 are open to a `write` token over REST without asking. See
 [Ask before an agent writes](../../how-to/ask-before-writes/).
 
-**When a bank row arrives for something Purser already recorded** (`auto_match`:
+**When a bank transaction arrives for something Purser already recorded** (`auto_match`:
 `when_certain`, the default, "Match on its own when certain"; `recommend`,
 "Recommend (needs approval)") is runtime-only too, with no environment
 variable: whether the other side of a transfer, a scheduled bill, a manual transaction
@@ -222,7 +223,7 @@ waits for approval. Set it in **Settings -> General** or with `PUT /config`;
 
 **Transfer window** (`transfer_window_days`: a whole number from `0` to
 `7`, default `5`) is runtime-only too, with no environment variable: how many
-days apart two bank rows of exactly opposite amounts on two accounts may be and
+days apart two bank transactions of exactly opposite amounts on two accounts may be and
 still be paired as a transfer, on their own when certain and otherwise as a
 recommendation. Pairs farther apart, up to 7 days, are recommended, not linked on
 their own, unless a `transfer_link` rule's own window covers the pair. Set it
@@ -232,14 +233,14 @@ override pairs within 5 days unless its own `within_days` says otherwise.
 
 **Entry match window** (`entry_match_days`: a whole number from `0` to `14`,
 default `5`) is runtime-only too, with no environment variable: how many days
-a bank row's date may be from the date of a manual transaction (or
+a bank transaction's date may be from the date of a manual transaction (or
 an uncleared row from a file import) and still match it. Such an entry matches
-a bank row on its account of exactly its amount inside this window, whatever
+a bank transaction on its account of exactly its amount inside this window, whatever
 the payee; see
-[How a manual transaction finds its bank row](../../explanation/matching/#how-a-manual-transaction-finds-its-bank-row).
+[How a manual transaction finds its bank transaction](../../explanation/matching/#how-a-manual-transaction-finds-its-bank-transaction).
 A purchase entered after the fact is listed under Unmatched entries once its
 date is more than this window plus 2 days back. Set it in **Settings -> General** beside the
-matching option (**Match a manual transaction to a bank row within (days)**) or with
+matching option (**Match a manual transaction to a bank transaction within (days)**) or with
 `PUT /config`; `DELETE /config/entry_match_days` returns to `5`.
 
 ### Agent Purser UI integration

@@ -12,6 +12,7 @@ import {
   isCreate,
   registerAccounts,
   selectClass,
+  sendTo,
   startingRequest,
   unresolved,
   type AccountGroup,
@@ -114,8 +115,9 @@ export function AccountsStep({
   const suggested = startingRequest(preview).account_map;
   const real = accounts.filter((a) => !a.is_virtual);
 
-  const setTarget = (name: string, target: Target) =>
-    onChange({ ...request, account_map: { ...request.account_map, [name]: target } });
+  const setTarget = (name: string, target: Target | undefined) => onChange(sendTo(request, name, target, quicken));
+  const accountOf = (ref: Target | undefined) =>
+    typeof ref === "string" ? real.find((a) => a.path === ref || a.id === ref) : undefined;
   const setOption = (name: string, change: Record<string, unknown>) =>
     onChange({
       ...request,
@@ -158,11 +160,6 @@ export function AccountsStep({
     const offered = real.filter((a) => !a.closed_at || a.path === target || a.id === target);
     const fileType = row.suggested_type ?? row.type;
     const value = valueOf(target, row, !!draft);
-    const clear = () => {
-      const rest = { ...request.account_map };
-      delete rest[row.name];
-      onChange({ ...request, account_map: rest });
-    };
     return (
       <>
         <select
@@ -181,7 +178,7 @@ export function AccountsStep({
             else if (v === CREATE) setTarget(row.name, createFor(row));
             else if (v === NAMED) {
               setNaming({ ...naming, [row.name]: { name: "", type: fileType } });
-              clear();
+              setTarget(row.name, undefined);
             } else if (v.startsWith(`${CREATE}:`)) setTarget(row.name, createFor(row, v.slice(CREATE.length + 1)));
             else if (v) setTarget(row.name, v);
           }}
@@ -217,7 +214,7 @@ export function AccountsStep({
             onChange={(name, type) => {
               setNaming({ ...naming, [row.name]: { name, type } });
               if (name.trim()) setTarget(row.name, { create: { name: name.trim(), type } });
-              else clear();
+              else setTarget(row.name, undefined);
             }}
           />
         )}
@@ -228,7 +225,7 @@ export function AccountsStep({
   function subLine(row: Row) {
     const target = request.account_map[row.name];
     const need = accountNeed(row, suggested);
-    const account = typeof target === "string" ? real.find((a) => a.path === target || a.id === target) : undefined;
+    const account = accountOf(target);
     const out: ReactNode[] = [];
     if (need && need !== "cutoff") out.push(<div key="need" className="mt-0.5 text-xs text-warning">{need}</div>);
     const found = latest.get(row.name)?.found_created;
@@ -250,7 +247,7 @@ export function AccountsStep({
       out.push(
         <div key="match" className="mt-0.5 flex items-center gap-1.5 text-xs text-muted-foreground">
           {row.existing_account?.path === account.path ? "Same name" : "Chosen"}
-          {account.connection_id && (
+          {account.feed_provider && (
             <Badge variant="green" className="px-1.5 py-0">
               Bank feed
             </Badge>
@@ -274,8 +271,14 @@ export function AccountsStep({
   function options(row: Row) {
     const target = request.account_map[row.name];
     if (target === null || target === undefined) return null;
-    const option = request.account_options[row.name] ?? {};
-    const check = latest.get(row.name)?.cutoff_check ?? row.cutoff_check;
+    const said = request.account_options[row.name];
+    // A target just picked: what the server suggests for it is on its way,
+    // and the last preview's signs are the old target's (#1700).
+    if (!quicken && waiting && !said) return null;
+    const option = said ?? {};
+    const now = latest.get(row.name) ?? row;
+    const account = accountOf(target) ?? accountOf(now.found_created);
+    const check = now.cutoff_check ?? row.cutoff_check;
     const parts: ReactNode[] = [];
     if (check && typeof target === "string") {
       const differs = check.file_balance !== check.ledger_balance;
@@ -310,22 +313,23 @@ export function AccountsStep({
           ))}
         </fieldset>,
       );
-    } else if (option.cutoff) {
+    } else if (quicken ? option.cutoff : "cutoff" in option || account?.feed_provider) {
       parts.push(
         <label key="cutoff" className="mt-2 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
           Rows from
           <Input
             type="date"
-            aria-label={`Feed cutoff for ${row.name}`}
+            aria-label={`Feed cutoff for ${row.name === DEFAULT_ACCOUNT ? "the file" : row.name}`}
             className="h-7 w-40 text-xs"
-            value={option.cutoff}
+            value={option.cutoff ?? ""}
             onChange={(e) => setOption(row.name, { cutoff: e.target.value || null })}
           />
           on are left to your bank feed.
         </label>,
       );
     }
-    if (!quicken && row.sign.suspect) {
+    if (!quicken && (now.sign.suspect || "invert" in option)) {
+      const type = (isCreate(target) ? target.create.type : account?.type) ?? row.type;
       parts.push(
         <label key="invert" className="mt-2 flex items-center gap-2 text-xs">
           <input
@@ -333,7 +337,7 @@ export function AccountsStep({
             checked={option.invert ?? false}
             onChange={(e) => setOption(row.name, { invert: e.target.checked })}
           />
-          Amounts look reversed for a {accountTypeLabel(row.type).toLowerCase()}: flip their signs
+          Amounts look reversed for a {accountTypeLabel(type).toLowerCase()}: flip their signs
         </label>,
       );
     }

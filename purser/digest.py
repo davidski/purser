@@ -19,7 +19,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
-from purser import clock, due_entries, webhooks
+from purser import charts, clock, due_entries, merges, webhooks
 from purser.models import Event, Match, Payee, Posting, Schedule, Transaction
 
 DEFAULT_MATERIALITY = Decimal("50")
@@ -261,23 +261,22 @@ def _overage(payload: dict[str, Any]) -> Decimal:
 
 def _splits_backed(event_rows: list[Event]) -> dict[str, Any]:
     """Bank rows the import matched on its own to the split entry they
-    settle (``transaction.split_backing_added`` with ``automatic``, emitted
-    beside ``merge.created`` for a one-to-one settlement, #1042 A11):
-    counted, the largest itemized with the split's id, so an agent can say
-    what it did and unmerge one if it is wrong."""
+    settle (``merge.created`` with ``automatic``: one row for one entry,
+    ``split_backing.settle``): counted, the largest itemized with the split's
+    id, so an agent can say what it did and unmerge one if it is wrong."""
     lines = sorted(
         (
             {
-                "transaction_id": e.payload.get("transaction_id"),
-                "row_id": e.payload.get("to_id"),
-                "account": str(e.payload.get("line") or "[?]")[1:-1],
-                "amount": e.payload.get("amount"),
-                "date": e.payload.get("date"),
+                "transaction_id": e.payload["split_ids"][0],
+                "row_id": e.payload["row_ids"][0],
+                "account": e.payload["account"],
+                "amount": e.payload["amount"],
+                "date": e.payload["date"],
             }
             for e in event_rows
             if e.payload.get("automatic")
         ),
-        key=lambda line: (-abs(Decimal(str(line["amount"] or 0))), str(line["row_id"])),
+        key=lambda line: (-abs(Decimal(line["amount"])), line["row_id"]),
     )
     return {
         "count": len(lines),
@@ -288,17 +287,18 @@ def _splits_backed(event_rows: list[Event]) -> dict[str, Any]:
 
 def _splits_unattached(event_rows: list[Event]) -> dict[str, Any]:
     """Automatic matches the import took back because the transfer planner
-    would now pair the row (``transaction.split_backing_removed`` with reason
+    would now pair the row (``merge.removed`` with reason
     ``transfer_counterpart``; #627 review): the row is back as it was and its
-    card waits in the inbox. Counted, the first few itemized."""
+    card waits in the inbox. Counted by row, the first few itemized."""
     lines = [
         {
-            "transaction_id": e.payload.get("transaction_id"),
-            "row_id": e.payload.get("restored_id"),
-            "account": str(e.payload.get("line") or "[?]")[1:-1],
+            "transaction_id": e.payload["split_ids"][0],
+            "row_id": row_id,
+            "account": e.payload["account"],
         }
         for e in event_rows
-        if e.payload.get("reason") == "transfer_counterpart"
+        if e.payload.get("reason") == merges.REASON_TRANSFER_COUNTERPART and e.payload["split_ids"]
+        for row_id in e.payload["row_ids"]
     ]
     return {
         "count": len(lines),
@@ -307,11 +307,12 @@ def _splits_unattached(event_rows: list[Event]) -> dict[str, Any]:
     }
 
 
-def _budget_lines(event_rows: list[Event]) -> dict[str, Any]:
+def _budget_lines(session: Session, event_rows: list[Event]) -> dict[str, Any]:
     """The active budget's expense lines that went over or are projected to
     (``budget.threshold``, #706): one line per category and period (``over``
     wins over ``projected_over`` when both fired in the window), counted, the
-    largest overages itemized first, capped."""
+    largest overages itemized first, capped, each with a name unlike the
+    others' (``charts.category_names``)."""
     latest: dict[tuple[str, str], dict[str, Any]] = {}
     for event in event_rows:
         payload = event.payload
@@ -336,9 +337,11 @@ def _budget_lines(event_rows: list[Event]) -> dict[str, Any]:
         ),
         key=lambda line: (-Decimal(line["overage"]), str(line["category"]), str(line["period"])),
     )
+    shown = lines[:BUDGET_CAP]
+    names = charts.category_names(session, [str(line["category"]) for line in shown])
     return {
         "count": len(lines),
-        "lines": lines[:BUDGET_CAP],
+        "lines": [{**line, "name": names[str(line["category"])]} for line in shown],
         "truncated": len(lines) > BUDGET_CAP,
     }
 
@@ -435,9 +438,6 @@ def _upcoming(session: Session, today: Any) -> dict[str, Any]:
             .order_by(Transaction.date)
         ).scalars()
     )
-    settled = matching.proposed_settlements(
-        session, account_id=None, expected_ids=[tx.id for tx in rows]
-    )
     schedule_ids = {tx.schedule_id for tx in rows if tx.schedule_id is not None}
     schedules = (
         {
@@ -451,22 +451,20 @@ def _upcoming(session: Session, today: Any) -> dict[str, Any]:
     )
     total = Decimal(0)
     items: list[dict[str, Any]] = []
-    posted_accounts = (
-        {
-            (posted_id, account_id)
-            for posted_id, account_id in session.execute(
-                select(Posting.transaction_id, Posting.account_id).where(
-                    Posting.transaction_id.in_(settled.values())
-                )
-            )
-        }
-        if settled
-        else set()
-    )
+    legs = {tx.id: _bill_leg(tx, schedules) for tx in rows}
+    due_on: dict[uuid.UUID, list[uuid.UUID]] = {}
+    for tx_id, bill in legs.items():
+        if bill is not None:
+            due_on.setdefault(bill.account_id, []).append(tx_id)
+    settled = {
+        tx_id
+        for account_id, ids in due_on.items()
+        for tx_id in matching.proposed_settlements(session, account_id=account_id, expected_ids=ids)
+    }
     for tx in rows:
-        leg = _bill_leg(tx, schedules)
-        if leg is not None and (settled.get(tx.id), leg.account_id) in posted_accounts:
+        if tx.id in settled:
             continue
+        leg = legs[tx.id]
         amount = Decimal(leg.amount) if leg is not None else Decimal(0)
         if amount >= 0:
             continue  # the week's bills, not expected income
@@ -700,10 +698,8 @@ def whats_new(
         "sync": {"failures": len(by_type.get("sync.failed", []))},
         "feed": _feed_block(session),
         "stale_assets": _stale_assets_block(session),
-        "budget": _budget_lines(by_type.get("budget.threshold", [])),
-        "splits_backed": _splits_backed(by_type.get("transaction.split_backing_added", [])),
-        "splits_unattached": _splits_unattached(
-            by_type.get("transaction.split_backing_removed", [])
-        ),
+        "budget": _budget_lines(session, by_type.get("budget.threshold", [])),
+        "splits_backed": _splits_backed(by_type.get(merges.EVENT_CREATED, [])),
+        "splits_unattached": _splits_unattached(by_type.get(merges.EVENT_REMOVED, [])),
         "events_truncated": len(events) == scan_limit,
     }

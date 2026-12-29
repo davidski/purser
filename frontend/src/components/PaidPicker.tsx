@@ -60,12 +60,12 @@ export default function PaidPicker({
       transferId && "sticky left-4 w-[calc(100cqw-2rem)] sm:left-6 sm:w-[calc(100cqw-7.5rem)]",
     )}>
       <p className="mb-1 text-muted-foreground">
-        {transferId ? "Which bank transfer matches this transaction?" : "Which bank row paid this? (±10 days)"}
+        {transferId ? "Which bank transfer matches this transaction?" : "Which bank transaction paid this? (±10 days)"}
       </p>
       <QueryState
         query={candidates}
         what="nearby transactions"
-        empty={transferId ? "No matching bank transfers near that date." : "No posted rows near that date."}
+        empty={transferId ? "No matching bank transfers near that date." : "No bank transactions near that date."}
       >
         {(rows) => (
           <div className="flex flex-col gap-1">

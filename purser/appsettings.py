@@ -63,6 +63,7 @@ PLAID_CLIENT_ID = "plaid_client_id"
 PLAID_SECRET = "plaid_secret"
 PLAID_ENVIRONMENT = "plaid_environment"
 PLAID_KEYS = (PLAID_CLIENT_ID, PLAID_SECRET, PLAID_ENVIRONMENT)
+SCHEDULE_WINDOW_KEY = "schedule_materialize_days"
 # Keys that overlay Settings attributes 1:1 (names must match config.Settings).
 OVERLAY_KEYS = (
     "ai_provider",
@@ -78,7 +79,9 @@ OVERLAY_KEYS = (
     "grant_ttl_days",
     "audit_retention_days",
     # OIDC is runtime-editable (issue #105): OidcClient is built per request
-    # and password login is independent, so a bad value can't lock anyone out.
+    # and password login is independent, so an administrator with a password
+    # (the first one always has one) can put a bad value right. Someone who
+    # signs in only through SSO cannot sign in until then (#1690).
     # public_url (the redirect-URI base) stays env-only.
     "oidc_issuer",
     "oidc_client_id",
@@ -92,6 +95,8 @@ OVERLAY_KEYS = (
     "ai_daily_limit",
     # The look-back window of Needs attention's uncategorized count (#750).
     "attention_uncategorized_days",
+    # How far ahead scheduled transactions are created (#1674).
+    SCHEDULE_WINDOW_KEY,
     "price_provider",
     "price_fallback_provider",
     # The crypto price provider (#1211, decision 239): none | coinbase.
@@ -132,9 +137,6 @@ TRANSFER_WINDOW_KEY = "transfer_window_days"
 # rule's grace for a hand entry follows it. Standalone like the transfer
 # window: no PURSER_* default.
 ENTRY_MATCH_KEY = "entry_match_days"
-# Retired keys (#1042): no longer read. Migration 0089 removed their rows;
-# PUT /config refuses them by name.
-RETIRED_KEYS = frozenset({"split_backing_auto_attach"})
 # Other uncategorized transactions (#796): the person snoozed the
 # recommendation until a day (an ISO date) or chose not to see it again
 # ("always"). Standalone like "Ask me before": no PURSER_* default, no field

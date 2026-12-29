@@ -1,6 +1,6 @@
 ---
 title: Single sign-on with OIDC
-description: Wire Purser to a generic OpenID provider (Authentik as the example) with three runtime-editable settings that can never lock you out.
+description: Wire Purser to a generic OpenID provider (Authentik as the example) with three settings you can change while Purser runs.
 ---
 
 Purser can authenticate admins against any generic OpenID Connect provider.
@@ -51,12 +51,17 @@ able to take over a local account.
 | Is not linked to SSO | It links to this identity on first sign-in (audited `user.link_oidc`). |
 | Is linked through another provider | It relinks to this identity (audited `user.link_oidc`, with the previous issuer). This is how you move to a new provider. |
 | Is linked to another subject of this provider | Refused with `403` "this account is linked to a different SSO identity; ask an administrator to unlink it", and audited `user.link_oidc_refused`. Nothing changes. |
+| Is [disabled](../disable-a-user/) | Refused with `403` "this account is disabled; ask an administrator to enable it", linked or not, and audited `auth.login_failed`. Nothing changes. |
 | Does not exist | Refused with "account not provisioned" by default. Add the user first under **Settings -> Users** (matching the verified email; they do not need the one-time code it shows; over the API, `"sso_only": true` adds them without a password or a code), or set `PURSER_OIDC_AUTO_PROVISION` (also runtime-editable) to auto-create member accounts, again only for verified emails. |
 
 `email_verified` must be the JSON boolean `true`; a string `"true"` counts as
 unverified. An account stays linked to its identity: a later change of email
 at the provider does not move it. So only connect a provider that verifies the
 emails it marks as verified.
+
+When you disable someone in Purser, remove them at your provider too. With
+automatic creation on, someone who was never linked and whose email there has
+changed is a new person to Purser, and could come back as a new member.
 
 Emails match regardless of letter case everywhere: SSO linking,
 auto-provisioning, password sign-in and the rule that every account has its
@@ -140,12 +145,17 @@ code or token:
 | `403` | The token was valid but Purser refused the account (see "Who gets in"). |
 | `502` | The provider could not be reached, or answered something unusable: discovery, the JWKS or the token exchange failed (log line `oidc.provider_error`, with the step), or the id_token had no `email` claim ("OIDC id_token missing email claim"). A wrong client secret shows up here. |
 
-## It can never lock you out
+## If a setting is wrong
 
-OIDC is safe to edit live. The OIDC client is rebuilt per request and
-**password login is always available as an independent fallback**, so a wrong
-issuer or a bad secret cannot lock the admin out — you log in with a password and
-fix the value. An explicit **null** override on the issuer or client id is the
+A change takes effect at the next sign-in, and **signing in with a password does
+not depend on these settings**. After a wrong issuer or a bad secret, an
+administrator with a password signs in with it and fixes the value. The first
+administrator always has a password.
+
+People who sign in only through SSO have no password, so they cannot sign in
+until the settings are right again.
+
+An explicit **null** override on the issuer or client id is the
 kill switch: it disables SSO even when the environment configures it.
 
 ## Try it
@@ -155,7 +165,5 @@ provider and back through the callback URI above. If the round trip fails, log i
 with a password, open **Settings -> Security**, and re-check the issuer URL and the
 redirect URI registered at the provider — those two are the usual culprits.
 
-The authoritative spec is
-[`DESIGN.md`](https://github.com/mlamoure/purser/blob/main/DESIGN.md)
-section 9 (security model); every setting is listed in
+Every setting is listed in
 [Configuration](../../reference/configuration/).

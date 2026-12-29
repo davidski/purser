@@ -8,8 +8,7 @@ uv run python scripts/export_schema.py > SCHEMA.md
 ```
 
 The migrations in `migrations/versions/` are the schema; this file is a reading aid, and
-`tests/test_schema_reference.py` fails when the two differ. `DESIGN.md` section 3 says what the
-tables and columns mean and which rules hold between them.
+`tests/test_schema_reference.py` fails when the two differ.
 
 How to read it: definitions are as PostgreSQL reports them. The index behind a primary key or a
 unique constraint is not listed again under the indexes. A trigger names its function; the source is
@@ -753,6 +752,22 @@ Indexes:
 CREATE UNIQUE INDEX budgets_name_lower_key ON budgets USING btree (lower(name)) WHERE archived_at IS
     NULL
 CREATE UNIQUE INDEX budgets_one_active ON budgets USING btree ((true)) WHERE is_active
+```
+
+#### category_choices
+
+| Column | Type | Null | Default |
+| --- | --- | --- | --- |
+| `stable_id` | `uuid` | no |  |
+| `category_id` | `uuid` | no |  |
+| `chosen_at` | `timestamp with time zone` | no | `now()` |
+
+Constraints:
+
+```sql
+category_choices_pkey PRIMARY KEY (stable_id)
+category_choices_category_id_fkey FOREIGN KEY (category_id) REFERENCES accounts(id) ON DELETE
+    CASCADE
 ```
 
 #### certificate_authority
@@ -2135,7 +2150,7 @@ schedules_estimate_basis_check CHECK (estimate_basis = ANY (ARRAY['last'::text,
     'rolling_avg_3'::text, 'rolling_avg_12'::text, 'counterparty_balance'::text]))
 schedules_flat_or_transfer CHECK (counterparty_account_id IS NULL OR category_path IS NULL)
 schedules_later_estimate_check CHECK (later_estimate = ANY (ARRAY['statement_average'::text,
-    'same_cycle_last_year'::text, 'fixed'::text]))
+    'same_cycle_last_year'::text, 'fixed'::text, 'none'::text]))
 schedules_later_window_check CHECK (later_window >= 1 AND later_window <= 24)
 schedules_match_days_check CHECK (match_days >= 0 AND match_days <= 5)
 schedules_on_difference_check CHECK (on_difference = ANY (ARRAY['line'::text, 'category'::text,
@@ -2145,7 +2160,7 @@ schedules_payee_match_check CHECK (payee_match = ANY (ARRAY['automatic'::text, '
 schedules_payee_match_texts_check CHECK ((payee_match = 'automatic'::text) = (payee_match_texts_enc
     IS NULL))
 schedules_payment_amount_check CHECK (payment_amount = ANY (ARRAY['statement_balance'::text,
-    'minimum_due'::text, 'fixed'::text, 'current_balance'::text]))
+    'minimum_due'::text, 'fixed'::text, 'current_balance'::text, 'cycle_to_date'::text]))
 schedules_source_check CHECK (source = ANY (ARRAY['manual'::text, 'detected'::text, 'agent'::text]))
 schedules_status_check CHECK (status = ANY (ARRAY['active'::text, 'paused'::text, 'ended'::text]))
 schedules_within_amount_check CHECK (within_amount IS NULL OR within_amount >= 0::numeric)
@@ -2644,6 +2659,7 @@ CREATE CONSTRAINT TRIGGER transactions_zero_sum AFTER INSERT OR UPDATE OF status
 | `password_hash` | `text` | yes |  |
 | `created_at` | `timestamp with time zone` | no | `now()` |
 | `oidc_issuer` | `text` | yes |  |
+| `disabled_at` | `timestamp with time zone` | yes |  |
 
 Constraints:
 
@@ -2813,7 +2829,7 @@ BEGIN
   CROSS JOIN LATERAL (
     SELECT p.account_id FROM postings p WHERE p.transaction_id = line.id OFFSET 0
   ) leg
-  WHERE (SELECT NOT a.is_virtual AND a.connection_id IS NOT NULL
+  WHERE (SELECT NOT a.is_virtual AND (a.connection_id IS NOT NULL OR a.type IN ('cash', 'checking', 'credit_card', 'savings'))
          FROM accounts a WHERE a.id = leg.account_id)
   ORDER BY 1, 2
   ON CONFLICT (transaction_id, account_id) DO UPDATE SET version = EXCLUDED.version;

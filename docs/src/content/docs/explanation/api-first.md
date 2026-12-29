@@ -37,6 +37,14 @@ direct children of the subtree (top-level categories without one), so a
 caller drills down by passing a group's `path` as `category`. Payee names honour
 `withhold=payee` like the other read routes.
 
+Every group carries `share_pct`, its whole percent of `grand_total` (null when
+the total is not positive). Pass `previous_start` and `previous_end` to compare
+categories or payees with an earlier period: each group then also has its
+`previous` total and its `change`. `previous` is `"0"` for a group with nothing
+in that period. Both are null when Purser cannot say: only the 200 largest
+groups of the earlier period are compared, and this one was not among them.
+For a comparison with the usual month, use `spending_summary` with `baseline`.
+
 Both interfaces accept `include_accounts` and `exclude_accounts` (account IDs
 from `GET /accounts` or `list_accounts`) and `include_account_types` and
 `exclude_account_types` (such as `checking`, `credit_card` and `brokerage`).
@@ -157,7 +165,3 @@ order of `GET /accounts` does not change.
 You can do your day-to-day work here, through an agent you connect, or both.
 [Grafana](../../how-to/grafana/) supplies broader dashboards over the stable read
 schema. Both use the same underlying financial data and public interfaces.
-
-The authoritative spec is
-[`DESIGN.md`](https://github.com/mlamoure/purser/blob/main/DESIGN.md)
-sections 1 (principles) and 10 (the MCP toolset and presentation layer).

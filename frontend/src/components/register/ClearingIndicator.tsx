@@ -9,12 +9,18 @@ import { Hint } from "../Tooltip";
 
 type TransactionOut = components["schemas"]["TransactionOut"];
 
-/** The row's clearing mark (decision 246). A person can mark a posted row the
- * bank will never send cleared, and take that mark away (#1455, decision
- * 392): the empty ring and a marked check are buttons; the bank's own check
- * and half ring are not. A waiting manual transaction, transfer side or split
- * line (`unmatched`) clears when its bank row arrives, so it is no button. */
-export function ClearingIndicator({ t, accountId }: { t: TransactionOut; accountId?: string }) {
+/** The row's clearing mark (decision 246). A person can mark a row the bank's
+ * balance has cleared, and take that mark away (#1455, #1612, decisions 392
+ * and 457): the empty ring and a marked check are buttons, on a manual
+ * transaction, a transfer's side or a split line that waits for its bank row
+ * too; the bank's own check and half ring are not. On an account with no bank
+ * feed the person's mark is the only one (#1665, decision 461). */
+export function ClearingIndicator({ t, accountId, noFeed = false }: {
+  t: TransactionOut;
+  accountId?: string;
+  /** The account the row is seen from has no bank feed: nothing syncs it. */
+  noFeed?: boolean;
+}) {
   const qc = useQueryClient();
   const [error, setError] = useState<string | null>(null);
   const toggle = useMutation({
@@ -39,13 +45,16 @@ export function ClearingIndicator({ t, accountId }: { t: TransactionOut; account
   if (!status || !t.clearing_date) return null;
   const day = formatDate(t.clearing_date).split(",")[0];
   const marked = status === "cleared" && !!t.clearing_marked;
-  const markable = status === "not_cleared" && t.status === "posted" && !t.unmatched;
+  const markable = status === "not_cleared";
+  const unseen = noFeed ? "" : ", the online sync has not seen it yet";
   const text = marked
-    ? `Cleared: marked cleared on ${day}`
+    ? // The mark ends no wait: a manual transaction still wants its bank row.
+      `Cleared: marked cleared on ${day}${t.unmatched ? unseen : ""}`
     : {
-        cleared: `Cleared: the bank posted it on ${day}`,
+        // Without a feed now: one the account had once cleared it.
+        cleared: noFeed ? `Cleared: posted on ${day}` : `Cleared: the bank posted it on ${day}`,
         pending: `Pending at the bank since ${day}: seen, not posted yet`,
-        not_cleared: `Not cleared: in Purser since ${day}, the online sync has not seen it yet`,
+        not_cleared: `Not cleared: in Purser since ${day}${unseen}`,
       }[status];
   const mark =
     status === "cleared" ? (

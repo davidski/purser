@@ -2023,13 +2023,10 @@ def test_the_daily_job_reaches_the_days_before_the_feed(clean_db: None) -> None:
 
 
 class TestValueOutOfRangeLogging:
-    def test_logged_on_the_transition_not_on_every_new_set(
-        self, db_session: Session, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_logged_on_the_transition_not_on_every_new_set(self, db_session: Session) -> None:
         """#422 item 4: decision 89 logs a value that does not fit an amount
         once. Each day's new set carried it again, so the daily projection
         logged it every day; now only the row where it starts is logged."""
-        import structlog
         from structlog.testing import capture_logs
 
         account = _brokerage(db_session)
@@ -2037,12 +2034,6 @@ class TestValueOutOfRangeLogging:
         start = today() - timedelta(days=3)
         _price(db_session, symbol, start, "10000")
         with capture_logs() as logs:
-            # The module logger caches its processors on first use
-            # (cache_logger_on_first_use), so a logger an earlier test bound
-            # under an earlier configuration (a live server's
-            # configure_logging) would bypass capture_logs. A fresh logger
-            # reads the patched configuration; production logging is unchanged.
-            monkeypatch.setattr(projection, "log", structlog.get_logger(projection.__name__))
             service.record_position(
                 db_session,
                 account_ref=str(account.id),
@@ -2059,12 +2050,9 @@ class TestValueOutOfRangeLogging:
         assert logged[0]["first"] == start.isoformat()
 
 
-def test_log_capture_survives_a_logger_cached_under_an_earlier_configuration(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The setup the transition test relies on: a module logger cached by an
-    earlier configuration misses capture_logs, a fresh one does not."""
-    import structlog
+def test_log_capture_survives_a_logger_cached_under_an_earlier_configuration() -> None:
+    """What every test that captures a module's log relies on: an app an
+    earlier test made configured logging again after the logger was cached."""
     from structlog.testing import capture_logs
 
     from purser.logging import configure_logging
@@ -2073,6 +2061,5 @@ def test_log_capture_survives_a_logger_cached_under_an_earlier_configuration(
     projection.log.info("bind")  # caches the processors of this configuration
     configure_logging()
     with capture_logs() as logs:
-        monkeypatch.setattr(projection, "log", structlog.get_logger(projection.__name__))
         projection.log.info("probe")
     assert [e["event"] for e in logs] == ["probe"]

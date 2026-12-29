@@ -8,10 +8,10 @@ manual bills, [schedule](../../how-to/schedules-and-bills/) instances and
 uncleared rows from a [file import](../../how-to/import-qif-csv/). Matching
 retains the bank-reported amount and records differences from the estimate.
 
-The scheduled matching job and `POST /matching/run` match bank rows before
+The scheduled matching job and `POST /matching/run` match bank transactions before
 booking due occurrences. A proposed occurrence stays planned until the
 proposal is decided. The proposal for a scheduled transfer follows the
-bank row if a correction turns that row into the matching transfer.
+bank transaction if a correction turns it into the matching transfer.
 
 ## Expected versus imported
 
@@ -26,28 +26,32 @@ really happened.
 **Add transaction** in an account's register enters a row you know about
 before the bank does: a check you wrote, a card payment you just made. A
 dated entry appears under **Upcoming** until its date. From that day it is
-pending and counts in the balance. When the bank's row matches a flat
-entry, the bank row takes its place. The payee is optional. Until it matches,
-the row's menu offers Edit, Mark paid (pick the
-bank row yourself), Split and Delete. A manual transaction can split across
-categories and accounts while it waits. When the bank row matches, it
+pending and counts in the balance. When the bank's transaction matches a flat
+entry, the bank transaction takes its place. The payee is optional. While it waits for
+the bank, the row's menu offers Edit, Mark paid (pick the bank transaction yourself),
+Split and Delete. On an account with no bank feed it waits for no bank transaction, and
+once its date has come the menu offers Edit, Post, Split and Void. On a loan or
+property with a bank feed the menu offers Edit, Split, Void and Find payment,
+and no Post: the transaction counts while it is pending, and stays pending so
+that the lender's or bank's own transaction, if one comes, can match it. A manual transaction can split across
+categories and accounts while it waits. When the bank transaction matches, it
 takes those lines unless you or your agent already categorized or split
-the bank row. A difference goes to the category line marked **Takes any
+the bank transaction. A difference goes to the category line marked **Takes any
 difference**, or the largest category line in the transaction's direction.
-Account lines keep their amounts and clear with their own bank rows in
+Account lines keep their amounts and clear with their own bank transactions in
 either order; with no category line, a difference goes on one more line on
 the uncategorized category and the row is flagged for review while **Flag
 bank-sync transactions with no category for review** (**Settings ->
 Categories**) is on. Undo reopens the manual transaction and restores the bank
-row's earlier category and payee, except one you or your agent chose. `POST /transactions` saves an unposted
+transaction's earlier category and payee, except one you or your agent chose. `POST /transactions` saves an unposted
 single-account entry as pending through the ledger day and expected if dated ahead. A manual import's uncleared rows remain expected and also
 offer Mark paid and Delete. When you undo the match of an entry of yours, the
 row that comes back is still yours, listed in **Not cleared** again.
 
-### How a manual transaction finds its bank row
+### How a manual transaction finds its bank transaction
 
 A manual transaction (and an uncleared row from a file import) is matched by one
-rule: **the same amount, close in date**. A bank row fits when it is on the
+rule: **the same amount, close in date**. A bank transaction fits when it is on the
 same account, in the same currency, of exactly the entry's amount, and dated
 within the **entry match window** of the entry's date, before or after: 5 days
 unless you change it (Settings, General, Matching; `entry_match_days` in
@@ -55,25 +59,40 @@ unless you change it (Settings, General, Matching; `entry_match_days` in
 plays no part, so "Corner Cafe" matches the bank's
 "SQ *0042 PURCHASE", and an entry with no payee matches too.
 
-- **The only fit both ways** is certain: one bank row fits the entry, and no
-  other open expected transaction could claim that row. It matches on its
+- **The only fit both ways** is certain: one bank transaction fits the entry, and no
+  other open expected transaction could claim it. It matches on its
   own, or waits for your approval when matching is set to Recommend.
 - **Anything else that fits** is a review card and never matches on its own:
-  two bank rows of that amount inside the window, two entries of that amount
-  for one bank row, or a scheduled bill that could also be that row. The card
-  proposes the row nearest in date. Rejecting it is remembered, so the other
-  row can then match. Two purchases of the same amount with two bank rows
-  are two cards, one per entry: you say which row is which purchase (each
-  entry's category goes onto the row it matches), and once you
-  accept one, the other matches by itself.
-- **No fit**: nothing happens and there is no card. A bank row of a different
+  two bank transactions of that amount inside the window, two entries of that amount
+  for one bank transaction, or a scheduled bill that the same bank transaction could also pay. The
+  card proposes the bank transaction nearest in date. Rejecting it is remembered, so the other
+  one can then match. Two purchases of the same amount with two bank transactions
+  are two cards, one per entry: you say which bank transaction is which purchase
+  (each entry's category goes onto the one it matches), and once you
+  accept one, the other matches by itself. A card you leave unanswered never
+  makes Purser choose.
+- **No fit**: nothing happens and there is no card. A bank transaction of a different
   amount is never proposed for a manual transaction, however alike the payee; use
   Mark paid to pair the two yourself, which records the difference.
 
-A transfer between two of your accounts is never the bank row of a purchase:
+The same amount every week, such as a class or an allowance, can ask more than
+once. When several of these and their bank transactions arrive together, as in a
+first sync or a file import, one week's manual transaction can also fit the bank
+transaction of the week before, and each is a question. A smaller entry match
+window asks less: choose fewer days than there are between one bank transaction
+and the next week's manual transaction. Entered and synced week by week, they
+match without asking.
+
+When you change the amount or the date of a manual transaction, or the entry
+match window, and the bank transaction on its card no longer fits, Purser takes
+the suggestion back at the next matching pass. Another transaction can then match
+that bank transaction. A suggestion you sent back to review stays until you
+answer it.
+
+A transfer between two of your accounts is never the bank transaction of a purchase:
 a manual transaction with a category does not match a transfer of the same amount,
 on its own or as a card. A manual transfer matches the transfer
-between the same two accounts, or the bank's row on either side.
+between the same two accounts, or the bank's transaction on either side.
 
 Scheduled bills are matched differently, by the criteria on their schedule: see
 [How a scheduled transaction is matched](#how-a-scheduled-transaction-is-matched).
@@ -89,7 +108,11 @@ part of the page's address, so a view can be bookmarked or linked.
   waiting for the bank. That includes manual transactions and amounts Purser already
   counts. A bank-pending row joins this view when the online balance excludes
   pending activity. The summary shows the count and total. Use the
-  **All activity** tab to return to the full register. Older split entries with
+  **All activity** tab to return to the full register. On a checking, savings,
+  cash or credit-card account with no bank feed it lists every transaction you
+  have not marked cleared, and the rows an imported file left uncleared
+  ([Reconcile](../../how-to/reconcile-an-account/#an-account-with-no-bank-feed)).
+  Older split entries with
   no counterpart remain under **Account reconciliation**
   ([Match an account line](../../how-to/split-transactions/#match-an-account-line)).
   A waiting line from a file-imported transaction you split appears on the
@@ -98,30 +121,45 @@ part of the page's address, so a view can be bookmarked or linked.
 - **Upcoming** lists schedule occurrences, a file import's uncleared rows
   and transactions dated after today.
 
-The Purser UI shows a check for a row the bank posted, a half ring for one
-pending at the bank, and an empty ring for a row still waiting for its bank
-record. Focus or hover over a mark for its date. Each account shows its own
+The Purser UI shows a check for a transaction the bank posted, a half ring for one
+pending at the bank, and an empty ring for one still waiting for its bank
+transaction. Focus or hover over a mark for its date. Each account shows its own
 side of a transfer. Historical balances, adjustments, voids and future rows
-have a blank cell. Accounts without a balance comparison feed have no column.
+have a blank cell. A checking, savings, cash
+or credit-card account with no bank feed has the column too: a ring until you
+mark the row, and a blank cell for what a file imported as posted. Loans,
+hand-valued assets and manual brokerage accounts have no column.
 
-Some posted rows will never have a bank record: a transaction rebuilt from a
-statement after a gap in the feed, or a refund restored by hand. Click the
-empty ring of such a posted row to mark it cleared, as in Quicken. It shows a
+Sometimes the bank's balance has the money though no bank record stands behind
+the row: a check you wrote down before the bank listed it, or a transaction
+rebuilt from a statement after a gap in the feed. You can mark such a row
+cleared, as in Quicken: any row **Not cleared** lists, a manual transaction, one
+side of a transfer or a split's account line included, except one the bank lists
+as pending. The Purser UI does it with a click on the empty ring. The row shows a
 check dated the day you marked it, leaves **Not cleared**, and the balance
 summary counts it as part of the bank's balance. Click the check again to take
-the mark away. The bank's own check and the half ring are not buttons, and a
-bank record that arrives later still sets the mark. A pending row or a manual
-transaction still waiting for its bank row cannot be marked: it clears when its
-bank row matches it, or you void it if none will come. Reconciling an account
-to a statement marks the posted rows through the statement date
+the mark away. The bank's own check and the half ring are not buttons.
+
+The mark changes what is cleared and nothing else. The row still waits for its
+bank transaction, and **Needs attention** still lists it when none comes. When it
+arrives, Purser matches the two as it would have without the mark, the bank's
+check takes the mark's place, and the money counts once. If the bank posts
+another amount, match the two yourself: until then both count. On an account
+with no bank feed there is no bank transaction to wait for: your mark is the only
+evidence. Reconciling an account marks the transactions you say the statement
+includes
 ([Reconcile an account](../../how-to/reconcile-an-account/#what-purser-records)).
 Over the API it is `PUT /transactions/{tx_id}/cleared` with `cleared` and an
 optional `account` (the side of a transfer), and the agent tool `mark_cleared`;
 `clearing_marked` says the check is a person's or an agent's mark.
 
-**Mark paid** asks which bank row paid the expected transaction. On an account
-with no bank feed (cash, say) there is no bank row to pick, so it asks you to
+**Mark paid** asks which bank transaction paid the expected transaction. On an account
+with no bank feed (cash, say) there is no bank transaction to pick, so it asks you to
 confirm the actual amount and date. **Paid** posts the confirmed transaction.
+On a loan or property with a bank feed, a bank transaction need not come. There **Paid**
+enters a planned bill as pending: it counts in the balance, and a transaction the lender
+sends later can still match it. If it is already there, pick it with
+**Find payment**.
 
 The register's header says where the account's transactions come from in two
 fields, **Synced through** (the provider that fills it, SimpleFIN say) and
@@ -130,16 +168,20 @@ when no feed does. A brokerage account names its holdings separately:
 **Holdings from** SimpleFIN, or entered in Purser. The Accounts list and
 Settings -> Connections use the same two fields.
 
-A transfer to an account with no bank feed (cash you withdrew, say) is
-unmatched only in the register of the account with the feed, because no bank
-row will ever arrive for the other side. A transfer between two accounts you
-keep by hand is never unmatched.
+A transfer to an account with no bank feed (cash you withdrew, say) waits for
+the bank only in the register of the account with the feed, because no bank
+transaction will ever arrive for the other side. A transfer between two accounts you
+keep by hand waits for none. In the register of an account you keep by hand such
+a transfer is under **Not cleared** until you mark it. On a loan, or an asset
+whose feed reports its value, nothing waits for a bank transaction either, so a
+transaction you enter there is never **Not cleared** or late.
 
 Over REST the views are `status` values of `GET /transactions`:
 `status=pending&status=posted&status=unmatched` is All activity,
 `status=unmatched` is Not cleared and `status=upcoming` is Upcoming. Each row of
 the answer carries `unmatched`, which says why it is waiting: `hand_entry`,
-`transfer_side` or `split_entry` (null on every other row). With `account`
+`transfer_side` or `split_entry` (null on every other row, and on every pending or posted row of
+an account with no bank feed or of a loan or property, where nothing waits for a bank). With `account`
 naming an account the waiting side is on that account; without it you get
 every account's. `status=hand_entered` still lists every manual transaction that has
 not matched, whatever its date, and `status=expected` every expected row. The clearing fields give the mark and its date. The
@@ -147,34 +189,34 @@ MCP tool `search_transactions` takes the same values in `status`. These are
 filter values, not statuses a row can have, so the search syntax's `status:`
 does not take them.
 
-When your entry is matched, the bank's row takes the entry's category, so a
+When your entry is matched, the bank's transaction takes the entry's category, so a
 "Utilities, -42.00" you entered does not come back as an uncategorized bank
-row to review. This happens however it is matched: on its own, when you accept
-the matcher's proposal, or when you Mark paid. The bank's row keeps its own
+transaction to review. This happens however it is matched: on its own, when you accept
+the matcher's proposal, or when you Mark paid. The bank's transaction keeps its own
 amount, date and description, since the bank is the record of what
 happened. It takes your entry's payee, unless you or an agent already chose
-the payee on the bank's row. An entry you split gives the bank's row its
+the payee on the bank's transaction. An entry you split gives the bank's transaction its
 lines. A category that a
-rule, the payee's history or the AI model gave the bank's row is replaced,
+rule, the payee's history or the AI model gave the bank's transaction is replaced,
 because you named the category of this very transaction. A category you or an
-agent already chose on the bank's row stays. The register shows the category
-with a quiet **manual** tag. When the bank's row was still pending and you (or
+agent already chose on the bank's transaction stays. The register shows the category
+with a quiet **manual** tag. When the bank's transaction was still pending and you (or
 an agent) changed its category before it posted, the posted row takes that
 choice instead, tagged **manual** too: either way a person or an API token
-chose it, and the row's history says who and when. A posted bank row is never edited: the
+chose it, and the row's history says who and when. A posted bank transaction is never edited: the
 change is a correction (a reversal and a replacement), exactly as when you
 recategorize it yourself. A transfer or a split's account line is matched without
 moving any category.
 
 A [schedule](../../how-to/schedules-and-bills/)'s occurrence works the same
-way: when it is matched, the bank's row takes the occurrence's category (the one
+way: when it is matched, the bank's transaction takes the occurrence's category (the one
 you edited on that occurrence, if you did), tagged **schedule**, and the
 row's history says "Category from its schedule". From then on rules, the
 payee's history and the AI model leave it alone, as they leave a category you
 chose. An occurrence with no category and a transfer schedule move no
 category.
 
-**Undoing the match** restores the bank row's earlier payee and category, each on
+**Undoing the match** restores the bank transaction's earlier payee and category, each on
 its own. A category or a payee you or your agent chose stays, before the match or
 after it: change only the payee after a match, and undoing it keeps your payee
 and restores the earlier category. Undo reopens the matching transaction at its original amount with
@@ -182,19 +224,19 @@ its original category or split lines. A due manual transaction or an entered
 bill or paycheck returns as pending.
 
 A manual transfer with a feed on only one side counts on both accounts
-when saved as pending. The fed account's bank row joins it when it arrives.
-A bank row joins a manual transfer on its own when it has exactly the transfer's amount, is
+when saved as pending. The fed account's bank transaction joins it when it arrives.
+A bank transaction joins a manual transfer on its own when it has exactly the transfer's amount, is
 dated inside the one-off entry match window in Settings and is the only
-row that fits; otherwise (two rows that fit, or matching set to Recommend) it
+one that fits; otherwise (two that fit, or matching set to Recommend) it
 waits as a card under **Possible transfers** in Needs attention, and the
-register offers the same link. Accepting it joins the row and posts the
+register offers the same link. Accepting it joins the bank transaction and posts the
 transfer; **Not a transfer** is remembered.
 Over the API, `"status": "expected"` is refused for this shape with a message
 that says to record it pending. With no feed on either side the
 transfer is saved `posted`. A waiting transfer
 that ends up with a feed on one side only (you connected a bank to one of its
 accounts later, or it came from a file import) does not match that
-bank's row either: it stays due, and you delete it and give the bank's row
+bank's transaction either: it stays due, and you delete it and give the bank's transaction
 the **Transfer to** (or **Transfer from**) category, or match the two with
 Mark paid. A schedule's transfers are not affected.
 
@@ -203,19 +245,21 @@ is not late as soon as its date passes: a bank usually posts a
 purchase a day or more after it was made. The entry waits the entry match
 window (5 days) plus 2 more days before it counts as late, and then it is
 listed under **Unmatched entries**, not Late bills: nothing is owed, the
-bank's row is what is missing (so a window you
-change moves the wait with it), because a bank row
+bank's transaction is what is missing (so a window you
+change moves the wait with it), because a bank transaction
 dated at the window's edge can still match it but reaches the feed after its
 own date, and matching runs only after each sync (scheduled or Sync now) and once a day. An entry dated after the day you
 enter it, such as a bill you record ahead, is late from the day after its
-date, like a schedule's instance. So is a transfer you recorded as pending
-that no bank row has joined or matched; it is listed under **Unmatched
+date, like a schedule's instance. On an account with no bank feed neither is
+ever late: no bank transaction can come, and your entry is the record. A transfer you
+recorded as pending is late from then too, when one of its accounts has a feed
+that no bank transaction has joined or matched; it is listed under **Unmatched
 entries**, because it already counts on both accounts.
 
 ## How a scheduled transaction is matched
 
 This is how a **scheduled** bill, income or transfer is matched (a manual
-transaction is matched by [exact amount](#how-a-manual-transaction-finds-its-bank-row)
+transaction is matched by [exact amount](#how-a-manual-transaction-finds-its-bank-transaction)
 instead). A schedule has three matching criteria, which you set and can see on
 its form:
 
@@ -288,16 +332,17 @@ rejection, is yours and is never replaced; a snooze is not a decision.
 ### Rejecting and undoing
 
 Rejecting a suggestion with **Not this one** is remembered: the matcher never
-suggests that bank transaction for that bill again, or matches it on its own, nor
-the posted one that replaces it, nor the transfer it becomes part of. Another bank
-transaction can still match the bill.
+suggests that bank transaction for that bill or manual transaction again, or
+matches it on its own, nor the posted one that replaces it, nor the transfer it
+becomes part of. Another bank transaction can still match. The answer holds when
+another match is later undone, or falls away because the bank dropped a pending
+transaction, and the manual transaction is waiting again.
 
 When a scheduled transaction listed under **Confirmed automatically** in Needs
 attention was matched to the wrong bank transaction, choose **Send to review**,
 which opens the question again, and then **Not this one**. Any other match Purser
 made on its own is undone through the API (`POST /matching/{id}/unmatch`), which
-does both at once for a scheduled transaction: the match is released and the pair
-is remembered as rejected.
+does both at once: the match is released and the pair is remembered as rejected.
 
 Your latest decision counts. Matching the two by hand, undoing the rejection or
 sending the match to review replaces an earlier rejection.
@@ -323,7 +368,7 @@ A match can name a pending row, and pending rows are not final. When the feed
 replaces a pending with its posted row, a confirmed match moves to the posted
 row and a proposal is decided again, except one you sent back to review or put
 back by undoing a rejection: that card moves to the posted row and stays yours
-to decide, whatever amount posted. The same holds when the row is merged into a
+to decide, whatever amount posted. The same holds when the row is linked into a
 transfer: your card moves to the transfer. If the posted row or the transfer
 already has another match, nothing moves and the next pass decides the bill as
 any other (if something else is changing that posted
@@ -334,7 +379,7 @@ back, because a dropped charge paid nothing. Voiding a matched pending yourself
 works the same way: the match is released (a proposal is withdrawn) and the
 expectation is due again. Estimates read only posted rows,
 and they read the current version of each: the posted successor of a pending,
-the transfer a row was merged into, the replacement of a corrected row.
+the transfer a row was linked into, the replacement of a corrected row.
 
 Two decisions about one match at the same moment (two people, a person and the
 nightly job, a double-click) never both land: the second is refused with "it
@@ -355,13 +400,13 @@ receipt can still clear its own side while the other side waits.
 The two bank legs of a transfer rarely post together, and the nightly job
 matches before it links transfers. When only the first leg has arrived, an
 expected transfer can match it from its own account (proposed when only the
-amount and date agree). That does not lock the leg away. A bank row matched to
+amount and date agree). That does not lock the leg away. A bank transaction matched to
 an expected transfer stays available for pairing, but only with a row on the
 transfer's other account, and when its counterpart arrives and the two link,
-the match **follows the bank line** into the merged transfer: a confirmed
-match simply moves, and a proposal is decided again against the merge, which
+the match **follows the bank line** into the linked transfer: a confirmed
+match simply moves, and a proposal is decided again against the transfer, which
 agrees on accounts, amount and date. The expectation is matched exactly once,
-to the transfer, and the merged transfer then matches nothing
+to the transfer, and the linked transfer then matches nothing
 else. A row matched to an ordinary bill never takes part. Unlinking the
 transfer releases what it matched, so the expectation is due again rather
 than matched to a row that no longer exists.
@@ -381,9 +426,7 @@ Transfer detection is a specialized branch of the same machinery — see
 [Manage transfers](../../how-to/transfers/). A pair that looks like a transfer but
 carries nothing to link it waits for you the way a proposed match does: as a
 `transfer_pair` card in the inbox, and rejecting it is remembered by every
-automatic path. The authoritative spec is
-[`DESIGN.md`](https://github.com/mlamoure/purser/blob/main/DESIGN.md)
-section 5, and the principle behind it is design principle 5.
+automatic path.
 
 Correction history contributes only its current replacement. A reversal is an
 accounting entry, not a bank payment, and cannot match an expected bill.

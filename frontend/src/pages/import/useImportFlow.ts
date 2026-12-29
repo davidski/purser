@@ -10,6 +10,7 @@ import {
   startingRequest,
   toSend,
   unresolved,
+  withSuggestedOptions,
   type FileProblem,
   type Kind,
   type Preview,
@@ -166,6 +167,26 @@ export function useImportFlow({ admin }: { admin: boolean }) {
     })) as Answer;
   }
 
+  /** The preview of a request, and the request it counted. When a QIF or CSV
+   * preview suggests a cutoff or a flip for an account the request says
+   * nothing of, because its target was only now picked, the request takes the
+   * suggestion and is counted again: the page shows it for the person to
+   * keep, change or clear, and every count is of the request on screen. */
+  async function countOf(
+    src: Source,
+    req: Request,
+    ticket: number,
+    fmt = dateFormat,
+    columns = columnMap,
+    known: Preview | null = base,
+  ): Promise<{ answer: Answer; request: Request }> {
+    const answer = await send(src, req, false, fmt, columns, known);
+    if (src.kind === "quicken" || answer.error || ticket !== latest.current) return { answer, request: req };
+    const request = withSuggestedOptions(req, answer.data as Preview);
+    if (request === req) return { answer, request };
+    return { answer: await send(src, request, false, fmt, columns, known), request };
+  }
+
   /** The first previews of a file: the suggested request, then its own
    * preview, and the first step that needs the person. `keep` is the
    * person's request from before a date-order change: what still names
@@ -210,13 +231,20 @@ export function useImportFlow({ admin }: { admin: boolean }) {
             ...req.category_map,
             ...Object.fromEntries(Object.entries(keep.category_map).filter(([n]) => categories.has(n))),
           },
-          account_options: { ...req.account_options, ...keep.account_options },
+          // The suggested options are for the suggested target: an account
+          // whose target is kept has only the options it was left with, and
+          // `countOf` asks for that target's when it has none (#1700).
+          account_options: {
+            ...Object.fromEntries(Object.entries(req.account_options).filter(([n]) => !(n in keep.account_map))),
+            ...keep.account_options,
+          },
           balance_only_categories: keep.balance_only_categories ?? req.balance_only_categories,
           uncleared_older_than: keep.uncleared_older_than,
         };
       }
-      const second = await send(src, req, false, fmt, columns, preview);
+      const { answer: second, request: counting } = await countOf(src, req, ticket, fmt, columns, preview);
       if (ticket !== latest.current) return;
+      req = counting;
       setBase(preview);
       setRequest(req);
       if (second.error) {
@@ -284,8 +312,8 @@ export function useImportFlow({ admin }: { admin: boolean }) {
 
   /** The person changed the request: a QIF or CSV file is previewed again,
    * so every count stays the commit's; a Quicken file waits for Review. */
-  async function update(next: Request) {
-    setRequest(next);
+  async function update(changed: Request) {
+    setRequest(changed);
     // A refusal is of the choice before this one: the change answers it.
     setError(null);
     if (!source || source.kind === "quicken") return;
@@ -293,8 +321,9 @@ export function useImportFlow({ admin }: { admin: boolean }) {
     const at = step;
     setPending(true);
     try {
-      const answer = await send(source, next, false);
+      const { answer, request: next } = await countOf(source, changed, ticket);
       if (ticket !== latest.current) return;
+      setRequest(next);
       if (answer.error) {
         setRefusal({ request: JSON.stringify(next), message: plainRefusal(errorDetail(answer.error)), step: at });
       } else {
@@ -304,7 +333,7 @@ export function useImportFlow({ admin }: { admin: boolean }) {
       }
     } catch (e) {
       if (ticket === latest.current)
-        setRefusal({ request: JSON.stringify(next), message: e instanceof Error ? e.message : String(e), step: at });
+        setRefusal({ request: JSON.stringify(changed), message: e instanceof Error ? e.message : String(e), step: at });
     } finally {
       if (ticket === latest.current) setPending(false);
     }

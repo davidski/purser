@@ -9,16 +9,16 @@ CONVENTIONS = """\
 
 - Amounts are decimal strings; negative = money out of the account.
 - Transaction lifecycle: expected -> pending -> posted. An expected or pending
-  row that is skipped, voided or taken over by its bank row becomes void, and
+  row that is skipped, voided or taken over by its bank transaction becomes void, and
   so does a row joined into a transfer. Posted rows are immutable: a
   correction, or voiding one, adds a linked reversal+replacement pair and the
   original stays posted.
 - Manual transactions and scheduled bills and income on one account count
-  as pending from their date. When a bank row matches, it takes over from
+  as pending from their date. When a bank transaction matches, it takes over from
   the pending transaction. An exact amount match applies a manual transaction's
-  split to the bank row, and a match at a different amount keeps the bank row's
+  split to the bank transaction, and a match at a different amount keeps the bank transaction's
   category.
-- A bank row that should not count at all (the bank delivered one charge
+- A bank transaction that should not count at all (the bank delivered one charge
   twice, or lists a row only for information) is voided:
   void_transaction(transaction_id), with a note if it helps. A posted row is
   corrected to zero and no sync brings it back; restore=true undoes it. A
@@ -60,7 +60,7 @@ CONVENTIONS = """\
   card statement (email or notice) goes to
   record_statement_balance(statement_balance, account, due_date), which
   sets that payment to the statement balance (basis 'statement' in
-  forecast_balance). A row the matcher proposed a bank row for shows
+  forecast_balance). A row the matcher proposed a bank transaction for shows
   proposed_posted_id in list_unmatched; the proposal is also a kind='match'
   suggestion (decide_suggestion accepts or rejects it — a rejection is
   remembered), and match(expected_id, proposed_posted_id) confirms it too. A
@@ -81,9 +81,9 @@ CONVENTIONS = """\
   (update_schedule: exact, within an amount or percent, any; set it only when
   the user asks): a fixed bill at a new price (review_reason price_changed)
   or an estimate outside within. A manual transaction automatically matches
-  only a bank row of exactly its amount on its account,
+  only a bank transaction of exactly its amount on its account,
   dated within the household's entry match window, whatever the payee; when
-  two rows or two entries fit, it waits as an ambiguous card. Unmatch
+  two bank transactions or two entries fit, it waits as an ambiguous card. Unmatch
   preserves evidence; reset returns to the rule while retaining the original
   and history.
 - A brokerage account takes its holdings from the feed or, once its
@@ -143,7 +143,7 @@ CONVENTIONS = """\
   Use set_starting_balance(account) to set or verify it and read the
   operation's status. The account_balance comparison is for today and may
   differ from setup. Use the starting-balance operation for that figure.
-- A transaction needs review only for a reason: a bank-sync row with no
+- A transaction needs review only for a reason: a bank transaction with no
   category (categorize it; propose_rule when the payee recurs), or a
   reconciliation adjustment (recategorize or split it to what it was, or
   accept_reconciliation_adjustment when it is right as it is). describe
@@ -178,6 +178,12 @@ CONVENTIONS = """\
   limit in its currency. Purser emits forecast.shortfall when the next
   30 days project below the minimum or over the limit. An empty string
   clears the threshold.
+- A closed account (closed=true in list_accounts) takes no new transactions,
+  and a write that needs it open is refused. When the person wants the change
+  made, reopen_account(account) opens it again; tell them, since closing it
+  again is done in the app (dispose_asset closes only a hand-valued asset
+  that is sold or written off). Editing a posted transaction on it with
+  update_transaction needs no reopening.
 - Transfers are ONE transaction with two real-account postings. A split loan
   payment (confirm_transfer with remainder_category) keeps both bank legs
   exact and adds one interest/fee category posting for the difference. A
@@ -185,23 +191,23 @@ CONVENTIONS = """\
   rule as a sentence, when the person has linked this pattern before: ask
   whether to link it automatically from now on, then link with
   create_rule=true (preview_link_rule asks before the link). Two recent bank
-  rows that look like one transfer but carry no signal are a
+  transactions that look like one transfer but carry no signal are a
   kind='transfer_pair' suggestion: accepting it confirms the transfer, and
   rejecting it means nothing ever links that pair automatically.
-- Splits (Quicken style): split_transaction spreads one bank row over
+- Splits (Quicken style): split_transaction spreads one bank transaction over
   category lines and [account] lines that add up to the row's amount (a
   paycheck: gross, taxes, [401k]). An [account] line is a split entry: it
-  counts on that account at once, until the account's own bank row matches
-  it; then the row is the record there, on the bank's date. One exact row
-  for one entry is matched by Purser itself when certain (whats_new
-  splits_backed), else a kind='split_backing' suggestion asks. One row for
-  SEVERAL entries (a paycheck and a bonus check paid the same day) is never
-  merged by Purser: needs_attention lists the combinations the evidence
-  supports (split_entries: a row and the entries dated within its window
+  counts on that account at once, until the account's own bank transaction matches
+  it; then that is the record there, on the bank's date. One exact bank
+  transaction for one entry is matched by Purser itself when certain (whats_new
+  splits_backed), else a kind='split_backing' suggestion asks. One for SEVERAL
+  entries (a paycheck and a bonus check paid the same day) is never
+  matched by Purser: needs_attention lists the combinations the evidence
+  supports (split_entries: a bank transaction and the entries dated within its window
   that sum exactly to it) and
-  merge_split_entries(entries, row_ids, dry_run=true first) merges one
-  when the person agrees; unmerge undoes any merge. keep_split_entries only
-  when the person says the account's feed will never send the row. A split
+  merge_split_entries(entries, row_ids, dry_run=true first) matches one
+  when the person agrees; unmerge undoes any such match. keep_split_entries only
+  when the person says the account's feed will never send one. A split
   is never a transfer; a kind='split' suggestion offers the payee's last
   split for a new row, never automatically.
 - Budgets are tracking targets on existing categories (never envelopes:

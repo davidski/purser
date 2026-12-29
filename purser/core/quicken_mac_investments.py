@@ -423,6 +423,12 @@ def split_ratio(numerator: Any, denominator: Any) -> Fraction | None:
     return Fraction(top) / Fraction(bottom)
 
 
+def _after_split(quantity: Decimal, ratio: Fraction) -> Decimal:
+    """The shares ``quantity`` becomes in a split, rounded to six places as
+    Purser's own split events are (core.holdings.SPLIT_QUANT, decision 239)."""
+    return Decimal(round(Fraction(quantity) * ratio * 10**6)).scaleb(-6).quantize(SHARES)
+
+
 def holdings_over_time(changes: Sequence[ShareChange]) -> list[Holding]:
     """The shares a position held at the end of every day its count changed,
     oldest first: the running sum of its rows in file order, a split
@@ -442,11 +448,7 @@ def holdings_over_time(changes: Sequence[ShareChange]) -> list[Holding]:
         while index < len(ordered) and ordered[index].on == day:
             change = ordered[index]
             if change.ratio is not None:
-                exact = Fraction(quantity) * change.ratio
-                # A split rounds to six places, as Purser's own split
-                # events do (core.holdings.SPLIT_QUANT, decision 239).
-                places = 10**6
-                quantity = Decimal(round(exact * places)).scaleb(-6).quantize(SHARES)
+                quantity = _after_split(quantity, change.ratio)
                 split = change.ratio if split is None else split * change.ratio
             else:
                 quantity = (quantity + change.units).quantize(SHARES, rounding=ROUND_HALF_EVEN)
@@ -461,10 +463,17 @@ def in_kind_by_day(changes: Sequence[ShareChange]) -> dict[date_type, Decimal]:
     """Each day's net change in shares that came or went with no cash
     (Shares Added, Shares Removed: ``ADD_SHARES``, ``REMOVE_SHARES``), to ten
     places; a day whose such rows cancel out is left out (#1344). The rest of
-    a day's change (buys, sells, reinvestments) moved cash."""
+    a day's change (buys, sells, reinvestments) moved cash. On a split's day
+    they are shares after the split: a row the file lists before it is
+    multiplied by its ratio, because Purser applies a split at the start of
+    its day (#624) and values the shares at that day's price, a price after
+    the split even when the split is folded into the count (#1705)."""
     out: dict[date_type, Decimal] = {}
     for change in changes:
-        if change.action in (ADD_SHARES, REMOVE_SHARES):
+        if change.ratio is not None:
+            if change.on in out:
+                out[change.on] = _after_split(out[change.on], change.ratio)
+        elif change.action in (ADD_SHARES, REMOVE_SHARES):
             out[change.on] = out.get(change.on, ZERO) + change.units
     return {
         day: units.quantize(SHARES, rounding=ROUND_HALF_EVEN)

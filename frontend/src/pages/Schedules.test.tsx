@@ -251,7 +251,6 @@ describe("Schedules page — suggestions awaiting a decision (#386)", () => {
         total: 31,
         match: 0,
         schedule: 30,
-        transfer_link: 0,
         transfer_pair: 1,
       }),
     });
@@ -293,7 +292,7 @@ const pageRoutes = (schedules: ScheduleDetail[]) => ({
     acct("a-2", "Example Card", "liabilities.card", "credit_card"),
   ]),
   "GET /schedules": ok(schedules),
-  "GET /suggestions/counts": ok({ total: 0, match: 0, schedule: 0, transfer_link: 0, transfer_pair: 0 }),
+  "GET /suggestions/counts": ok({ total: 0, match: 0, schedule: 0, transfer_pair: 0 }),
   "GET /categories": ok([{ path: "expenses.fitness", name: "Fitness" }]),
 });
 
@@ -709,6 +708,32 @@ describe("Card payments sized from the statement cycle (#674)", () => {
     });
   });
 
+  it("plans nothing after a payment of what is owed so far, unless asked (#1675)", async () => {
+    mockApi({
+      ...pageRoutes([listed({ amount_type: "estimated", amount: null })]),
+      "PATCH /schedules/{schedule_id}": ok(listed({})),
+    });
+    const { user } = renderWithProviders(<Schedules />);
+    const checking = within(await screen.findByRole("region", { name: "Checking" })).getByRole("table");
+    await rowAction(user, checking, "Edit…");
+    const payment = screen.getByLabelText("Card payment");
+    await user.selectOptions(payment, "Spending so far");
+    const later = () => screen.getByLabelText("Later payments");
+    expect(later()).toHaveValue("none");
+    expect(screen.queryByLabelText("Statements to average")).not.toBeInTheDocument();
+    // Any other payment needs an estimate again.
+    await user.selectOptions(payment, "Statement balance");
+    expect(later()).toHaveValue("statement_average");
+    expect(screen.getByLabelText("Statements to average")).toBeInTheDocument();
+    await user.selectOptions(payment, "Spending so far");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+
+    const patch = apiMock.PATCH.mock.calls.find(([path]) => path === "/schedules/{schedule_id}");
+    const body = (patch?.[1] as { body: Record<string, unknown> }).body;
+    expect(body).toMatchObject({ payment_amount: "cycle_to_date", later_estimate: "none" });
+    expect(body).not.toHaveProperty("later_window");
+  });
+
   it("badges a closed statement and a projected one", async () => {
     mockApi({
       "GET /schedules/{schedule_id}": ok(
@@ -769,7 +794,7 @@ describe("Scheduled transactions page — load failures (#540)", () => {
       "GET /accounts": ok([]),
       "GET /categories": ok([]),
       "GET /schedules": fail(500, "database unavailable"),
-      "GET /suggestions/counts": ok({ total: 0, match: 0, schedule: 0, transfer_link: 0, transfer_pair: 0 }),
+      "GET /suggestions/counts": ok({ total: 0, match: 0, schedule: 0, transfer_pair: 0 }),
     });
     renderWithProviders(<Schedules />);
 

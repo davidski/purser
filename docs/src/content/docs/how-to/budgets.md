@@ -138,8 +138,9 @@ its stepper, and the actions **New**, **Copy**, **Make active**, **Rename**,
 Below the summary (income and spending against budget, scheduled bills to
 come and what is left to spend) a chart draws one bar per top-most line: the
 budget as the track, what was spent as the fill, the scheduled bills still to
-come as a lighter segment and a tick where an even pace would be today. The
-lines table under it is the same information as text: select an amount to
+come as a lighter segment and a tick where an even pace would be today. Bars
+whose categories share a name carry their parents' names too, as many as it
+takes to tell them apart: **Auto › Insurance** and **Home › Insurance**. The lines table under it is the same information as text: select an amount to
 change it, use a line's options for its seasonal amounts or to remove it, and
 add a category at the bottom.
 
@@ -370,8 +371,6 @@ For your own dashboards, the read-only view `readmodel.v1_budget_month` holds
 the target per budget, category and month; see
 [Budget against actual](../../how-to/grafana/#budget-against-actual).
 
-The design and the full semantics are in
-[`DESIGN.md`](https://github.com/mlamoure/purser/blob/main/DESIGN.md)
-section 3.8; the [MCP tool catalog](../../reference/mcp-tools/) lists
+The [MCP tool catalog](../../reference/mcp-tools/) lists
 `list_budgets`, `budget_status`, `suggest_budget` and `save_budget` with every
 argument.

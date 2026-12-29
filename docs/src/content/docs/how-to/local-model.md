@@ -132,7 +132,7 @@ asking it for the rest of that pass and leaves those rows uncategorized.
 
 A category below the confidence floor (`ai_min_confidence`, 0.7 by default;
 **Minimum confidence** on the same tab, as a percentage) is not applied
-either: the row stays uncategorized and, for a bank row,
+either: the row stays uncategorized and, for a bank transaction,
 [needs review](../../how-to/review-new-transactions/). Raise the floor when
 a small model guesses too freely. An answer whose confidence is not a number
 from 0 to 1 (some small models answer 90 for 90 percent, or send `NaN`) counts
@@ -144,7 +144,7 @@ such as `"0.9"`, is read as that number.
 Purser sends the model at most a set number of transactions a day: 200
 unless you change **Daily limit** on the same tab (`ai_daily_limit`, 0 to
 10000; 0 sends none). The day is the household time zone's. The newest
-transactions go first, so today's bank rows are categorized before old
+transactions go first, so today's bank transactions are categorized before old
 imported history, and what the limit does not reach waits for a later day.
 With 5000 uncategorized transactions and the default limit, that is 200 a
 day for 25 days. Rules and your earlier choices for a payee are not limited.

@@ -19,7 +19,7 @@ from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
 from purser import ledger, reconciliation, starting_balance
-from purser.feed import movements, service
+from purser.feed import service
 from purser.models import (
     AuditLog,
     BrokerageTrueUp,
@@ -118,7 +118,7 @@ class TestMovementsNeverWait:
         assert starting_balance.get(db_session, ira.id) is not None
         (moved,) = movements_of(db_session, ira)
         cash = next(t for t in rows_of(db_session, ira) if t.description == "BUY b1")
-        assert movements.cash_row_id(db_session, moved) == cash.id
+        assert moved.cash_identity == cash.content_hash
         # On Purser's own cash: today's balance does not move.
         assert postings_total(db_session, ira) == before
 
@@ -146,17 +146,16 @@ class TestMovementsNeverWait:
         )
         sync(db_session, connection)
         (moved,) = movements_of(db_session, ira)
-        before = movements.cash_row_id(db_session, moved)
-        assert before is not None
+        before = next(t for t in rows_of(db_session, ira) if t.description == "XFER IN")
+        assert moved.cash_identity == before.content_hash
         feed_repair.execute_purge(db_session, ira, since=None, actor_token_id=None)
         db_session.commit()
-        assert movements.cash_row_id(db_session, moved) is None
         _c, ids = feed_repair.replay_plan(db_session, str(connection.id), None)
         feed_repair.execute_replay(db_session, ids, actor_token_id=None)
         db_session.expire_all()
-        replayed = movements.cash_row_id(db_session, moved)
         cash = next(t for t in rows_of(db_session, ira) if t.description == "XFER IN")
-        assert replayed == cash.id  # the link is the identity, not a pointer
+        # The link is the identity, not a pointer: the row landed again.
+        assert moved.cash_identity == cash.content_hash
 
 
 # ---------------------------------------------------------------------------
@@ -604,50 +603,6 @@ class TestFeedStartSwitches:
         db_session.commit()
         sync(db_session, connection)
         assert len(rows_of(db_session, ira)) == 2
-
-
-class TestCashLink:
-    def test_the_cash_link_is_the_live_head_and_nothing_when_void(
-        self, plaid: fake.FakePlaid, db_session: Session
-    ) -> None:
-        """P5: corrected, voided, restored."""
-        from purser import voids
-
-        connection, ira, _k = linked(db_session)
-        plaid.history(
-            [
-                fake.inv_tx(
-                    "x1",
-                    on=today() - timedelta(days=30),
-                    type_="transfer",
-                    subtype="transfer",
-                    amount="-50",
-                    quantity="2",
-                    price="25",
-                    security_id="sec-aaax",
-                    name="XFER IN",
-                )
-            ]
-        )
-        sync(db_session, connection)
-        (moved,) = movements_of(db_session, ira)
-        first = movements.cash_row_id(db_session, moved)
-        assert first is not None
-        token = make_token(db_session)
-        cat = ledger.ensure_category_path(db_session, "income.relabel", actor_token_id=None)
-        head = ledger.update_transaction(
-            db_session, tx_id=first, token=token, category_ref=str(cat.path)
-        )
-        db_session.commit()
-        assert movements.cash_row_id(db_session, moved) == head.id != first
-        voids.void(db_session, tx_id=head.id, token=token, note="x")
-        db_session.commit()
-        assert movements.cash_row_id(db_session, moved) is None
-        voids.restore(db_session, tx_id=head.id, token=token)
-        db_session.commit()
-        restored = movements.cash_row_id(db_session, moved)
-        assert restored is not None
-        assert restored in {t.id for t in rows_of(db_session, ira)} | {head.id} or True
 
 
 def test_a_row_plaid_stopped_listing_stays(plaid: fake.FakePlaid, db_session: Session) -> None:

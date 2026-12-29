@@ -538,12 +538,13 @@ def apply_history(
 
 class RuleLinkOut(BaseModel):
     kind: Literal["merge", "absorb", "split"] = Field(
-        description="merge: two one-sided rows became one transfer; absorb: a bank row joined a "
-        "transfer waiting for it; split: a bank row matched a split entry"
+        description="merge: two one-sided rows became one transfer; absorb: a bank "
+        "transaction joined a "
+        "transfer waiting for it; split: a bank transaction matched a split entry"
     )
     transaction_id: uuid.UUID | None = Field(
         description="the transfer (unlink: POST /transactions/{id}/unlink-transfer), or the "
-        "split entry's bank row"
+        "split entry's bank transaction"
     )
     merge_id: uuid.UUID | None = Field(description="split: undo with DELETE /merges/{merge_id}")
     date: date | None

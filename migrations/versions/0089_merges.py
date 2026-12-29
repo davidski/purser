@@ -16,15 +16,12 @@ DESIGN decision 185; replaces decisions 118's and 180's split backing).
 **The conversion is not in this migration** (it adds schema only, so a
 later migration that changes a table the models map cannot break the
 upgrade). Every backed ``[Account]`` line (decision 118: bank rows voided
-into the split, ``superseded_by`` it) becomes a merge when the application
-starts after the migrations (``purser.merges.convert_pending``, at
-``purser serve`` / ``purser worker`` start): same balances, same income
-and spending; only the destination's daily history moves to the bank's
-dates. Since decision 221 that start is the last pass: a line it cannot
-convert — its account or the split's closed, its rows no longer what backs
-it, an error — is marked Kept (no ledger change) and logged.
-``purser merges preflight`` reports beforehand what will convert and what
-will be kept.
+into the split, ``superseded_by`` it) became a merge when a release from
+2026.12.1 to 2026.12.9 started after the migrations: same balances, same
+income and spending; only the destination's daily history moved to the
+bank's dates. A line it could not convert was marked Kept (no ledger
+change). A database that never started such a release keeps its lines in
+the old shape: settled, their rows still voided into the split.
 
 **The downgrade** refuses while any merge of bank rows stands (decision
 221: the old shape's writer is gone), naming the merges and the remedy

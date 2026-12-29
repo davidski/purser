@@ -58,11 +58,12 @@ from purser.core import forecasting as core_forecasting
 from purser.core import ledger as core
 from purser.core import matching as core_matching
 from purser.core import recurrence as core_recurrence
-from purser.ledger import LedgerError, NotFoundError
+from purser.ledger import AccountClosedError, LedgerError, NotFoundError
 from purser.ledger.errors import refuse_out_of_range
 from purser.models import (
     Account,
     ApiToken,
+    InstanceCertainty,
     InstanceStatement,
     Match,
     Payee,
@@ -73,7 +74,6 @@ from purser.models import (
     Transaction,
 )
 
-MATERIALIZE_HORIZON_DAYS = 60
 DETECTION_LOOKBACK_DAYS = 400
 NEXT_DUE_LOOKAHEAD_DAYS = 366
 
@@ -204,7 +204,11 @@ def _validate_cycle_fields(
             "must be a transfer whose counterparty is the card"
         )
     payment = payment_amount or core_cycles.PAYMENT_STATEMENT_BALANCE
-    later = later_estimate or core_cycles.LATER_STATEMENT_AVERAGE
+    later = later_estimate or (
+        core_cycles.LATER_NONE
+        if payment == core_cycles.PAYMENT_CYCLE_TO_DATE
+        else core_cycles.LATER_STATEMENT_AVERAGE
+    )
     if payment not in core_cycles.PAYMENT_AMOUNTS:
         raise LedgerError(f"payment_amount must be one of {', '.join(core_cycles.PAYMENT_AMOUNTS)}")
     if later not in core_cycles.LATER_ESTIMATES:
@@ -253,7 +257,7 @@ def _resolve_counterparty(
     if counterparty.id == account.id:
         raise LedgerError("a transfer schedule needs two different accounts")
     if counterparty.closed_at is not None:
-        raise LedgerError(f"{counterparty.path} is closed")
+        raise AccountClosedError(counterparty.path)
     if counterparty.currency.strip() != account.currency.strip():
         raise LedgerError("currency mismatch (v1 has no FX)")
     return counterparty
@@ -448,21 +452,6 @@ def _validate_payee_match(
     return mode, [{"text": t.text, "anywhere": t.anywhere} for t in kept.values()]
 
 
-BOTH_TEXT_FIELDS = "send payee_match_texts or payee_match_text, not both"
-
-
-def _sent_texts(
-    texts: Sequence[core_matching.BankText] | None, old_text: str | None
-) -> Sequence[core_matching.BankText] | None:
-    """A new rule's texts: the list, or the one text a client of the previous
-    release sends (decision 312)."""
-    if texts is not None and old_text is not None:
-        raise LedgerError(BOTH_TEXT_FIELDS)
-    if texts is None and _clean(old_text) is not None:
-        return [core_matching.BankText(str(old_text))]
-    return texts
-
-
 def _stored_texts(stored: StoredTexts | None) -> list[core_matching.BankText]:
     return [core_matching.BankText(t["text"], anywhere=t["anywhere"]) for t in stored or ()]
 
@@ -472,20 +461,10 @@ def _edited_payee_match(
     *,
     mode: str | None,
     texts: Sequence[core_matching.BankText] | None,
-    old_text: str | None,
 ) -> tuple[str, StoredTexts | None]:
-    """The rule an edit leaves (see ``update_schedule``). ``old_text`` is the
-    one text a client of the previous release sends with every save (decision
-    312): unchanged, it leaves the rest of the list alone."""
+    """The rule an edit leaves (see ``update_schedule``)."""
     current = _stored_texts(schedule.payee_match_texts)
     mode = mode or schedule.payee_match
-    if texts is None and old_text is not None and _clean(old_text) is not None:
-        if mode == schedule.payee_match and current and current[0].text == old_text.strip():
-            texts = current
-        else:
-            texts = [core_matching.BankText(old_text)]
-    elif texts is None and old_text is not None:
-        texts = []
     if texts is None:
         texts = [] if mode == "automatic" else current
         if mode == "equals":
@@ -526,85 +505,6 @@ def _with_bank_text(
     return _validate_payee_match("contains", [*texts, core_matching.BankText(text)])
 
 
-# The payee rule's preview (decision 224): how far back it reads an account's
-# bank rows, and how many distinct payee and description pairs it lists.
-PAYEE_PREVIEW_DAYS = 180
-PAYEE_PREVIEW_GROUPS = 25
-
-
-def payee_match_preview(
-    session: Session, *, account_ref: str, mode: str, text: str | None
-) -> dict[str, Any]:
-    """Recent bank descriptions on an account and the payee rule's verdict
-    on each (decision 224): the account's bank rows of the last
-    ``PAYEE_PREVIEW_DAYS`` days (pending or posted heads of import lineages,
-    ``matching.bank_line_head_clause``; a row with neither payee nor
-    description, such as a merged transfer, has nothing to show), grouped
-    by (payee, description), newest first, at most ``PAYEE_PREVIEW_GROUPS``
-    groups. ``matches`` is None when the rule gives no verdict: ``automatic``,
-    or no text that normalizes to anything. ``scanned`` counts the rows read
-    and ``matched`` those the rule takes, listed or not."""
-    from purser import matching  # function-local: matching imports this module
-
-    if mode not in core_matching.PAYEE_MATCH_MODES:
-        raise LedgerError("mode must be automatic | equals | contains")
-    account = ledger_service.resolve_account(session, account_ref)
-    rule = (
-        core_matching.PayeeRule(mode, (core_matching.BankText(text or ""),))
-        if mode != "automatic" and core.normalize_payee(text or "")
-        else None
-    )
-    since = clock.ledger_today() - timedelta(days=PAYEE_PREVIEW_DAYS)
-    rows = matching._import_rooted(
-        session,
-        list(
-            session.execute(
-                select(Transaction)
-                .options(
-                    selectinload(Transaction.postings).selectinload(Posting.account),
-                    selectinload(Transaction.payee),
-                )
-                .where(
-                    Transaction.status.in_(matching.MATCHABLE_STATUSES),
-                    Transaction.superseded_by.is_(None),
-                    matching.bank_line_head_clause(),
-                    Transaction.date >= since,
-                    Transaction.id.in_(
-                        select(Posting.transaction_id).where(Posting.account_id == account.id)
-                    ),
-                )
-                .order_by(Transaction.date.desc(), Transaction.id)
-            ).scalars()
-        ),
-    )
-    groups: dict[tuple[str | None, str | None], dict[str, Any]] = {}
-    scanned = matched = 0
-    for row in rows:
-        payee = row.payee.name if row.payee is not None else None
-        description = row.description or None
-        if payee is None and description is None:
-            continue
-        scanned += 1
-        verdict = matching.passes_payee_rule(rule, row) if rule is not None else None
-        matched += verdict is True
-        group = groups.setdefault(
-            (payee, description),
-            {
-                "payee": payee,
-                "description": description,
-                "last_date": row.date,
-                "count": 0,
-                "matches": verdict,
-            },
-        )
-        group["count"] += 1
-    return {
-        "rows": list(groups.values())[:PAYEE_PREVIEW_GROUPS],
-        "scanned": scanned,
-        "matched": matched,
-    }
-
-
 def create_schedule(
     session: Session,
     *,
@@ -634,7 +534,6 @@ def create_schedule(
     match_days: int | None = None,
     payee_match: str | None = None,
     payee_match_texts: Sequence[core_matching.BankText] | None = None,
-    payee_match_text: str | None = None,
     once: bool = False,
     ends_on: date_type | None = None,
     lines: list[schedule_lines.Line] | None = None,
@@ -665,7 +564,7 @@ def create_schedule(
     if account.is_virtual:
         raise LedgerError("schedules attach to real accounts")
     if account.closed_at is not None:
-        raise LedgerError(f"{account.path} is closed; reopen it before scheduling against it")
+        raise AccountClosedError(account.path)
     if autopost_policy not in AUTOPOST_POLICIES:
         raise LedgerError("autopost_policy must be auto_post | wait_for_match")
     if counterparty_account_ref is not None and category_path is not None:
@@ -696,9 +595,7 @@ def create_schedule(
     rule = _validate_amount_match(
         amount_match or default_match, within_amount, within_percent, match_days
     )
-    payee_rule = _validate_payee_match(
-        payee_match or "automatic", _sent_texts(payee_match_texts, payee_match_text)
-    )
+    payee_rule = _validate_payee_match(payee_match or "automatic", payee_match_texts)
     if category_path is not None:
         category = ledger_service.resolve_account(session, category_path)
         if not category.is_virtual:
@@ -992,7 +889,6 @@ def update_schedule(
     match_days: int | None = None,
     payee_match: str | None = None,
     payee_match_texts: Sequence[core_matching.BankText] | None = None,
-    payee_match_text: str | None = None,
     add_payee_match_text: str | None = None,
     once: bool = False,
     ends_on: date_type | None = None,
@@ -1165,14 +1061,10 @@ def update_schedule(
         schedule.within_amount = rule.amount
         schedule.within_percent = rule.percent
         schedule.match_days = rule.days
-    if payee_match_texts is not None and payee_match_text is not None:
-        raise LedgerError(BOTH_TEXT_FIELDS)
-    if any(v is not None for v in (payee_match, payee_match_texts, payee_match_text)):
+    if payee_match is not None or payee_match_texts is not None:
         if add_payee_match_text is not None:
             raise LedgerError("add_payee_match_text goes without the other bank-text fields")
-        payee_rule = _edited_payee_match(
-            schedule, mode=payee_match, texts=payee_match_texts, old_text=payee_match_text
-        )
+        payee_rule = _edited_payee_match(schedule, mode=payee_match, texts=payee_match_texts)
     elif add_payee_match_text is not None:
         payee_rule = _with_bank_text(session, schedule, add_payee_match_text)
     else:
@@ -1375,7 +1267,7 @@ def resume_schedule(session: Session, *, schedule_id: uuid.UUID, token: ApiToken
         return schedule
     account = session.get(Account, schedule.account_id)
     if account is not None and account.closed_at is not None:
-        raise LedgerError(f"{account.path} is closed; reopen it before activating schedules")
+        raise AccountClosedError(account.path)
     _set_status(session, schedule, status="active", token=token, action="schedule.active")
     materialize_schedule(session, schedule)
     return schedule
@@ -1641,7 +1533,11 @@ def schedule_estimate(session: Session, schedule: Schedule) -> ScheduleEstimate:
                 return ScheduleEstimate(amount=amount, basis=basis, actuals=plan.band_actuals())
         return ScheduleEstimate(
             amount=Decimal(0),
-            basis=core_cycles.BASIS_STATEMENT_CLOSE,
+            basis=(
+                core_cycles.BASIS_CYCLE_TO_DATE
+                if schedule.payment_amount == core_cycles.PAYMENT_CYCLE_TO_DATE
+                else core_cycles.BASIS_STATEMENT_CLOSE
+            ),
             actuals=plan.band_actuals(),
         )
     return legacy_estimate(session, schedule)
@@ -1865,6 +1761,74 @@ def _refresh_estimates(
     return len(moved)
 
 
+def _untouched(session: Session, tx: Transaction) -> bool:
+    """Whether a planned instance's amount and date are still only what its
+    rule wrote: not edited or annotated, given a statement or proposed for a
+    bank row."""
+    evidence = session.get(InstanceCertainty, tx.id)
+    return (
+        tx.schedule_pinned_at is None
+        and (evidence is None or (evidence.amount_state is None and evidence.date_state is None))
+        and not statements_for(session, [tx])
+        and due_entries.live_match(session, tx) is None
+    )
+
+
+def _labels_from_rule(session: Session, schedule: Schedule, tx: Transaction) -> bool:
+    """Whether the instance's description, payee and memo are the rule's."""
+    payee = _rule_payee_name(session, schedule)
+    own = tx.payee.name if tx.payee is not None else None
+    return (
+        tx.description == schedule.name
+        and (core.normalize_payee(own) if own else None)
+        == (core.normalize_payee(payee) if payee else None)
+        and memos.effective(session, tx)
+        == ((schedule.memo or "").strip()[: memos.MAX_LENGTH] or None)
+    )
+
+
+def _drop_unowed(
+    session: Session,
+    schedule: Schedule,
+    plan: cycles_service.SchedulePlan,
+    tx: Transaction,
+    *,
+    actor_token_id: uuid.UUID | None,
+) -> bool:
+    """A schedule that plans only what is owed (``cycle_to_date``, or no
+    later estimate) keeps no payment of zero (#1675): its slot is released,
+    so it returns when something is owed. A label or memo does not keep it: it
+    would be entered as money nobody owes. A statement already paid keeps its
+    instance once its date is within ``match_days``: the card's side of this
+    very payment may have posted before the paying account's side."""
+    slot = tx.occurrence_date
+    if (
+        slot is None
+        or plan.amount(slot) != 0
+        or (
+            schedule.payment_amount != core_cycles.PAYMENT_CYCLE_TO_DATE
+            and schedule.later_estimate != core_cycles.LATER_NONE
+        )
+        or (
+            plan.paid(slot)
+            and tx.date - timedelta(days=schedule.match_days) <= clock.ledger_today()
+        )
+        or not _untouched(session, tx)
+    ):
+        return False
+    _void_and_release(session, tx, actor_token_id=actor_token_id, reason="nothing_owed")
+    return True
+
+
+def drop_unowed_entry(session: Session, schedule: Schedule, tx: Transaction) -> bool:
+    """Before a due payment is entered on its own: drop it instead when
+    nothing is owed (``_drop_unowed``)."""
+    if schedule.payment_amount is None or tx.occurrence_date is None:
+        return False
+    plan = cycles_service.plan_schedule(session, schedule, extra_slots=(tx.occurrence_date,))
+    return plan is not None and _drop_unowed(session, schedule, plan, tx, actor_token_id=None)
+
+
 def _refresh_cycle(
     session: Session,
     schedule: Schedule,
@@ -1876,21 +1840,27 @@ def _refresh_cycle(
     live, un-pinned, un-held instance moves to its slot's plan — exactly once
     its statement has closed, otherwise only past
     ``cycles.should_refresh``'s threshold, so a projection that drifts a
-    little with each charge does not write an audit row every night. A slot
-    the plan now sizes at zero keeps its instance (the user skips it)."""
+    little with each charge does not write an audit row every night. An
+    amount that is what is owed so far moves exactly. A slot the plan now
+    sizes at zero keeps its instance (the user skips it), unless the schedule
+    plans only what is owed (``_drop_unowed``)."""
     moved: list[dict[str, str]] = []
     for tx in _live_instances(session, schedule, lock=True):
         if tx.schedule_pinned_at is not None or tx.occurrence_date is None:
             continue
         new = plan.amount(tx.occurrence_date)
         if not new:
+            _drop_unowed(session, schedule, plan, tx, actor_token_id=actor_token_id)
             continue
         leg = next((p for p in tx.postings if p.account_id == schedule.account_id), None)
         if leg is None:
             continue
         old = Decimal(leg.amount)
-        closed = plan.basis(tx.occurrence_date) == core_cycles.BASIS_STATEMENT_CLOSE
-        if not cycles_service.should_refresh(old, new, closed=closed):
+        exact = plan.basis(tx.occurrence_date) in (
+            core_cycles.BASIS_STATEMENT_CLOSE,
+            core_cycles.BASIS_CYCLE_TO_DATE,
+        )
+        if not cycles_service.should_refresh(old, new, closed=exact):
             continue
         row = occurrences.ensure(session, tx)
         if occurrences.held(row, "amount", old):
@@ -2072,7 +2042,7 @@ def reset_instance(session: Session, *, tx_id: uuid.UUID, token: ApiToken) -> Tr
         )
     closed = sorted(str(p.account.path) for p in tx.postings if p.account.closed_at is not None)
     if closed:
-        raise LedgerError(f"{closed[0]} is closed; reopen it before resetting its instances")
+        raise AccountClosedError(closed[0])
     row = occurrences.remember(session, tx, reason="reset", actor=token.id)
     occurrences.clear(row, "amount")
     occurrences.clear(row, "date")
@@ -2226,8 +2196,9 @@ def instance_basis(
       statement overridden to another amount afterwards lands here too;
     - otherwise the rule's: ``fixed``, or the schedule's estimate basis —
       for a cycle-sized card payment (#674) the slot's ``plan_basis``
-      (``statement_close``, ``cycle_projection``, ``statement_average``,
-      ``same_cycle_last_year``, ``counterparty_balance`` or ``fixed``).
+      (``statement_close``, ``cycle_to_date``, ``cycle_projection``,
+      ``statement_average``, ``same_cycle_last_year``,
+      ``counterparty_balance`` or ``fixed``).
 
     ``tx=None`` is a projected occurrence (no row yet); ``schedule=None`` an
     expected row no schedule owns, whose typed amount is ``fixed``."""
@@ -2566,7 +2537,7 @@ def materialize_schedule(
     session: Session,
     schedule: Schedule,
     *,
-    horizon_days: int = MATERIALIZE_HORIZON_DAYS,
+    horizon_days: int | None = None,
     actor_token_id: uuid.UUID | None = None,
     enter_due: bool = True,
 ) -> int:
@@ -2581,7 +2552,13 @@ def materialize_schedule(
     assert account is not None
     if account.closed_at is not None:
         return 0  # a closed account accepts no new expected instances (DESIGN §3.4)
+    if schedule.counterparty_account_id is not None:
+        other = session.get(Account, schedule.counterparty_account_id)
+        if other is not None and other.closed_at is not None:
+            return 0  # nor does the other side of a transfer
     today = clock.ledger_today()
+    if horizon_days is None:
+        horizon_days = appsettings.effective().schedule_materialize_days
     # A one-time schedule makes its one instance even on a date before today:
     # it waits as a late instance (decision 211). A repeating rule starts today.
     once = core_forecasting.is_once(schedule.rrule)
@@ -2724,6 +2701,45 @@ def materialize_all(session: Session) -> dict[str, int]:
     # Finish taking schedule locks before entry takes the balance watermark.
     due_entries.promote_schedules(session, today=clock.ledger_today())
     return {"instances_created": created}
+
+
+def apply_window(session: Session, *, actor_token_id: uuid.UUID | None) -> dict[str, int]:
+    """After ``schedule_materialize_days`` changes (#1674): fill a longer
+    window now, and release what a shorter one no longer reaches, except an
+    instance a person or a bank row has touched. A released slot comes back
+    when the window reaches it. Nothing due is entered here."""
+    today = clock.ledger_today()
+    end = today + timedelta(days=appsettings.effective().schedule_materialize_days)
+    created = released = 0
+    for schedule in session.scalars(
+        select(Schedule).where(Schedule.status == "active").order_by(Schedule.id)
+    ).all():
+        created += materialize_schedule(
+            session, schedule, actor_token_id=actor_token_id, enter_due=False
+        )
+        for tx in _live_instances(session, schedule, lock=True):
+            if tx.occurrence_date is None or tx.occurrence_date <= end:
+                continue
+            if _untouched(session, tx) and _labels_from_rule(session, schedule, tx):
+                _void_and_release(session, tx, actor_token_id=actor_token_id, reason="window")
+                released += 1
+    return {"instances_created": created, "instances_released": released}
+
+
+def refresh_owed_so_far(session: Session) -> int:
+    """After a bank sync (#1675): payments sized from what a card owes so far
+    follow its new rows at once. Returns the schedules refreshed."""
+    schedules = session.scalars(
+        select(Schedule)
+        .where(
+            Schedule.status == "active",
+            Schedule.payment_amount == core_cycles.PAYMENT_CYCLE_TO_DATE,
+        )
+        .order_by(Schedule.id)
+    ).all()
+    for schedule in schedules:
+        materialize_schedule(session, schedule, enter_due=False)
+    return len(schedules)
 
 
 def materialize_all_job() -> None:
@@ -3369,9 +3385,9 @@ def forecast_items(
     )
     from purser import matching as matching_service
 
-    # Settled pending confirmation (decision 76): an instance whose open
-    # proposal names a live bank row on this account is already in the
-    # opening balance through that row, so it stays out of the line — what
+    # Settled pending confirmation (decision 76): an instance with an open
+    # proposal whose payment has its live bank row on this account is already
+    # in the opening balance through that row, so it stays out of the line — what
     # confirming the match would do — and is counted in coverage instead.
     settled = matching_service.proposed_settlements(
         session, account_id=account.id, expected_ids=[tx.id for tx in rows]
@@ -3482,8 +3498,8 @@ def forecast_items(
             )
         )
     instances = len(items)
-    # Honour the horizon (#235): slots past MATERIALIZE_HORIZON_DAYS have no
-    # rows yet, so the rules are expanded on the fly for them.
+    # Honour the horizon (#235): slots past the window have no rows yet, so
+    # the rules are expanded on the fly for them.
     projected, schedules_active = _projected_items(
         session, account, start=today, end=end, estimates=estimates
     )

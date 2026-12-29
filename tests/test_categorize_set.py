@@ -329,7 +329,7 @@ class TestOneCall:
         assert "split" in reasons["split"]
         assert "transfer" in reasons["transfer"]
         assert by_id[corrected][0]["result"] == "changed"
-        assert "closed" in reasons["closed"]
+        assert reasons["closed"] == "its account is closed (reopen it first)"
         assert "expected" in reasons["expected"]
         assert reasons["unknown"] == "no transaction has this id"
         assert reasons["bad"] == "not a transaction id"
@@ -495,7 +495,7 @@ class TestInvariants:
         until each example's rows exist, then closes): whatever the mix, a
         changed posted row has exactly one reversal and one replacement with
         the new category, a pending row changes in place, unchanged and
-        refused rows keep everything, one audit row per change, postings
+        refused rows keep everything, one audit row per change or confirmation, postings
         balance, and a dry run writes nothing."""
         _close(migrated_engine, OLD_CARD, closed=False)
         rows: list[dict[str, str]] = []
@@ -527,7 +527,15 @@ class TestInvariants:
         assert after["postings"] - before["postings"] == 4 * len(posted_changes)
         # As one edit at a time: a posted row's correction and its two new
         # rows, a pending row's update.
-        assert after["audit"] - before["audit"] == 2 * len(posted_changes) + len(changed)
+        # A category confirmed is recorded, and no row is written for it.
+        confirmed = [
+            r
+            for r in out["results"]
+            if r["result"] == "unchanged" and shapes[r["transaction_id"]][1] != UNCATEGORIZED
+        ]
+        assert after["audit"] - before["audit"] == 2 * len(posted_changes) + len(
+            [*changed, *confirmed]
+        )
         for row, result in zip(rows, out["results"], strict=True):
             tx_id = row["transaction_id"]
             if tx_id not in shapes:

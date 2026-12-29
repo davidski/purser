@@ -704,7 +704,13 @@ class TestPromoteOnReimport:
             migrated_engine, _flat_hash("Checking", date(2024, 3, 8), "-1200.00", CHECK_DESCRIPTION)
         )
         (after,) = _audit_afters(migrated_engine, "transaction.posted", check)
-        assert after == {"status": "posted", "reason": "cleared_in_file", "source": "qif.import"}
+        checking = next(a for a in client.get("/accounts").json() if a["path"] == "assets.checking")
+        assert after == {
+            "status": "posted",
+            "reason": "cleared_in_file",
+            "source": "qif.import",
+            "marked_cleared": [checking["id"]],
+        }
         assert _event_count(migrated_engine, "transaction.posted", check) == 1
 
         # Posted now: the next re-import dedups it like any posted row.

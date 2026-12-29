@@ -98,7 +98,7 @@ Docker already works, and it stops with instructions if Docker Desktop or
 OrbStack is installed but not running:
 
 ```bash
-curl -fsSLO https://raw.githubusercontent.com/mlamoure/purser/v2026.12.9/scripts/install-docker-macos.sh
+curl -fsSLO https://raw.githubusercontent.com/mlamoure/purser/v2027.1.0/scripts/install-docker-macos.sh
 bash install-docker-macos.sh
 ```
 
@@ -131,17 +131,17 @@ into it:
 
 ```bash
 mkdir purser && cd purser
-curl -fsSLO https://raw.githubusercontent.com/mlamoure/purser/v2026.12.9/docker-compose.yml
-grep -c 'image: ghcr.io/mlamoure/purser:v2026.12.9' docker-compose.yml
+curl -fsSLO https://raw.githubusercontent.com/mlamoure/purser/v2027.1.0/docker-compose.yml
+grep -c 'image: ghcr.io/mlamoure/purser:v2027.1.0' docker-compose.yml
 ```
 
 If `mkdir` reports that `purser` already exists, stop and ask the human: it may
 hold an earlier installation and its key. The last command must print `1`.
 Every later command runs in this `purser` directory.
 
-This page installs the latest release, 2026.12.9. Each release has its own
+This page installs the latest release, 2027.1.0. Each release has its own
 compose file at the same address under its own tag (`vYYYY.M.PATCH`), and that
-file names the matching image, here `ghcr.io/mlamoure/purser:v2026.12.9`,
+file names the matching image, here `ghcr.io/mlamoure/purser:v2027.1.0`,
 published for linux/amd64 and linux/arm64.
 
 ## 3. Pull the images
@@ -375,11 +375,10 @@ from the vendor's servers.
 
 If the Purser tools are missing, the client has not loaded the server: check
 its list (`claude mcp list`, `codex mcp list`, `gemini mcp list`) and restart
-it. If you hold the token, you can check the endpoint directly. The trailing
-slash matters for `curl`: `/mcp` answers with a redirect to `/mcp/`.
+it. If you hold the token, you can check the endpoint directly.
 
 ```bash
-curl -s -X POST http://localhost:8000/mcp/ \
+curl -s -X POST http://localhost:8000/mcp \
   -H "Authorization: Bearer $PURSER_TOKEN" \
   -H 'Content-Type: application/json' \
   -H 'Accept: application/json, text/event-stream' \
@@ -454,8 +453,9 @@ Recommend an app for the computer the person uses each day, which may
 differ from the server. On Linux, offer the [Purser for Linux
 app and pairing instructions](../../how-to/clients/). Let the person
 verify the server and sign in themselves. On a Mac, recommend the web app
-and mention that Purser for Mac is coming soon. Everyone can keep using
-the web app at the address from step 6.
+and mention that Purser for Mac is in beta: the person can download it
+from its [GitHub releases](https://github.com/mlamoure/purser-desktop-mac/releases).
+Everyone can keep using the web app at the address from step 6.
 
 - **Live bank data**: if SimpleFIN was skipped, the human connects it later
   under **Settings**, then **Connections**, by pasting a setup token there. Details:
@@ -700,6 +700,5 @@ Read the application log with `docker compose logs purser --tail 50`.
 | `/mcp` returns 421 `misdirected request` | The request's host is not `localhost`, the host in `PURSER_PUBLIC_URL` or a name in `PURSER_ALLOWED_HOSTS`. The answer names the address that works. | Connect to that address, or add the name to `PURSER_ALLOWED_HOSTS` in `.env` and run `docker compose up -d`; see [Use Purser from another machine on the home network](#use-purser-from-another-machine-on-the-home-network). |
 | The container restarts and the log shows `error: PURSER_ALLOWED_HOSTS:` | An entry in `.env` is not an exact host name or IP address (a wildcard, `http://`, a path or a typo). The line names the entry. | Correct or remove that entry, then `docker compose up -d`. |
 | The address works on the Docker host but not from another machine | Purser still listens on `127.0.0.1` only, or a firewall blocks the port. | Follow the home-network section; then ask the human to allow the port in the host's firewall. |
-| `curl` to `/mcp` returns 307 | The bare path redirects to `/mcp/`. | Use `/mcp/` with `curl`; MCP clients follow the redirect. |
 | A write tool is refused for scope | The token lacks `write`. | Ask the human for a `read + write` token. |
 | In step 9 `set_starting_balance` is refused | The bank's balance is stale (`stale_balance`), or the bank reported no balance Purser can use for the account. The message names which. | Tell the human the account and the reason. A stale balance needs a sync first; do not work a starting balance out yourself or use `reconcile_account` for it. |

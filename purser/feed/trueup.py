@@ -114,10 +114,6 @@ class Outcome:
         if self.held_for_split_entries is not None:
             out["held_for_split_entries"] = str(self.held_for_split_entries)
             out["split_entries"] = self.split_entries
-            # Decision 180's keys, kept for one release (#1042 A11): the same
-            # amount, now held for waiting entries rather than open cards.
-            out["held_for_split_cards"] = str(self.held_for_split_entries)
-            out["split_cards"] = self.split_entries
         return out
 
 
@@ -379,9 +375,6 @@ def true_up(
     if held_back:
         facts["held_for_split_entries"] = str(held_back)
         facts["split_entries"] = waiting
-        # Decision 180's keys, kept for one release (#1042 A11).
-        facts["held_for_split_cards"] = str(held_back)
-        facts["split_cards"] = waiting
     suspects = suspect_sign(session, account=account, raw_fetch=raw_fetch, difference=difference)
     if suspects:
         # A hint, never a gate (#638): the adjustment still posts.

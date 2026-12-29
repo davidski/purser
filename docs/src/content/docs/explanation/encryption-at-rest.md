@@ -6,9 +6,7 @@ description: What Purser encrypts in its database, what it leaves readable and w
 Purser encrypts the identifying parts of your financial data inside its
 database, with a key that never enters the database. This page explains what
 is encrypted, what is not and why, and what that means for anyone holding a
-copy of the database. The authoritative specification is
-[`DESIGN.md`](https://github.com/mlamoure/purser/blob/main/DESIGN.md)
-section 9.
+copy of the database.
 
 ## The key
 

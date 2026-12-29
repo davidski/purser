@@ -134,7 +134,6 @@ class TestStart:
 
         monkeypatch.setattr("purser.scheduler.build_scheduler", no_scheduler)
         monkeypatch.setattr(cli, "_run_migrations_checked", lambda: None)
-        monkeypatch.setattr(cli, "_convert_split_backing", lambda: None)
         monkeypatch.setattr(cli, "configure_logging", lambda _level: None)
         monkeypatch.setattr(cli.time, "sleep", stop)
         _inert(monkeypatch)

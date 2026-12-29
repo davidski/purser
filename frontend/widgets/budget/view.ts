@@ -67,7 +67,15 @@ const STATE_TEXT: Record<string, string> = {
   above_plan: "above plan",
 };
 
-export function lineRow(line: BudgetStatusLine, share: number | null): HTMLElement {
+/** What the server calls a line, or its category's last part, which is
+ * what an inline row without a name is called. */
+function lineName(line: { category: string; name?: string }): string {
+  return line.name ?? pathLabel(line.category);
+}
+
+/** ``names``: the shown lines' names by category, for the line a carve-out
+ * was taken from. */
+export function lineRow(line: BudgetStatusLine, share: number | null, names: Map<string, string>): HTMLElement {
   const actual = num(line.actual);
   const scheduled = line.scheduled_remaining ? num(line.scheduled_remaining) : 0;
   const budget = line.budget !== undefined ? num(line.budget) : null;
@@ -100,7 +108,7 @@ export function lineRow(line: BudgetStatusLine, share: number | null): HTMLEleme
     {
       class: "budget-bar",
       role: "img",
-      "aria-label": `${pathLabel(line.category)}: ${figures}${badge ? `, ${STATE_TEXT[line.state]}` : ""}`,
+      "aria-label": `${lineName(line)}: ${figures}${badge ? `, ${STATE_TEXT[line.state]}` : ""}`,
       style: "position:relative;height:10px;margin-top:4px;",
     },
     budget !== null
@@ -134,7 +142,7 @@ export function lineRow(line: BudgetStatusLine, share: number | null): HTMLEleme
   );
 
   const detail: string[] = [];
-  if (line.carved_from) detail.push(`apart from ${pathLabel(line.carved_from)}`);
+  if (line.carved_from) detail.push(`apart from ${names.get(line.carved_from) ?? pathLabel(line.carved_from)}`);
   if (line.covered_from) detail.push(`counts from ${line.covered_from}`);
   if (scheduled > 0) detail.push(`${money(line.scheduled_remaining)} scheduled`);
   if (line.left !== undefined) {
@@ -150,7 +158,7 @@ export function lineRow(line: BudgetStatusLine, share: number | null): HTMLEleme
       h(
         "span",
         { style: "font-weight:500;display:flex;gap:6px;align-items:baseline;" },
-        pathLabel(line.category),
+        lineName(line),
         income ? h("span", { style: "font-size:12px;color:var(--text-muted);font-weight:400;" }, "income") : null,
         badge,
       ),
@@ -163,13 +171,18 @@ export function lineRow(line: BudgetStatusLine, share: number | null): HTMLEleme
   );
 }
 
-function section(title: string, lines: BudgetStatusLine[], share: number | null): HTMLElement | null {
+function section(
+  title: string,
+  lines: BudgetStatusLine[],
+  share: number | null,
+  names: Map<string, string>,
+): HTMLElement | null {
   if (!lines.length) return null;
   return h(
     "div",
     { style: "margin-top:14px;" },
     h("p", { style: "font-size:12px;color:var(--text-muted);margin:0 0 8px;text-transform:uppercase;letter-spacing:0.04em;" }, title),
-    ...lines.map((line) => lineRow(line, share)),
+    ...lines.map((line) => lineRow(line, share, names)),
   );
 }
 
@@ -285,12 +298,13 @@ export function render(data: BudgetStatusResult, host: WidgetHost, complete = fa
       : null,
   );
 
+  const names = new Map([...data.lines, ...data.yearly_lines].map((line) => [line.category, lineName(line)]));
   const card = h(
     "div",
     { class: "card" },
     header,
-    section(data.view === "month" ? "Monthly" : "Lines", data.lines, groupShare(data, false)),
-    section("Yearly · year to date", data.yearly_lines, groupShare(data, true)),
+    section(data.view === "month" ? "Monthly" : "Lines", data.lines, groupShare(data, false), names),
+    section("Yearly · year to date", data.yearly_lines, groupShare(data, true), names),
   );
   if (!data.lines.length && !data.yearly_lines.length) {
     card.append(h("p", { style: "font-size:13px;color:var(--text-muted);margin:12px 0 0;" }, "No lines in this budget for the period."));
@@ -303,7 +317,7 @@ export function render(data: BudgetStatusResult, host: WidgetHost, complete = fa
   if (data.covering_line) {
     const c = data.covering_line;
     notes.push(
-      `Inside the ${pathLabel(c.category)} line: ${money(c.actual)} here, ${money(c.line_actual)}${
+      `Inside the ${lineName(c)} line: ${money(c.actual)} here, ${money(c.line_actual)}${
         c.budget !== undefined ? ` of ${money(c.budget)}` : ""
       } for the whole line.`,
     );

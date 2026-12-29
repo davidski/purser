@@ -16,7 +16,6 @@ from sqlalchemy.pool import NullPool
 from purser import crypto
 from purser.config import get_settings
 from purser.config_secrets import SecretFileError
-from purser.decimals import json_default
 from purser.logging import configure_logging, get_logger
 
 # pretty_exceptions_show_locals=False whatever typer's default: a traceback
@@ -163,17 +162,6 @@ def _alembic_config() -> Any:
     return cfg
 
 
-def upgrade_in_transaction(connection: Any) -> None:
-    """Every migration to head on ``connection`` inside its open transaction,
-    which the caller rolls back: ``purser merges preflight`` on a database
-    not yet upgraded (Postgres DDL is transactional)."""
-    from alembic import command
-
-    cfg = _alembic_config()
-    cfg.attributes["connection"] = connection
-    command.upgrade(cfg, "head")
-
-
 def run_migrations(database_url: str | None = None) -> None:
     """Upgrade the database to head under the migration lock, then check the
     encryption canary. ``database_url`` defaults to PURSER_DATABASE_URL.
@@ -222,16 +210,6 @@ def _run_migrations_checked() -> None:
         raise typer.Exit(1) from exc
 
 
-def _convert_split_backing() -> None:
-    """Split lines still backed the old way become merges (#1042, A9): after
-    the migrations, before serving, so nothing reads them half-converted.
-    Never stops the start: a failure leaves the lines as they were (logged;
-    the next start tries again)."""
-    from purser import merges
-
-    merges.convert_pending()
-
-
 @app.command()
 def keygen() -> None:
     """Print a fresh Fernet key for PURSER_ENCRYPTION_KEY (or its key file)."""
@@ -269,7 +247,6 @@ def serve() -> None:
         raise typer.Exit(1)
     _run_migrations_checked()
     log.info("migrations applied")
-    _convert_split_backing()
     # First-run setup needs the code this prints (issue #657, decision 157):
     # one log line, at every start, until the first administrator exists.
     from purser.admin import setup_code
@@ -487,7 +464,6 @@ def worker() -> None:
     settings = get_settings()
     configure_logging(settings.log_level)
     _run_migrations_checked()
-    _convert_split_backing()
 
     if settings.inert:
         # A copy started inert (#813, decision 200) runs no job. The worker
@@ -515,6 +491,12 @@ def worker() -> None:
 @app.command("reset-password")
 def reset_password(
     email: Annotated[str, typer.Argument(help="The email of the user who forgot the password.")],
+    enable: Annotated[
+        bool,
+        typer.Option(
+            "--enable", help="Enable the person first, if an administrator disabled them."
+        ),
+    ] = False,
 ) -> None:
     """End this user's password and print a one-time code to choose a new one.
 
@@ -531,6 +513,11 @@ def reset_password(
     Run the command again to replace a code that expired or got lost. While a
     code from this command is outstanding, Purser's web app and API cannot
     replace it, whoever asks (#870).
+
+    A person an administrator disabled gets no code, and nothing changes. With
+    `--enable` the command enables them (audited as `user.enable`) and prints
+    the code; for someone who signs in only through SSO it prints none. Their
+    old API tokens stay revoked (#1711).
     """
     _require_encryption_key()
     configure_logging(get_settings().log_level, stderr=True)
@@ -538,7 +525,7 @@ def reset_password(
 
     from purser.admin.password import reset_password_command
 
-    raise typer.Exit(reset_password_command(email))
+    raise typer.Exit(reset_password_command(email, enable=enable))
 
 
 @app.command("import-quicken")
@@ -664,7 +651,7 @@ def move_opening_balances(
 
 @admin_app.command("purge-feed-rows")
 def purge_feed_rows(
-    ref: str = typer.Argument(..., help="Account path or UUID whose feed rows to purge."),
+    ref: str = typer.Argument(..., help="Account path or UUID whose bank transactions to purge."),
     since: str | None = typer.Option(
         None, "--since", help="Only purge rows dated on/after this ISO date."
     ),
@@ -674,7 +661,7 @@ def purge_feed_rows(
     include_corrections: bool = typer.Option(
         False,
         "--include-corrections",
-        help="Purge each corrected feed row's whole correction chain (refused without it).",
+        help="Purge each corrected bank transaction's whole correction chain (refused without it).",
     ),
     keep_earlier_feeds: bool = typer.Option(
         False,
@@ -781,38 +768,6 @@ def rederive_feed_basis(
     feed_basis.run(ref, execute=yes)
 
 
-merges_app = typer.Typer(
-    help="Split entries matched to bank rows (#1042): the upgrade's conversion of split backing.",
-    pretty_exceptions_show_locals=False,
-)
-app.add_typer(merges_app, name="merges")
-
-
-@merges_app.command("preflight")
-def merges_preflight() -> None:
-    """Report what the upgrade to merges does to this database's backed split
-    lines, before upgrading: run it with the new image against the database
-    as it is. It converts for real inside a transaction and rolls it back,
-    so the counts are exactly what the upgrade will do; lines it cannot
-    convert are listed as kept, with the reason (closed_account,
-    backing_changed, error). On an upgraded database it reports the lines
-    still in the old model. Changes nothing; never migrates. This command may
-    be removed in a later release."""
-    _require_encryption_key()
-    configure_logging(get_settings().log_level, stderr=True)
-    import json
-
-    from purser import merges
-    from purser.db import get_sessionmaker
-
-    with get_sessionmaker()() as session:
-        try:
-            report = merges.preflight(session, upgrade=upgrade_in_transaction)
-        finally:
-            session.rollback()
-    typer.echo(json.dumps(report, indent=2, default=json_default))
-
-
 @admin_app.command("purge-retired-rows")
 def purge_retired_rows(
     ref: Annotated[
@@ -856,7 +811,7 @@ def purge_retired_rows(
         typer.Option(
             "--unlink",
             help="Undo links to rows outside the selection instead of refusing: restore "
-            "rows merged into removed transfers, revert transfers that absorbed selected "
+            "rows linked into removed transfers, revert transfers that absorbed selected "
             "rows to the rows they were made from, release matched bills.",
         ),
     ] = False,

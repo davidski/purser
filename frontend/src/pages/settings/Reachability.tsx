@@ -47,6 +47,24 @@ function proxyUntold(net: Network, origin: string): boolean {
   );
 }
 
+/** The person put this address's name in PURSER_ALLOWED_HOSTS, beside a main
+ * address with another host: a second address on purpose, not a move left half
+ * done (#1813). Ports are ignored, as the MCP endpoint ignores them. The main
+ * address's own host is no second address, though the list may name it too.
+ * Read from the browser's address, which only the page knows: a proxy may
+ * pass on another Host. */
+function additionalAddress(net: Network, origin: string): boolean {
+  try {
+    const host = new URL(origin).hostname;
+    return (
+      host !== new URL(net.public_url).hostname &&
+      net.allowed_hosts.some((name) => hostOf(name) === host)
+    );
+  } catch {
+    return false;
+  }
+}
+
 const Code = ({ children }: { children: string }) => (
   <code className="break-all rounded bg-muted px-1 py-0.5 font-mono text-xs">{children}</code>
 );
@@ -271,6 +289,22 @@ function ProxyUntold({ net, origin }: { net: Network; origin: string }) {
   );
 }
 
+/** Open through a proxy at a second address the person allowed (#1813): which
+ * address is the main one, and no advice to change it. */
+function AdditionalAddress({ net, origin }: { net: Network; origin: string }) {
+  return (
+    <div className="space-y-2">
+      <p>
+        You are using Purser at <Code>{origin}</Code>, an additional address this installation
+        allows. Its main address is <Code>{net.public_url}</Code>: links and connection steps name
+        the main address. Change <Code>PURSER_PUBLIC_URL</Code> only if you are moving Purser to
+        this address.
+      </p>
+      <ForwardedFix net={net} />
+    </div>
+  );
+}
+
 /** With a proxy configured: what Purser can check about it from here. */
 function ProxyChecks({ net }: { net: Network }) {
   if (net.reach !== "reverse_proxy") return null;
@@ -333,9 +367,12 @@ function ToChange({ net }: { net: Network }) {
 
 /** What stops an agent from connecting, or a proxy setup left half done. */
 function Alerts({ net, origin }: { net: Network; origin: string }) {
-  if (proxyUntold(net, origin)) return <ProxyUntold net={net} origin={origin} />;
+  const untold = proxyUntold(net, origin);
+  const additional = untold && additionalAddress(net, origin);
+  if (untold && !additional) return <ProxyUntold net={net} origin={origin} />;
   return (
     <>
+      {additional && <AdditionalAddress net={net} origin={origin} />}
       <Problems net={net} />
       <Mismatch net={net} />
     </>

@@ -17,7 +17,10 @@ match window (``appsettings.entry_match_days``, decision 222) plus
 edge still settles it, but it reaches the feed after its own date and matching
 runs once a day. An entry dated after the day it was entered (a one-off bill
 recorded ahead) is late from the day after its date, as every other expected
-row is. ``is_late`` and ``late_clause`` are that one rule, in Python and in
+row is. One on an account no bank feeds, or on a loan or property, is never
+late, whichever way it was entered: no bank row has to come, so the entry is
+the record (decisions 461 and 469).
+``is_late`` and ``late_clause`` are that one rule, in Python and in
 SQL; the late-bills count, the Needs attention list and the ``bill.late``
 event all read it. A late row is one of two things in Needs attention
 (#1188, decision 232, ``purser.expected``): an entry entered after the fact
@@ -43,15 +46,16 @@ joins it by the waiting-side rule (decision 196).
 import uuid
 from collections.abc import Collection, Iterator
 from datetime import date as date_type
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import ColumnElement, Date, and_, cast, func, not_, or_, select
+from sqlalchemy import ColumnElement, Date, Select, and_, cast, delete, func, not_, or_, select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session, selectinload
 
 from purser import appsettings, audit, clock
 from purser.db import id_in
-from purser.models import Account, ApiToken, AuditLog, Posting, Transaction
+from purser.models import Account, ApiToken, AuditLog, CategoryChoice, Posting, Transaction
 
 if TYPE_CHECKING:
     from purser.models import Match
@@ -173,11 +177,45 @@ def waits_for_the_bank(tx: Transaction) -> bool:
     return is_hand_entry(tx) and tx.date <= entered_on(tx)
 
 
+def _no_bank_row_comes(tx: Transaction) -> bool:
+    """A transaction or transfer a person or an agent entered where no bank
+    feed sends a row for it (``sends_own_rows``): the entry is the record
+    (decisions 461 and 469). A split is on the account it splits; a transfer
+    is on both of its accounts."""
+    return entered_by_hand(tx) and not any(
+        sends_own_rows(p.account)
+        for p in tx.postings
+        if tx.split_account_id is None or p.account_id == tx.split_account_id
+    )
+
+
+def _no_bank_row_comes_clause() -> ColumnElement[bool]:
+    """``_no_bank_row_comes`` as a WHERE clause on ``Transaction``."""
+    fed = (
+        select(Posting.id)
+        .join(Account, Account.id == Posting.account_id)
+        .where(
+            Posting.transaction_id == Transaction.id,
+            sends_own_rows_clause(),
+            or_(
+                Transaction.split_account_id.is_(None),
+                Posting.account_id == Transaction.split_account_id,
+            ),
+        )
+        .correlate(Transaction)
+        .exists()
+    )
+    return and_(Transaction.schedule_id.is_(None), Transaction.origin.in_(HAND_ENTRY_ORIGINS), ~fed)
+
+
 def is_late(tx: Transaction, today: date_type) -> bool:
     """Whether an open expected row is late on ``today``: a manual transaction
     entered after the fact once its date is more than the grace further
-    back, any other row from the day after its date. Whether a proposal
-    holds it is the caller's question."""
+    back, any other row from the day after its date. One no bank row can come
+    for is never late (``_no_bank_row_comes``). Whether a proposal holds it
+    is the caller's question."""
+    if _no_bank_row_comes(tx):
+        return False
     grace = grace_days() if waits_for_the_bank(tx) else 0
     return (today - tx.date).days > grace
 
@@ -199,9 +237,12 @@ def waits_clause() -> ColumnElement[bool]:
 def late_clause(today: date_type) -> ColumnElement[bool]:
     """``is_late`` as a WHERE clause on ``Transaction``."""
     waits = waits_clause()
-    return or_(
-        and_(not_(waits), Transaction.date < today),
-        and_(waits, Transaction.date < today - timedelta(days=grace_days())),
+    return and_(
+        or_(
+            and_(not_(waits), Transaction.date < today),
+            and_(waits, Transaction.date < today - timedelta(days=grace_days())),
+        ),
+        ~_no_bank_row_comes_clause(),
     )
 
 
@@ -215,11 +256,21 @@ def sends_own_rows(account: Account) -> bool:
     row: it has a feed and is not a loan or property, whose register follows
     the balance its feed reports (decisions 190 and 406). A transfer's side
     there never waits, as on an account with no feed (#1299): the other
-    account's bank row is the whole transfer. A split entry there never
-    waits either. A lender's row of exactly that amount still joins."""
+    account's bank row is the whole transfer. A split entry, a manual
+    transaction and an entered occurrence there never wait either (decision
+    469). A lender's row of exactly that amount still settles any of them."""
     from purser import assets
 
     return account.connection_id is not None and account.type not in assets.VALUE_CHANGE_TYPES
+
+
+def sends_own_rows_clause() -> ColumnElement[bool]:
+    """``sends_own_rows`` as a WHERE clause on ``Account``."""
+    from purser import assets
+
+    return and_(
+        Account.connection_id.is_not(None), Account.type.not_in(sorted(assets.VALUE_CHANGE_TYPES))
+    )
 
 
 def feed_on_one_side(first: Account, second: Account) -> bool:
@@ -243,9 +294,9 @@ def one_sided_transfer_refusal(
         return None
     fed = from_account if sends_own_rows(from_account) else to_account
     return (
-        f"Only {fed.name}'s bank sends a row for this transfer, so this can't wait for the "
-        f"bank. Record it as pending: it counts on both accounts now, and the bank's row on "
-        f"{fed.name} joins it when it arrives."
+        f"Only {fed.name}'s bank sends a transaction for this transfer, so this can't wait for the "
+        f"bank. Record it as pending: it counts on both accounts now, and the bank's transaction "
+        f"on {fed.name} joins it when it arrives."
     )
 
 
@@ -313,12 +364,15 @@ def category_chosen_by_person(session: Session, row: Transaction) -> bool:
     choice on the pending row it posted from), rather than one a rule, payee
     memory or the AI classifier set, or none at all.
 
-    Read from the row's own history, newest first: a ``transaction.categorize``
-    audit is automation (source rule, deterministic or ai) unless its source
-    is a manual transaction or a person (``PERSON_SOURCES``); an edit
-    (``_EDITS_IN_PLACE`` of this row, ``_EDITS_BY_REPLACEMENT`` that wrote it)
-    is a person's choice when it changed the category leg, or named the
-    category the row already had: a confirmation. Nothing else chooses a
+    A choice recorded for the transaction decides first, while its category is
+    the row's (``current_choice``): it stands whatever was undone, corrected or
+    pruned since. Without one the row's own history is read, newest first: a
+    ``transaction.categorize`` audit is automation (source rule, deterministic
+    or ai) unless its source is a manual transaction or a person
+    (``PERSON_SOURCES``); an edit (``_EDITS_IN_PLACE`` of this row,
+    ``_EDITS_BY_REPLACEMENT`` that wrote it) is a person's choice when it
+    changed the category leg, or named the category the row already had: a
+    confirmation. Nothing else chooses a
     category: any other row a write left (an undone edit, a restored void, an
     unlinked original's clone) has the category of an earlier row of its bank
     line, so the walk goes on to the nearest earlier row with that category
@@ -337,6 +391,116 @@ def is_categorized(row: Transaction) -> bool:
     return legs is not None and legs[1].account.path not in UNCATEGORIZED_PATHS
 
 
+def current_choice() -> Select[datetime]:
+    """SQL: when a person or an agent chose the category the enclosing query's
+    ``transactions`` row has now (#1611); no row when none is recorded, or the
+    row's category is another one since. THE one reading of
+    ``category_choices``: every reader takes ``.exists()`` or the time."""
+    return (
+        select(CategoryChoice.chosen_at)
+        .where(
+            CategoryChoice.stable_id == Transaction.stable_id,
+            select(Posting.id)
+            .where(
+                Posting.transaction_id == Transaction.id,
+                Posting.account_id == CategoryChoice.category_id,
+            )
+            .correlate(Transaction, CategoryChoice)
+            .exists(),
+        )
+        .correlate(Transaction)
+    )
+
+
+def chosen_ids(session: Session, rows: Collection[Transaction]) -> set[uuid.UUID]:
+    """The ``rows`` whose category is a recorded choice (``current_choice``)."""
+    if not rows:
+        return set()
+    return set(
+        session.scalars(
+            select(Transaction.id).where(
+                id_in(Transaction.id, [row.id for row in rows]), current_choice().exists()
+            )
+        )
+    )
+
+
+def keep_choice(session: Session, row: Transaction, category: Account) -> None:
+    """``category`` is the one a person or an agent chose for ``row``: the
+    latest choice replaces an earlier one, and choosing Uncategorized takes it
+    back. The caller audits the change that carries it."""
+    _keep_choices(session, {row.stable_id: category})
+
+
+def _keep_choices(session: Session, chosen: dict[uuid.UUID, Account]) -> None:
+    from purser.categorize import UNCATEGORIZED_PATHS
+
+    kept = {key: c.id for key, c in chosen.items() if c.path not in UNCATEGORIZED_PATHS}
+    if dropped := chosen.keys() - kept.keys():
+        session.execute(delete(CategoryChoice).where(id_in(CategoryChoice.stable_id, dropped)))
+    if not kept:
+        return
+    stmt = pg_insert(CategoryChoice).values(
+        [{"stable_id": key, "category_id": category_id} for key, category_id in kept.items()]
+    )
+    session.execute(
+        stmt.on_conflict_do_update(
+            index_elements=[CategoryChoice.stable_id],
+            set_={"category_id": stmt.excluded.category_id, "chosen_at": func.now()},
+        )
+    )
+
+
+def confirm_choices(
+    session: Session,
+    rows: Collection[Transaction],
+    *,
+    token: ApiToken,
+    suggestion_id: uuid.UUID | None = None,
+) -> None:
+    """A person or an agent named the category each of ``rows`` already has:
+    recorded as their choice, with an audit row, and the ledger row is left as
+    it is (#1611). The caller holds the rows' locks. Nothing is written for an
+    uncategorized row or a choice already recorded."""
+    already = chosen_ids(session, rows)
+    confirmed = {
+        row: legs[1].account
+        for row in rows
+        if row.id not in already
+        and is_categorized(row)
+        and (legs := flat_category(row)) is not None
+    }
+    _keep_choices(session, {row.stable_id: category for row, category in confirmed.items()})
+    for row, category in confirmed.items():
+        audit.record(
+            session,
+            actor_token_id=token.id,
+            action="transaction.categorize",
+            entity_type="transaction",
+            entity_id=row.id,
+            before={"category": category.path},
+            after={
+                "category": category.path,
+                "provenance_only": True,
+                "source": SOURCE_PERSON,
+                **({"suggestion_id": str(suggestion_id)} if suggestion_id else {}),
+            },
+        )
+
+
+def forget_choices(session: Session, stable_ids: Collection[uuid.UUID]) -> None:
+    """After a guarded purge: the choices no surviving row carries go with the
+    rows, as their memos do (``memos.forget``)."""
+    session.execute(
+        delete(CategoryChoice).where(
+            id_in(CategoryChoice.stable_id, set(stable_ids)),
+            ~select(Transaction.id)
+            .where(Transaction.stable_id == CategoryChoice.stable_id)
+            .exists(),
+        )
+    )
+
+
 def _category_choice(session: Session, row: Transaction) -> tuple[str | None, AuditLog | None]:
     """:func:`_category_choices` for one row."""
     return _category_choices(session, [row])[row.id]
@@ -346,11 +510,11 @@ def _category_choices(
     session: Session, rows: Collection[Transaction]
 ) -> dict[uuid.UUID, tuple[str | None, AuditLog | None]]:
     """``category_chosen_by_person``'s reading of each row, with what decided
-    it: the kind — ``hand_entry``, ``person`` (an audit shows a person's or an
-    agent's choice), ``kept`` (no record left, and the row is no rule's), or
-    None (automation, or no category) — and the deciding audit entry. The
-    rows' bank lines are walked back together, a fixed number of reads per
-    hop."""
+    it: the kind — ``hand_entry``, ``person`` (a recorded choice, or an audit
+    shows a person's or an agent's), ``kept`` (no record left, and the row is
+    no rule's), or None (automation, or no category) — and the deciding audit
+    entry, None when it was pruned. The rows' bank lines are walked back
+    together, a fixed number of reads per hop."""
     out: dict[uuid.UUID, tuple[str | None, AuditLog | None]] = {}
     origins: dict[uuid.UUID, str] = {}
     category: dict[uuid.UUID, uuid.UUID] = {}
@@ -361,7 +525,8 @@ def _category_choices(
         else:
             origins[row.id] = row.origin
             category[row.id] = legs[1].account_id
-    current = {row_id: row_id for row_id in origins}
+    out.update(_recorded_choices(session, origins))
+    current = {row_id: row_id for row_id in origins if row_id not in out}
     # The rows on the walk that have the category in question: the only ones
     # whose history says how it was chosen.
     has_it = set(current)
@@ -396,12 +561,53 @@ def _category_choices(
     return out
 
 
+def _recorded_choices(
+    session: Session, ids: Collection[uuid.UUID]
+) -> dict[uuid.UUID, tuple[str | None, AuditLog | None]]:
+    """The rows of ``ids`` with a recorded choice (``current_choice``), with
+    the audit entry written with it: on any revision of the transaction, since
+    an Undo steps past the one it was made on. The two share the writing
+    transaction's time."""
+    if not ids:
+        return {}
+    chosen = {
+        row_id: (stable_id, at)
+        for row_id, stable_id, at in session.execute(
+            select(Transaction.id, Transaction.stable_id, current_choice().scalar_subquery()).where(
+                id_in(Transaction.id, ids), current_choice().exists()
+            )
+        )
+    }
+    if not chosen:
+        return {}
+    times = dict(chosen.values())
+    revisions = dict(
+        session.execute(
+            select(Transaction.id, Transaction.stable_id).where(id_in(Transaction.stable_id, times))
+        ).all()
+    )
+    records = _choice_records(session, revisions, at=set(times.values()))
+    entries: dict[uuid.UUID, AuditLog] = {}
+    for revision, stable_id in revisions.items():
+        decided = _read_choice([e for e in records[revision] if e.at == times[stable_id]])
+        if decided is not None and decided[0] == SOURCE_PERSON:
+            entries[stable_id] = decided[1]
+    return {
+        row_id: (SOURCE_PERSON, entries.get(stable_id))
+        for row_id, (stable_id, _at) in chosen.items()
+    }
+
+
 def _choice_records(
-    session: Session, ids: Collection[uuid.UUID], *, also: Collection[str] = ()
+    session: Session,
+    ids: Collection[uuid.UUID],
+    *,
+    also: Collection[str] = (),
+    at: Collection[datetime] | None = None,
 ) -> dict[uuid.UUID, list[AuditLog]]:
     """``{row: the audits that may show who chose its category}``, latest
     first: those on the row, and the ones that wrote it as a replacement.
-    ``also``: further actions to read."""
+    ``also``: further actions to read. ``at``: only those written then."""
     on_row = ("transaction.categorize", *_EDITS_IN_PLACE, *also)
     wrote_row = ("transaction.categorize", *_EDITS_BY_REPLACEMENT, *_GIVES_BACK, *also)
     out: dict[uuid.UUID, list[AuditLog]] = {row_id: [] for row_id in ids}
@@ -419,7 +625,8 @@ def _choice_records(
                     AuditLog.action.in_(on_row),
                 ),
                 and_(id_in(AuditLog.replacement_id, ids), AuditLog.action.in_(wrote_row)),
-            )
+            ),
+            *([AuditLog.at.in_(at)] if at is not None else []),
         )
         .order_by(*audit.latest_first())
     ).scalars():
@@ -502,8 +709,9 @@ def line_history(
 def recorded_sources(session: Session, rows: Collection[Transaction]) -> dict[uuid.UUID, str]:
     """``{row: the source recorded with the choice of its category}``, for
     the rows that have one: ``category_source`` without the readings no
-    record states (a person's edit of a posted row, a row with no record)."""
-    out = {}
+    record states (a reviewed edit of a posted row, a row with no record). A
+    choice of its own record (``current_choice``) is a person's."""
+    out = dict.fromkeys(chosen_ids(session, rows), SOURCE_PERSON)
     for row_id, (_kind, entry) in _category_choices(session, rows).items():
         source = (((entry.before_after if entry else None) or {}).get("after") or {}).get("source")
         if source:

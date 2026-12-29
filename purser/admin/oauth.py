@@ -32,7 +32,7 @@ from sqlalchemy.orm import Session
 
 import purser
 from purser import audit, crypto, network
-from purser.admin import grants
+from purser.admin import grants, service
 from purser.admin.auth import SESSION_COOKIE, CurrentToken, require_browser_grant
 from purser.config import get_settings
 from purser.db import DbSession
@@ -42,11 +42,9 @@ from purser.models import ApiToken, OAuthGrant, User
 # The oldest client release this server accepts (#1329 section 4): each
 # client release supports the current server release, and the server also
 # accepts the previous release's clients. The release bump sets it to the
-# newest earlier release that had a client (2026.12.7 had none; 2026.12.9
-# changes nothing on the server, so it keeps 2026.12.8's window). A client
-# reads it from discovery and says plainly which side needs an update; the
-# server does not enforce it.
-OLDEST_CLIENT_VERSION = "2026.12.6"
+# newest earlier release that had a client. A client reads it from discovery
+# and says plainly which side needs an update; the server does not enforce it.
+OLDEST_CLIENT_VERSION = "2026.12.9"
 
 discovery_router = APIRouter(tags=["oauth"])
 oauth_router = APIRouter(prefix="/oauth", tags=["oauth"])
@@ -689,6 +687,8 @@ def revoke_grant(grant_id: uuid.UUID, token: CurrentToken, session: DbSession) -
     its live connection closes. Revoking your own current device signs this
     browser out. Audited `oauth.grant_revoke`."""
     grant = _manageable(session, token, grant_id)
+    if grant.user_id != token.user_id:
+        service.lock_people(session, caller=token)
     grants.revoke(session, grant, actor_token_id=token.id, reason="revoked")
     session.commit()
     return {"status": "revoked"}

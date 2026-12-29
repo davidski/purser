@@ -13,6 +13,7 @@ from tests import test_feed
 from tests.conftest import now
 from tests.test_feed import FeedHarness, account_of
 from tests.test_feed_v2 import CONN, as_v2
+from tests.test_transaction_history import _without_ids
 
 feed_env = test_feed.feed_env
 harness = test_feed.harness
@@ -120,7 +121,8 @@ class TestInventory:
             "/connections/inventory", headers={"Authorization": f"Bearer {token}"}
         )
         assert resp.status_code == 200, resp.text
-        text = resp.text
+        # Not the ids and the sync time: their digits are random (#1645).
+        text = _without_ids(resp.text)
         for secret in ("ACT-CHK", "ACT-NEW", "CON-DEMO", "1111", "2222", "3333"):
             assert secret not in text
         (connection,) = resp.json()
@@ -238,7 +240,7 @@ class TestFeedStatusSummary:
             "New Card": ["not_connected"],
         }
         rendered = json.dumps(status)
-        assert "ACT-" not in rendered and "1111" not in rendered
+        assert "ACT-" not in rendered and "1111" not in _without_ids(rendered)
         assert len(rendered) < 2000  # well inside the tool token budget
 
     def test_redact_name(self) -> None:

@@ -6,6 +6,7 @@ ordinary transaction — gets a property-based test; read-only enforcement is
 proven across every write path; the DB trigger is the structural backstop.
 """
 
+import re
 import uuid
 from datetime import timedelta
 from decimal import Decimal
@@ -163,6 +164,14 @@ class TestCloseZeroesBalance:
 # --------------------------------------------------------------------------
 
 
+# What a person, an agent and a REST client read when a write is refused (#1714).
+REFUSAL = (
+    "account assets.checking is closed, so it cannot take this change. Reopen it first: "
+    "Account options in the app, the reopen_account tool over MCP, or "
+    "POST /accounts/{id}/reopen over REST."
+)
+
+
 class TestClosedIsReadOnly:
     def _closed_account(self, client: TestClient, seeded: dict[str, str]) -> str:
         """Give checking a posted balance, then close it (with adjustment)."""
@@ -186,7 +195,7 @@ class TestClosedIsReadOnly:
             },
         )
         assert resp.status_code == 422
-        assert "closed" in resp.json()["detail"]
+        assert resp.json()["detail"] == REFUSAL
 
     def test_transfer_create_blocked(self, seeded: dict[str, str], client: TestClient) -> None:
         acct = self._closed_account(client, seeded)
@@ -200,7 +209,119 @@ class TestClosedIsReadOnly:
             },
         )
         assert resp.status_code == 422
-        assert "closed" in resp.json()["detail"]
+        assert resp.json()["detail"] == REFUSAL
+
+    def test_the_checks_beside_the_posting_one_give_the_same_refusal(
+        self, seeded: dict[str, str], client: TestClient
+    ) -> None:
+        """#1714: a reconcile, a schedule on the account, a scheduled transfer
+        or line to it and a split line to it never reach the posting check."""
+        paused = client.post(
+            "/schedules",
+            json={
+                "account": seeded["checking"],
+                "category": seeded["dining"],
+                "amount": "-7.00",
+                "rrule": "FREQ=MONTHLY",
+                "dtstart": (today() + timedelta(days=3)).isoformat(),
+                "payee": "Example Paused",
+            },
+        ).json()["id"]
+        assert client.post(f"/schedules/{paused}/pause").status_code == 200
+        row = client.post(
+            "/transactions",
+            json={
+                "account": seeded["savings"],
+                "category": seeded["dining"],
+                "amount": "-10.00",
+                "date": today().isoformat(),
+            },
+        ).json()["id"]
+        acct = self._closed_account(client, seeded)
+        monthly = {
+            "amount": "-10.00",
+            "rrule": "FREQ=MONTHLY",
+            "dtstart": today().isoformat(),
+            "payee": "Example Transfer",
+        }
+        lines = [
+            {"category": seeded["dining"], "amount": "-4.00"},
+            {"category": f"[{seeded['checking_path']}]", "amount": "-6.00"},
+        ]
+        answers = {
+            "reconcile": client.post(
+                f"/accounts/{acct}/reconcile",
+                json={"as_of": today().isoformat(), "statement_balance": "0.00"},
+            ),
+            "schedule on it": client.post(
+                "/schedules", json={**monthly, "account": acct, "category": seeded["dining"]}
+            ),
+            "schedule resumed": client.post(f"/schedules/{paused}/resume"),
+            "scheduled transfer to it": client.post(
+                "/schedules",
+                json={**monthly, "account": seeded["savings"], "counterparty_account": acct},
+            ),
+            "scheduled line to it": client.post(
+                "/schedules", json={**monthly, "account": seeded["savings"], "lines": lines}
+            ),
+            "split line to it": client.put(f"/transactions/{row}/split", json={"lines": lines}),
+        }
+        for what, resp in answers.items():
+            assert (resp.status_code, resp.json()["detail"]) == (422, REFUSAL), what
+
+    def test_a_reset_and_the_split_entry_checks_give_the_same_refusal(
+        self, seeded: dict[str, str], client: TestClient, db_session: Session
+    ) -> None:
+        """Closing voids or refuses what these three would meet, so the close
+        is stamped here directly: each check is there for a close it raced."""
+        from purser import replacement
+
+        schedule = client.post(
+            "/schedules",
+            json={
+                "account": seeded["savings"],
+                "counterparty_account": seeded["checking"],
+                "amount": "-10.00",
+                "rrule": "FREQ=MONTHLY",
+                "dtstart": (today() + timedelta(days=3)).isoformat(),
+                "payee": "Example Transfer",
+            },
+        ).json()
+        planned = client.get(f"/schedules/{schedule['id']}").json()["instances"][0]
+        row = client.post(
+            "/transactions",
+            json={
+                "account": seeded["savings"],
+                "category": seeded["dining"],
+                "amount": "-10.00",
+                "date": today().isoformat(),
+            },
+        ).json()["id"]
+        split = client.put(
+            f"/transactions/{row}/split",
+            json={
+                "lines": [
+                    {"category": seeded["dining"], "amount": "-4.00"},
+                    {"category": f"[{seeded['checking_path']}]", "amount": "-6.00"},
+                ]
+            },
+        )
+        assert split.status_code == 200, split.text
+        db_session.execute(
+            text("UPDATE accounts SET closed_at = :at WHERE id = :id"),
+            {"at": now(), "id": seeded["checking"]},
+        )
+        db_session.commit()
+
+        reset = client.post(f"/transactions/{planned['transaction_id']}/reset-instance")
+        assert (reset.status_code, reset.json()["detail"]) == (422, REFUSAL)
+        kept = client.post("/merges/keep", json={"entries": [{"transaction_id": row}]})
+        assert (kept.status_code, kept.json()["detail"]) == (422, REFUSAL)
+        entry = ledger.get_transaction(db_session, uuid.UUID(planned["transaction_id"]))
+        with pytest.raises(replacement.ClosedSplitSettlement) as refused:
+            replacement.require_open_reopened_entry(db_session, entry)
+        assert str(refused.value) == REFUSAL
+        db_session.rollback()
 
     def test_closed_rows_allow_historical_correction(
         self, seeded: dict[str, str], client: TestClient
@@ -420,7 +541,8 @@ class TestCloseUnmapsFeed:
         ledger.close_account(
             db_session, account_id=account.id, adjustment_category=None, token=token
         )
-        with pytest.raises(feed_service.FeedError, match="closed"):
+        said = re.escape(REFUSAL.replace("assets.checking", account.path))
+        with pytest.raises(feed_service.FeedError, match=said):
             feed_service.map_account(
                 db_session,
                 connection_id=conn.id,

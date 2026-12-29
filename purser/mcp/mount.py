@@ -114,6 +114,18 @@ class McpAuthWrapper:
             current_principal.reset(reset)
 
 
+class BareMount:
+    """A mounted app, served at the mount's own path without the trailing
+    slash: the app gets the scope the mount gives it for the path with one."""
+
+    def __init__(self, app: Callable[[Scope, Receive, Send], Awaitable[None]]) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        path = scope["path"]
+        await self.app({**scope, "root_path": path, "path": f"{path}/"}, receive, send)
+
+
 def _explain_misdirected(headers: dict[bytes, bytes], send: Send) -> Send:
     """Replace the Host guard's bare ``421 Misdirected Request`` with the
     reason and the remedy (#581, #633). An agent meets this the first time it

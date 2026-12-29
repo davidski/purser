@@ -21,7 +21,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
-from purser import db, due_entries, ledger
+from purser import db, ledger, reconciliation
 from purser.models import ApiToken
 from tests.conftest import today
 from tests.test_feed import (
@@ -381,13 +381,13 @@ class TestAfterTheSyncsOwnSteps:
         )
         assert payment.status_code == 201, payment.text
         assert _balance(client, LOAN) == Decimal("-198800.00")
-        read_balance = due_entries.feed_adjustment_balance
+        read_balance = reconciliation.ledger_balance
         observed = []
 
         def edit_after_read(
-            session: Session, account_id: uuid.UUID, through: date
-        ) -> tuple[Decimal, Decimal, int]:
-            balance = read_balance(session, account_id, through)
+            session: Session, account_id: uuid.UUID, as_of: date, basis: str
+        ) -> Decimal:
+            balance = read_balance(session, account_id, as_of, basis)
             with db.get_sessionmaker().begin() as edit:
                 edit.execute(text("SET LOCAL lock_timeout = '3s'"))
                 token = edit.scalars(select(ApiToken).where(ApiToken.kind == "session")).first()
@@ -398,23 +398,27 @@ class TestAfterTheSyncsOwnSteps:
                     token=token,
                     amount=Decimal("1300.00"),
                 )
-            observed.append(balance[0])
+            observed.append(balance)
             return balance
 
-        monkeypatch.setattr(due_entries, "feed_adjustment_balance", edit_after_read)
+        monkeypatch.setattr(reconciliation, "ledger_balance", edit_after_read)
         harness.sync(connection)
-        assert observed == [Decimal("-200000.00")]
-        assert _balance(client, LOAN) == Decimal("-198700.00")
-        assert len([row for row in _rows(client, LOAN) if row["description"] == NOTE]) == 1
+        assert observed == [Decimal("-198800.00")]
+        # The lender still says -200,000.00: the row for the 1,200.00 it read,
+        # and the edit is kept for the next report to compare.
+        assert _balance(client, LOAN) == Decimal("-199900.00")
+        reported = [r["amount"] for r in _rows(client, LOAN) if r["description"] == NOTE]
+        assert sorted(map(Decimal, reported)) == [Decimal("-200000.00"), Decimal("-1200.00")]
+        assert client.get(f"/transactions/{payment.json()['id']}").json()["amount"] == "1300.0000"
 
     @pytest.mark.parametrize("entered", ["hand_entry", "schedule"])
     def test_a_payment_the_matcher_settles_against_the_lenders_row(
         self, harness: FeedHarness, entered: str
     ) -> None:
         """A plain hand entry, or a scheduled bill's occurrence, on the loan
-        that matching settles against the lender's own row. The sync's
-        value change leaves the pending payment for the match to settle,
-        and the row takes the entry's category: the loan default for the
+        that matching settles against the lender's own row, inside the import
+        when the balance already counts it (decision 469). The row takes the
+        entry's category: the loan default for the
         lender's payment row is automation's, never a person's (decision
         403)."""
         from purser import matching

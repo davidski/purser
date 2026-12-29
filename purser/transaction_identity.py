@@ -105,6 +105,7 @@ def resolve_many(
     """
     if not ids:
         return {}
+    ids = set(ids)  # looked up for every row below
     rows = session.execute(
         select(Transaction.id, Transaction.stable_id)
         .where(or_(id_in(Transaction.id, ids), id_in(Transaction.stable_id, ids)))

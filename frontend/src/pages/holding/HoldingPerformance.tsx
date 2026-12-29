@@ -71,7 +71,7 @@ export function HoldingPerformance({ accountId, symbol, currency, feed, benchmar
   accountId: string;
   symbol: string;
   currency: string;
-  /** The holding comes from a bank feed: its paid-out figure carries the
+  /** The holding comes from a bank feed: its Dividends paid carries the
    * bank's prices against market closes. */
   feed: boolean;
   benchmarks: string[] | null;
@@ -139,7 +139,7 @@ function Tiles({ data, since, symbol, currency, feed, phrase, stale, scope, view
   const paidCard = (
     <div className="flex flex-col gap-1 text-sm">
       <div className="flex justify-between gap-3">
-        <span className="text-muted-foreground">Paid out to cash</span>
+        <span className="text-muted-foreground">Dividends paid</span>
         <span className="font-medium tabular-nums">
           {h.paid_out == null ? "not known" : formatMoney(h.paid_out, { currency })}
         </span>

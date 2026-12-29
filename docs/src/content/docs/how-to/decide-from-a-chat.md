@@ -41,20 +41,20 @@ only when they hold something (`groups` in the answer):
 | `key` | Title | Level | What is in it |
 | --- | --- | --- | --- |
 | `late_bills` | Late bills | `problem` | planned payments, deposits and transfers past their date with nothing recorded for them yet (and no bank transaction proposed for them) |
-| `unmatched_entries` | Unmatched entries | `problem` | entries recorded after the fact, and scheduled transactions entered on their due date on an account a bank feeds, that no bank transaction has matched, past their wait (7 days by default); and transfers recorded as pending that no bank transaction has matched, from the day after their date |
+| `unmatched_entries` | Unmatched entries | `problem` | entries recorded after the fact, and scheduled transactions entered on their due date on an account a bank feeds, that no bank transaction has matched, past their wait (7 days by default); and transfers recorded as pending that no bank transaction has matched, from the day after their date. Only where a bank feed can send the transaction |
 | `reconciliation_adjustments` | Reconciliation adjustments | `problem` | differences a reconcile posted that nobody has explained or accepted |
 | `sign_changes` | Bank sign changes | `problem` | suggestion kind `sign_change`: a bank re-sent transactions Purser already had with the opposite sign, so new ones on that account may be landing backwards. One action, **Acknowledge**; the item carries `pairs` (each date with the sign before and now), `rows`, `skipped`, `advice` and `settings_url` |
 | `bank_connections` | Bank connections | `problem` | a bank login that needs the person: for SimpleFIN, they sign in again at SimpleFIN Bridge; code `con.access` (with `institution` null) means the Bridge refused Purser's own access, which they renew there. Each item carries `institution`, `provider`, the issue's `code` and a `url` to the Needs attention page; no tool signs in for them |
 | `rules_to_closed_accounts` | Rules to closed accounts | `problem` | an active rule whose target account is closed, so it files nothing. Each item carries the rule's condition (`rule`), the `account` and a `message` to show; no actions: the person reopens the account or changes the rule |
 | `payment_variations` | Confirm matches | `decide` | suggestion kind `match` (a bank transaction the matcher thinks paid a scheduled one; `draft.reason` `price_changed` when only its amount differs) |
-| `possible_transfers` | Possible transfers | `decide` | suggestion kinds `transfer_pair` (two bank transactions that may be one transfer) and `split_backing` (a bank transaction, or one day's rows from one sync, that may match a split entry: an account line of a split still waiting for that account's bank row; accepting merges them) |
-| `split_entries` | Split entries to merge | `decide` | one item per account whose bank rows support a merge of several split entries. Its `combinations` (the first three; `combination_count` when there are more) each hold the evidence for one merge: the unconfirmed bank `row`, the two or more waiting `entries` dated so the row is inside their window (each with `days_from_row`) that sum exactly to it, their `total`, the `difference` (0) and `same_payee`. One action, **Merge** (`merge_split_entries`), which needs the `entries` and the row's id of the combination the person chooses. Purser never merges one by itself |
+| `possible_transfers` | Possible transfers | `decide` | suggestion kinds `transfer_pair` (two bank transactions that may be one transfer) and `split_backing` (a bank transaction, or one day's bank transactions from one sync, that may match a split entry: an account line of a split still waiting for that account's bank transaction; accepting matches them) |
+| `split_entries` | Split entries to match | `decide` | one item per account whose bank transactions support a match of several split entries. Its `combinations` (the first three; `combination_count` when there are more) each hold the evidence for one match: the unconfirmed bank transaction (`row`), the two or more waiting `entries` dated so it is inside their window (each with `days_from_row`) that sum exactly to it, their `total`, the `difference` (0) and `same_payee`. One action, **Match** (`merge_split_entries`), which needs the `entries` and the bank transaction's id of the combination the person chooses. Purser never matches one by itself |
 | `uncategorized` | Uncategorized transactions | `decide` | bank transactions with no category |
 | `recommended_schedules` | Recommended scheduled transactions | `recommended` | suggestion kind `schedule`: a recurring pattern Purser found, or a schedule an agent proposed |
 | `category_rules` | Category rules | `recommended` | suggestion kinds `split` (a new bank transaction to split like the payee's last one), then `trade_rule` (a rule to mark brokerage rows like one you marked) |
 | `uncategorized_other` | Other uncategorized transactions | `recommended` | transactions with no category that need no review, such as imported history: `count` 1, and one item with `rows`, `oldest_date`, `newest_date` and `q` (the `search_transactions` query that lists them); actions **Snooze 30d** and **Don't show this again** (`dismiss_recommendation`) |
 | `stale_prices` | Stale prices | `recommended` | one item per brokerage account with holdings valued at a price older than `price_stale_days` (7 days by default): `account`, and `holdings` (the first five, each `symbol`, `price_as_of` and `value` at that price; `holding_count` when there are more); `url` opens the account's holdings. One action, **Record price** (`record_price`), which needs the `date` and `close` (and the `symbol` when the item names several): ask the person for the price |
-| `confirmed_automatically` | Confirmed automatically | `done` | the scheduled transactions matched on their own at another amount than the scheduled one (each with its `variance`), and the bank rows merged on their own with the split entry they match (`kind` `split_backing`), in the last 7 days |
+| `confirmed_automatically` | Confirmed automatically | `done` | the scheduled transactions matched on their own at another amount than the scheduled one (each with its `variance`), and the bank transactions matched on their own to a split entry (`kind` `split_backing`), in the last 7 days |
 
 A suggestion kind newer than this table is a type of its own: its `key` is
 the kind, its title the kind in words, its level `decide` (so it counts), and
@@ -124,7 +124,7 @@ the rest, `{tool, arguments}`:
   `direction: "expected"`; keep the rows whose `attention` is `late_bill` or
   `unmatched_entry`. A row past its date is not always listed: a purchase
   entered by hand after the fact, or a scheduled transaction entered on its
-  due date, waits for its bank row first (7 days by default). A proposed
+  due date, waits for its bank transaction first (7 days by default). A proposed
   bank match appears under **Confirm matches**. A row the person asked
   to see again tomorrow carries `remind_on` instead.
 - **Uncategorized transactions** and **Reconciliation adjustments**: `more`
@@ -136,7 +136,7 @@ the rest, `{tool, arguments}`:
   `accounts`: the first three accounts with their count and a link to the
   account's register filtered to the rows that need review, and
   `account_count` when there are more.
-- **Split entries to merge** lists accounts, not rows: an item's `url` opens
+- **Split entries to match** lists accounts, not rows: an item's `url` opens
   the account's combinations, and `combination_count` says how many there
   are when the item lists only the first three.
 - **Confirmed automatically** lists what was confirmed (a schedule's with its
@@ -230,7 +230,7 @@ Every item has a `url` and `actions`, as above.
   date**) or `date` and `close` (**Record price**, with `symbol` when the item
   names several). Ask the person, add the value to `arguments` and call. A late
   bill closed since the list was read (a sync matched it, the person acted
-  in Purser) is refused, saying what happened to it: read the list again. **Merge** on a split entries item needs
+  in Purser) is refused, saying what happened to it: read the list again. **Match** on a split entries item needs
   two, both read from the combination the person chooses: `entries` (each
   entry's `transaction_id` and `line`) and `row_ids` (the `row`'s
   `transaction_id`). Show the combination's evidence first, and call
@@ -274,12 +274,12 @@ take four clicks and no model turns.
   chosen in Purser, so **Find payment**, **Mark paid** and **Change expected
   date** open the item there. **Skip this payment**, **Cancel planned
   payment** and **Remind me tomorrow** act on the card.
-- A **Split entries to merge** card is named by its account and shows each
-  combination's evidence: the bank row, the entries that add up to it with
+- A **Split entries to match** card is named by its account and shows each
+  combination's evidence: the bank transaction, the entries that add up to it with
   how many days each is dated from the row, their total, the difference and
-  "same payee". Each combination has its own **Merge**, which calls
-  `merge_split_entries` with that combination's entries and row. There is no
-  Keep in the widget: an entry no bank row fits is kept in the account's
+  "same payee". Each combination has its own **Match**, which calls
+  `merge_split_entries` with that combination's entries and bank transaction. There is no
+  Keep in the widget: an entry no bank transaction fits is kept in the account's
   register.
 - A decided card stays in place, marked with what was decided. Only a
   category set in the widget offers **Undo** (it puts the row's category

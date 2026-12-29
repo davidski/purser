@@ -3291,7 +3291,7 @@ class TestBalanceDrift:
             d["external_id"]: d for d in harness.client.get(f"/connections/{cid}/discovered").json()
         }
         assert rows["Acct A"]["ledger_balance"] == "-25.0000"
-        assert rows["Acct A"]["drift"] is None  # clean: either basis matched
+        assert rows["Acct A"]["drift"] is None  # clean
         assert rows["Acct B"]["ledger_balance"] == "0.0000"
         assert rows["Acct B"]["drift"] == "750.0000"
         assert rows["Acct B"]["balance_date"] is not None
@@ -3484,6 +3484,8 @@ def _simulate_basis(
             posted=posted,
             pending=pending,
             balance_date=None,
+            bank_posted=posted,
+            bank_pending=pending,
         )
         out.append(comp)
         obs = {
@@ -3541,28 +3543,6 @@ class TestDriftBasisRule:
         ]
         assert drift.choose_basis(history, previous=drift.PENDING_INCLUSIVE) == drift.POSTED_ONLY
 
-    def test_compare_clean_if_either_basis_matches(self) -> None:
-        for basis in drift.BASES:
-            comp = drift.compare(
-                reported=D("-50.00"),
-                posted=D("-50.0000"),
-                pending=D("-60.0000"),
-                balance_date=None,
-                basis=basis,
-            )
-            assert comp.delta == 0
-            assert comp.basis == basis
-
-    def test_compare_reports_delta_on_basis(self) -> None:
-        kwargs: dict[str, Any] = {
-            "reported": D("-520.00"),
-            "posted": D("-500.0000"),
-            "pending": D("-515.0000"),
-            "balance_date": None,
-        }
-        assert drift.compare(**kwargs, basis=drift.POSTED_ONLY).delta == D("-20")
-        assert drift.compare(**kwargs, basis=drift.PENDING_INCLUSIVE).delta == D("-5")
-
     def test_history_skips_malformed_observations(self) -> None:
         account_id = uuid.uuid4()
         key = str(account_id)
@@ -3580,6 +3560,8 @@ class TestDriftBasisRule:
             posted=D("-500.0000"),
             pending=D("-500.0000"),
             balance_date=None,
+            bank_posted=D("-500.0000"),
+            bank_pending=D("-500.0000"),
         )
         assert comp.basis == drift.POSTED_ONLY
         assert comp.delta == D("-20")
@@ -3595,9 +3577,9 @@ class TestDriftBasisRule:
     ) -> None:
         """Bank reports posted + gap and never counts pendings; posted history
         and pending totals move arbitrarily. Once the pending total has moved
-        once, every later sync reports the gap on the posted-only basis (or is
-        coincidentally clean) — the reported delta can no longer move with the
-        pendings, so no new episodes."""
+        once, every later sync reports the gap on the posted-only basis — the
+        reported delta can no longer move with the pendings, so no new
+        episodes."""
         n = min(len(posted), len(pendings))
         posted, pendings = posted[:n], pendings[:n]
         assume(any(a != b for a, b in pairwise(pendings)))
@@ -3606,9 +3588,9 @@ class TestDriftBasisRule:
             uuid.uuid4(),
             [(p + gap, p, p + pend) for p, pend in zip(posted, pendings, strict=True)],
         )
-        for comp, pend in list(zip(comps, pendings, strict=True))[first_move:]:
+        for comp in comps[first_move:]:
             assert comp.basis == drift.POSTED_ONLY
-            assert comp.delta == (0 if pend == gap else gap)
+            assert comp.delta == gap
 
     @settings(max_examples=150, deadline=None)
     @given(
@@ -3628,9 +3610,9 @@ class TestDriftBasisRule:
             uuid.uuid4(),
             [(p + pend + gap, p, p + pend) for p, pend in zip(posted, pendings, strict=True)],
         )
-        for comp, pend in list(zip(comps, pendings, strict=True))[first_move:]:
+        for comp in comps[first_move:]:
             assert comp.basis == drift.PENDING_INCLUSIVE
-            assert comp.delta == (0 if pend == -gap else gap)
+            assert comp.delta == gap
 
 
 class TestZeroAmountFeedRows:

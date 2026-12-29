@@ -100,6 +100,17 @@ def test_compatibility_rule(generator: ModuleType, expression: str, compatible: 
     assert generator.is_compatible(expression) is compatible
 
 
+REQUIRED_NOTICE = "Required Notice: Copyright (c) 2026 Mike Lamoureux"
+
+
+def test_the_required_notice_heads_the_licence() -> None:
+    """The licence obliges whoever passes Purser on to keep every line that
+    begins `Required Notice:`, so the line must be there, ahead of the terms."""
+    licence = (REPO / "LICENSE").read_text()
+    assert licence.startswith(f"{REQUIRED_NOTICE}\n\n# PolyForm Noncommercial License 1.0.0\n")
+    assert REQUIRED_NOTICE in (REPO / "README.md").read_text().splitlines()
+
+
 def test_image_ships_licence_and_notices() -> None:
     dockerfile = (REPO / "Dockerfile").read_text()
     assert "COPY LICENSE THIRD_PARTY_NOTICES.md /usr/share/doc/purser/" in dockerfile

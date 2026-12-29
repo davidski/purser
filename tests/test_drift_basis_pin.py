@@ -68,6 +68,8 @@ def _simulate(
             posted=posted,
             pending=pending,
             balance_date=None,
+            bank_posted=posted,
+            bank_pending=pending,
             pinned_basis=pin,
         )
         out.append(comp)
@@ -107,8 +109,8 @@ class TestPinRule:
         assert last.learned_basis == drift.POSTED_ONLY  # the rule kept running
         assert last.delta == D("3")  # -520 - (-523): the pinned basis's delta
 
-    def test_pinned_account_is_clean_when_either_basis_matches(self) -> None:
-        # Pinned pending-inclusive, but the bank's number matches posted-only.
+    def test_a_match_on_the_other_basis_is_still_drift(self) -> None:
+        # Pinned pending-inclusive, and the bank's number matches posted-only.
         comp = drift.compare_with_history(
             [],
             account_id=uuid.uuid4(),
@@ -116,9 +118,11 @@ class TestPinRule:
             posted=D("-500.0000"),
             pending=D("-515.0000"),
             balance_date=None,
+            bank_posted=D("-500.0000"),
+            bank_pending=D("-515.0000"),
             pinned_basis=drift.PENDING_INCLUSIVE,
         )
-        assert comp.delta == 0
+        assert comp.delta == D("15")
         assert comp.basis == drift.PENDING_INCLUSIVE
         assert comp.pinned is True
 
@@ -135,6 +139,8 @@ class TestPinRule:
             "posted": D("-500.0000"),
             "pending": D("-500.0000"),
             "balance_date": None,
+            "bank_posted": D("-500.0000"),
+            "bank_pending": D("-500.0000"),
         }
         cleared = drift.compare_with_history([{str(account_id): pinned_obs}], **kwargs)
         assert cleared.basis == drift.POSTED_ONLY
@@ -154,6 +160,8 @@ class TestPinRule:
             posted=D("-500.0000"),
             pending=D("-515.0000"),
             balance_date=None,
+            bank_posted=D("-500.0000"),
+            bank_pending=D("-515.0000"),
             pinned_basis="posted",
         )
         assert comp.pinned is False
@@ -170,7 +178,7 @@ class TestPinRule:
         """For any history and any pin sequence (set, changed, cleared at any
         sync): the reported basis is the pin whenever there is one; the learned
         basis is exactly what the history rule picks with no pin ever set; and
-        the account is clean exactly when either basis matches."""
+        the delta is the reported balance less that basis alone."""
         pins = pins[: len(syncs)]
         account_id = uuid.uuid4()
         with_pins = _simulate(account_id, syncs, pins)
@@ -184,11 +192,9 @@ class TestPinRule:
             delta_posted, delta_pending = drift.basis_deltas(
                 reported=reported, posted=posted, pending=pending
             )
-            assert (comp.delta == 0) is (delta_posted == 0 or delta_pending == 0)
-            if comp.delta != 0:
-                assert comp.delta == (
-                    delta_posted if comp.basis == drift.POSTED_ONLY else delta_pending
-                )
+            assert comp.delta == (
+                delta_posted if comp.basis == drift.POSTED_ONLY else delta_pending
+            )
 
 
 def _pin(client: TestClient, account_id: str, value: str | None) -> dict[str, Any]:

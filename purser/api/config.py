@@ -10,6 +10,7 @@ an AI provider setup before or after it is saved (#640, decision 133).
 """
 
 import dataclasses
+import uuid
 from datetime import date as date_type
 from datetime import datetime
 from decimal import Decimal
@@ -21,6 +22,7 @@ from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
 from purser import ai_providers, appsettings, clock, network, scheduler
+from purser.admin import service as identity
 from purser.admin.auth import AdminToken, ReadToken
 from purser.agent_ui import settings as agent_ui_settings
 from purser.agent_ui.notify import notify as notify_agent_ui
@@ -84,6 +86,7 @@ class ConfigValues(BaseModel):
     # Needs attention counts uncategorized rows dated today or in this many
     # days before it toward its total (#750); every row stays listed.
     attention_uncategorized_days: int
+    schedule_materialize_days: int
     grafana_url: str | None
     session_ttl_days: int
     session_idle_hours: int
@@ -179,7 +182,8 @@ class ConfigUpdate(BaseModel):
     sync_schedule: SyncSchedule | None = None
     auto_match: AutoMatch | None = Field(
         None,
-        description="When a bank row arrives for something Purser already recorded (the other "
+        description="When a bank transaction arrives for something Purser already recorded "
+        "(the other "
         "side of a transfer, a scheduled bill, a manual transaction, a split entry): "
         "recommend = every match waits for approval; when_certain = a certain match is "
         "automatic, listed "
@@ -193,7 +197,7 @@ class ConfigUpdate(BaseModel):
         | None
     ) = Field(
         None,
-        description="How many days apart two bank rows of exactly opposite amounts on two "
+        description="How many days apart two bank transactions of exactly opposite amounts on two "
         "accounts may be and still be paired as a transfer: linked on their own when certain "
         "(a transfer word, a rule, a transfer schedule), otherwise recommended. Pairs farther "
         f"apart, up to {core_matching.TRANSFER_RECOMMEND_DAYS} days, are recommended, not linked "
@@ -210,20 +214,14 @@ class ConfigUpdate(BaseModel):
         | None
     ) = Field(
         None,
-        description="How many days apart a bank row and a manual transaction or uncleared "
-        "imported row can be and still match automatically. The bank row must have exactly "
+        description="How many days apart a bank transaction and a manual transaction or uncleared "
+        "imported row can be and still match automatically. The bank transaction must have exactly "
         "the same amount on the same account "
         "inside this window, whatever the payee: on its own when it is the only fit both "
         "ways, otherwise a review. A manual transaction recorded after the fact is late once "
         "its date is more than this many days plus 2 back. "
         f"0 to {core_matching.ENTRY_MATCH_MAX_DAYS}; DELETE /config/entry_match_days returns "
         f"to {core_matching.ENTRY_MATCH_DEFAULT_DAYS}.",
-    )
-    split_backing_auto_attach: bool | None = Field(
-        None,
-        description="Retired (#1042): a split entry matches like any other, "
-        "automatically when certain. Setting it is refused.",
-        deprecated=True,
     )
     ai_provider: AiProvider | None = Field(
         None,
@@ -264,6 +262,14 @@ class ConfigUpdate(BaseModel):
         None,
         description="Bank-sync transactions with no category need review. Reconciliation "
         "adjustments need review whatever this says.",
+    )
+    schedule_materialize_days: int | None = Field(
+        None,
+        ge=30,
+        le=365,
+        description="how many days ahead scheduled transactions are created; a change takes "
+        "effect at once, and a shorter one removes those past it that nobody has touched. "
+        "The forecast looks a year ahead whatever this says",
     )
     attention_uncategorized_days: int | None = Field(
         None,
@@ -532,6 +538,7 @@ def _config_out(session: Session) -> ConfigOut:
             ai_daily_limit=eff.ai_daily_limit,
             review_uncategorized=eff.review_uncategorized,
             attention_uncategorized_days=eff.attention_uncategorized_days,
+            schedule_materialize_days=eff.schedule_materialize_days,
             grafana_url=eff.grafana_url,
             session_ttl_days=eff.session_ttl_days,
             session_idle_hours=eff.session_idle_hours,
@@ -780,16 +787,15 @@ def _bind_price_keys(changes: dict[str, Any]) -> None:
         changes[appsettings.PRICE_KEY_BINDINGS[slot]] = provider
 
 
+def _apply_schedule_window(session: Session, actor_token_id: uuid.UUID) -> None:
+    from purser import schedules
+
+    schedules.apply_window(session, actor_token_id=actor_token_id)
+    session.commit()
+
+
 @router.put("")
 def update_config(body: ConfigUpdate, admin: AdminToken, session: DbSession) -> ConfigOut:
-    retired = body.model_fields_set & appsettings.RETIRED_KEYS
-    if retired:
-        raise HTTPException(
-            status.HTTP_422_UNPROCESSABLE_CONTENT,
-            f"{', '.join(sorted(retired))} is retired (#1042): a split entry matches like "
-            "any other, automatically when certain; every automatic match is listed "
-            "under Done for you, with Undo",
-        )
     if "price_api_key" in body.model_fields_set:
         _check_price_api_key(body.price_api_key)
     if "price_fallback_api_key" in body.model_fields_set:
@@ -840,6 +846,8 @@ def update_config(body: ConfigUpdate, admin: AdminToken, session: DbSession) -> 
             agent_ui_settings.download_icon(icon_name) if icon_name is not None else None
         )
     if changes:
+        # The settings hold who may sign in and where data is sent.
+        identity.lock_people(session, caller=admin)
         if presentation_changed:
             agent_ui_settings.lock_presentation(session)
         appsettings.set_values(session, changes, actor_token_id=admin.id)
@@ -851,6 +859,8 @@ def update_config(body: ConfigUpdate, admin: AdminToken, session: DbSession) -> 
         # time zone change moves its trigger too.
         if appsettings.SYNC_SCHEDULE_KEY in changes or "timezone" in changes:
             scheduler.reschedule_sync()
+        if appsettings.SCHEDULE_WINDOW_KEY in changes:
+            _apply_schedule_window(session, admin.id)
     return _config_out(session)
 
 
@@ -871,6 +881,7 @@ def reset_config(key: str, admin: AdminToken, session: DbSession) -> ConfigOut:
             env.ai_provider if key == "ai_provider" else eff.ai_provider,
             env.ai_base_url if key == "ai_base_url" else eff.ai_base_url,
         )
+    identity.lock_people(session, caller=admin)
     presentation_changed = key in agent_ui_settings.PRESENTATION_KEYS
     if presentation_changed:
         agent_ui_settings.lock_presentation(session)
@@ -887,6 +898,8 @@ def reset_config(key: str, admin: AdminToken, session: DbSession) -> ConfigOut:
     appsettings.invalidate()
     if key in (appsettings.SYNC_SCHEDULE_KEY, "timezone"):
         scheduler.reschedule_sync()
+    if key == appsettings.SCHEDULE_WINDOW_KEY:
+        _apply_schedule_window(session, admin.id)
     return _config_out(session)
 
 

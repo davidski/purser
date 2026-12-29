@@ -24,9 +24,9 @@ REST transaction edits and suggestion decisions return `204 No Content`
 for a write-only token. The updated transaction or suggestion details
 require read access.
 
-Historical edit previews and split-entry merge previews require both read
-and write access. A write-only token can make or undo the merge and gets a
-receipt identifying that merge. Over REST, its URL is in the `Location`
+Historical edit previews and split-entry match previews require both read
+and write access. A write-only token can make or undo the match and gets a
+receipt identifying that match. Over REST, its URL is in the `Location`
 header of the `204 No Content` response.
 
 Account read access includes the bank-reported balance, available balance,
@@ -182,7 +182,7 @@ the agent can ask Purser to leave out payee names, descriptions or individual
 amounts the question does not need (`withhold`); nothing is left out unless it
 asks. This is a privacy aid, not an access control: scopes decide what a token
 can read. External account identifiers are omitted by default from MCP
-responses. The audit log records, for every call, whether privacy was used
+responses. The audit log records, for every such call, whether privacy was used
 and whether the answer returned identifiable data. See
 [Privacy and agents](../../explanation/privacy-and-agents/) for how it works.
 
@@ -259,6 +259,11 @@ Older app sign-ins keep their original limits. If you see
 and sign out of the app, then sign in again and review the permissions.
 Only the browser where you started a pairing request can approve it.
 
+An app can ask first: `GET /auth/me` answers `role_access`. It is `false` when
+the app signed in without your account's permissions, and every administrative
+request will then be refused until you sign in again on that device. It is
+`true` for a browser and for an API token, which is limited by its scopes alone.
+
 Protect your desktop account and keyring. Someone with the device's refresh
 token could act as you. If you lose control of a device, sign it out under
 **Signed-in devices**. Review the audit log, other sign-ins, users and API
@@ -306,11 +311,14 @@ limits. Requested coverage is separate from dates actually found in the response
 Historical entries explicitly state that detailed sharing information was not
 recorded. They do not acquire guessed authorization or response data on upgrade.
 
-An integration's response is recorded before Purser releases it. If capture fails,
-Purser withholds the response: REST returns 503 and MCP returns an error. **A write
-may already have completed; check its state before retrying.** REST integration
-responses above 16 MiB are withheld with 413; narrow the request. Browser activity
-remains best-effort so an administrator can investigate an audit outage.
+Every REST answer, MCP tool result and financial MCP resource an integration
+reads is recorded before Purser releases it. What holds none of your finances
+(Purser's skill files, its list of tools, public pages such as `/llms.txt`) is
+not recorded. If capture fails, Purser withholds the response: REST returns 503
+and MCP returns an error. **A write may already have completed; check its state
+before retrying.** REST integration responses above 16 MiB are withheld with
+413; narrow the request. Browser activity remains best-effort so an
+administrator can investigate an audit outage.
 
 A separate completion record identifies an HTTP send or an MCP result returned to
 the transport. Missing completion evidence appears as **Delivery uncertain**.
@@ -344,12 +352,12 @@ read the transaction may read its history; the UI shows exactly what the API
 returns.
 
 - **Created** comes from the transaction's first row, not the current one: a
-  bank row an agent later recategorized still reads as created by the bank
+  bank transaction an agent later recategorized still reads as created by the bank
   feed, with the recategorization listed as a change. The source is a person
   signed in to the Purser UI, an API token (via MCP or the REST API), the bank
   feed (its provider and when it synced), a file import (the file type and
   when it was imported), or Purser itself (a reconciliation adjustment, a
-  schedule's expected row, a transfer linked from two bank rows, a starting
+  schedule's expected row, a transfer linked from two bank transactions, a starting
   balance, a balance true-up).
 - **Changes** cover the whole correction chain, newest first and paged: a
   category set or changed (with where the category came from, when that was
@@ -472,7 +480,8 @@ when its sessions ended.
 
 API tokens survive all three paths: each is its own credential with its own
 revoke, and ending them would disconnect the person's agents for a reason that
-has nothing to do with them.
+has nothing to do with them. [Disabling a person](#disabling-a-person) is
+different: it ends their tokens too.
 
 A change or a reset also wins over requests already under way. A sign-in that
 was still checking the old password when the password changed is refused, as
@@ -498,7 +507,7 @@ wait, only the first refusal of that wait is audited.
 Making someone an administrator needs an administrator's own sign-in: the web
 app, or an app with [device permissions](#device-permissions). An API token, whatever its scopes, cannot create a user with the
 admin role (`403`); it can create members, and is given the one-time code of
-each member it creates. It cannot issue or read a code for anyone else, or
+each member it creates. It cannot disable or enable a person, issue or read a code for anyone else,
 replace a reset code, or change a password, and it cannot read the encryption
 key once the key has been acknowledged. So a token cannot create an
 administrator, sign in as them and use that account to reset anyone else's.
@@ -520,6 +529,37 @@ administrator always has a password, so the host command can always recover the
 installation. There is no MCP tool for any of this. See
 [Forgot your password](../../how-to/forgot-password/).
 
+## Disabling a person
+
+An administrator, signed in themselves, can
+[disable a person](../../how-to/disable-a-user/) who should no longer have
+access:
+
+- **Purser asks on every use.** This is what keeps the person out. A session, an app's token or an API token whose
+  person is disabled is refused on every request, live connections close, and
+  event subscriptions end before anything more is sent. Password sign-in,
+  single sign-on, one-time codes and an app's sign-in are refused as well. The
+  link to their single sign-on identity stays, so that Purser recognizes them
+  and refuses them.
+- **Their credentials end for good.** The password, every signed-in device and
+  every API token are gone, so enabling the person later brings none of them
+  back. Purser ends everything once more when it enables them, for a request
+  that was still running when they were disabled.
+
+Password sign-in answers a disabled person like a wrong password, so it does
+not reveal which accounts exist. Single sign-on says that the account is
+disabled, because the provider has vouched for who is asking.
+
+Nobody can disable themselves, and the administrator who disables or enables
+someone must still be signed in at that moment. So when two administrators
+disable each other at once, one of them succeeds and stays. The same holds for
+every administrator's action that changes who has access or where data is sent:
+a request of a disabled administrator that was still running is refused, so it
+cannot get them a code for another account. While a code from
+the host command is waiting to be used, only the host command can enable that
+person: otherwise another administrator could disable the owner, enable them
+again and be handed the code.
+
 ## Single sign-on
 
 SSO uses the OpenID Connect authorization code flow with state, nonce and
@@ -530,9 +570,9 @@ A provider's email links to an existing account, or creates one, only when the
 provider asserts it is verified, and an auto-created account is a member, never
 an admin. An account linked to one identity refuses another identity from the
 same provider until an admin unlinks it; a verified email moves it to a
-different provider. Emails match regardless of letter case. Only an admin can change the SSO settings, and
-password sign-in stays available whatever they say. The full list of checks is
-in [Single sign-on with OIDC](../../how-to/oidc/#what-purser-checks).
+different provider. Emails match regardless of letter case. Only an admin can change the SSO settings.
+Password sign-in works whatever they say; while they are wrong, people who sign in
+only through SSO cannot sign in. The full list of checks is in [Single sign-on with OIDC](../../how-to/oidc/#what-purser-checks).
 
 ## HTTPS for the Purser apps
 
@@ -722,10 +762,6 @@ Beneath the ledger, every bank payload is archived to `raw_fetches`
 delete it. The ledger is a projection that can always be re-derived from those
 bytes, which is the last line of the trust story: even the ledger cannot quietly
 diverge from what the bank actually sent. See [The ledger](../../explanation/ledger/).
-
-The authoritative spec is
-[`DESIGN.md`](https://github.com/mlamoure/purser/blob/main/DESIGN.md)
-section 9.
 
 ## First administrator
 

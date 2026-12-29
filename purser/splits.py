@@ -24,6 +24,7 @@ A bank pending is refused until it posts: the bank's posted row replaces it.
 """
 
 import uuid
+from collections.abc import Collection
 from dataclasses import dataclass, field
 from datetime import date as date_type
 from datetime import timedelta
@@ -33,7 +34,7 @@ from typing import Any
 from sqlalchemy import and_, select
 from sqlalchemy.orm import Session, selectinload
 
-from purser import audit, balances, events, matching, voids
+from purser import audit, balances, events, hand_entries, matching, voids
 from purser import ledger as ledger_service
 from purser import lineage as bank_lineage
 from purser import rules as rules_service
@@ -44,6 +45,7 @@ from purser.db import id_in
 from purser.feed.reconcile import PENDING_MATCH_WINDOW_DAYS
 from purser.ledger import LedgerError
 from purser.ledger.accounts import _assert_accounts_open
+from purser.ledger.errors import closed_account
 from purser.models import Account, ApiToken, Event, Posting, Suggestion, Transaction
 
 # Backing candidates for an [Account] line are listed this many days either
@@ -115,7 +117,8 @@ def check_limits(lines: list[LineInput]) -> None:
     backing = sum(len(line.backing_ids) for line in lines)
     if backing > MAX_BACKING_ROWS:
         raise SplitError(
-            f"a split names at most {MAX_BACKING_ROWS} backing rows across its lines, not {backing}"
+            f"a split names at most {MAX_BACKING_ROWS} bank transactions across its lines, "
+            f"not {backing}"
         )
 
 
@@ -202,6 +205,14 @@ def current_backers_many(
         assert row.superseded_by is not None
         out[row.superseded_by].append(row)
     return out
+
+
+def carry_folded(session: Session, rows: Collection[Transaction], head: Transaction) -> None:
+    """Move bank rows folded into a transfer or a split (void,
+    ``superseded_by`` it) to ``head``, the row that replaced it."""
+    for row in rows:
+        row.superseded_by = head.id
+    session.flush()
 
 
 def _split_events(session: Session, head_id: uuid.UUID) -> list[Event]:
@@ -495,7 +506,7 @@ def _resolve_target(
             and account.closed_at is not None
             and account.id not in session.info.get("historical_accounts", ())
         ):
-            raise SplitError(f"{account.path} is closed; reopen it to book a split line to it")
+            raise SplitError(closed_account(account.path))
         if account.currency.strip() != own.currency.strip():
             raise SplitError("currency mismatch (v1 has no FX)")
         return account, True
@@ -532,10 +543,10 @@ def _check_backer(session: Session, row: Transaction, line: "_Line", split: Tran
     from purser import merges
 
     if row.id == split.id:
-        raise SplitError(f"row {row.id} is the row being split")
+        raise SplitError(f"transaction {row.id} is the one being split")
     refusal = merges.row_refusal(session, row, line.account)
     if refusal is not None:
-        raise SplitError(f"row {row.id} {refusal}")
+        raise SplitError(f"transaction {row.id} {refusal}")
 
 
 @dataclass
@@ -544,8 +555,8 @@ class _Plan:
     own: Posting
     lines: list[_Line]
     specs: list[core.PostingSpec]
-    # The old model's backing rows (decision 118), on a split the upgrade
-    # could not convert: kept as they are, or restored when not named.
+    # The old model's backing rows (decision 118), on a split that still has
+    # them: kept as they are, or restored when not named.
     existing: list[Transaction]
     kept: list[Transaction]
     dropped: list[Transaction]
@@ -628,14 +639,14 @@ def _plan(
         raise SplitError(f"not a split: {exc}") from exc
     flat_ids = [i for ids in asked for i in ids]
     if len(set(flat_ids)) != len(flat_ids):
-        raise SplitError("a backing row can back one line only")
+        raise SplitError("a bank transaction can back one line only")
     fresh = [i for i in flat_ids if i not in existing_ids]
     following = bank_lineage.current_rows(session, fresh) if fresh else {}
     resolved = [[i if i in existing_ids else following[i] for i in ids] for ids in asked]
     rows = _load_rows(session, [i for ids in resolved for i in ids])
     missing = [str(i) for ids in resolved for i in ids if i not in rows]
     if missing:
-        raise SplitError(f"backing row not found: {', '.join(missing)}")
+        raise SplitError(f"bank transaction not found: {', '.join(missing)}")
     same = tx.split_account_id is not None and [
         (line["target"], core.quantize(line["amount"]), line["memo"] or None) for line in current
     ] == [(line.target, core.quantize(line.amount), line.memo) for line in lines]
@@ -676,7 +687,7 @@ def _plan(
             if row.postings and not any(
                 p.account_id == line.account.id and not p.account.is_virtual for p in row.postings
             ):
-                raise SplitError(f"row {row.id} is not on {line.account.path}")
+                raise SplitError(f"transaction {row.id} is not on {line.account.path}")
         if new:
             added[index] = [rows[i] for i in new]
         if line.backers:
@@ -689,8 +700,8 @@ def _plan(
             )
             if core.quantize(total) != line.leg:
                 raise SplitError(
-                    f"the rows backing {line.target} sum to {core.quantize(total)}; the line "
-                    f"books {line.leg} on that account (its amount {line.amount}, negated)"
+                    f"the bank transactions backing {line.target} sum to {core.quantize(total)}; "
+                    f"the line books {line.leg} on that account (its amount {line.amount}, negated)"
                 )
     # A split a merge settled a line of keeps its lines until the merge is
     # undone (#1042 A8): a lines-changing re-split would leave the merge
@@ -883,7 +894,7 @@ def _withdraw_pair_cards(session: Session, rows: list[Transaction], token: ApiTo
 
 
 # ---------------------------------------------------------------------------
-# The old model's backing rows (decision 118), on splits the upgrade left
+# The old model's backing rows (decision 118), on splits that still have them
 # ---------------------------------------------------------------------------
 
 
@@ -912,13 +923,12 @@ def detach_rows(
     rows: list[Transaction],
     token: ApiToken | None,
     reason: str,
-    emit: bool = True,
 ) -> list[Transaction]:
     """Restore rows the old model merged into split ``head`` (decision 118):
     each comes back as a clone carrying its prior status and its content
     hash (``transfers.resurrect_original``, as un-split restores it), the
-    split untouched. The upgrade's conversion (#1042) and a re-split that
-    leaves such a row out use it. Returns the clones, in ``rows`` order."""
+    split untouched. A re-split or a historical edit that leaves such a row
+    out uses it. Returns the clones, in ``rows`` order."""
     if not rows:
         return []
     # Every row must still back this split, read now under the caller's
@@ -937,23 +947,22 @@ def detach_rows(
     clones = _restore(session, rows, prior, token)
     for row, clone in zip(rows, clones, strict=True):
         ref = line_of.get(row.id)
-        if emit:
-            events.emit(
-                session,
-                type_=EVENT_BACKING_REMOVED,
-                entity_type="transaction",
-                entity_id=head.id,
-                payload={
-                    "seq": _next_seq(session, head.id),
-                    "transaction_id": str(head.id),
-                    "line": ref.target if ref else None,
-                    "line_amount": str(core.quantize(ref.amount)) if ref else None,
-                    "from_id": str(row.id),
-                    "restored_id": str(clone.id),
-                    "status": clone.status,
-                    "reason": reason,
-                },
-            )
+        events.emit(
+            session,
+            type_=EVENT_BACKING_REMOVED,
+            entity_type="transaction",
+            entity_id=head.id,
+            payload={
+                "seq": _next_seq(session, head.id),
+                "transaction_id": str(head.id),
+                "line": ref.target if ref else None,
+                "line_amount": str(core.quantize(ref.amount)) if ref else None,
+                "from_id": str(row.id),
+                "restored_id": str(clone.id),
+                "status": clone.status,
+                "reason": reason,
+            },
+        )
         audit.record(
             session,
             actor_token_id=token.id if token else None,
@@ -1012,8 +1021,8 @@ def _settle_lines(
             continue
         if len(record.entries) > 1:
             raise SplitError(
-                f"line {index + 1} is in a merge of {len(record.entries)} split "
-                f"entries ({merge_id}); unmerge it first (DELETE /merges/{merge_id})"
+                f"line {index + 1} is matched as one of {len(record.entries)} split "
+                f"entries ({merge_id}); undo the match first (DELETE /merges/{merge_id})"
             )
         merges.unmerge(session, merge_id=merge_id, token=token)
     for index, rows in sorted(plan.added.items()):
@@ -1183,7 +1192,7 @@ def _split(
             if plan.current[index]["merge_kind"] == merges.KIND_FEED_ROWS:
                 plan.specs[index + 1] = replace(plan.specs[index + 1], account_id=clearing.id)
     if same and not marker_changed:
-        # A line the upgrade kept (decision 221) whose folded rows this
+        # A line settled the old way and kept, whose folded rows this
         # re-split leaves out is no longer kept: its rows come back, so it
         # waits for them like any unbacked line.
         dropped = {b.id for b in plan.dropped}
@@ -1262,10 +1271,7 @@ def _split(
 
         schedules.touch_instance(session, head, pin=True)
     restored = _restore(session, plan.dropped, prior, token)
-    for row in plan.kept:
-        if row.superseded_by != head.id:
-            row.superseded_by = head.id  # a void row: lineage moves to the new head
-    session.flush()
+    carry_folded(session, plan.kept, head)
     _close_split_cards(
         session, [tx.id], token=token, reason="transaction.split", via_suggestion=via_suggestion
     )
@@ -1302,6 +1308,27 @@ def _split(
         **out,
         "restored_ids": [str(c.id) for c in restored],
     }
+
+
+def remove_split(
+    session: Session,
+    *,
+    tx_id: uuid.UUID,
+    token: ApiToken,
+    category_ref: str | None = None,
+    dry_run: bool = False,
+) -> dict[str, Any]:
+    """A person or an agent removes a split: ``unsplit_transaction``, with the
+    category they name recorded as their choice (#1611). Purser removing one
+    itself (an undone match, a purge) names nothing for them."""
+    result = unsplit_transaction(
+        session, tx_id=tx_id, token=token, category_ref=category_ref, dry_run=dry_run
+    )
+    if category_ref and not dry_run:
+        head = _load(session, uuid.UUID(result["transaction_id"]))
+        category = ledger_service.resolve_account(session, category_ref)
+        hand_entries.keep_choice(session, head, category)
+    return result
 
 
 def unsplit_transaction(
@@ -1434,7 +1461,8 @@ def refuse_void_with_backing(session: Session, tx: Transaction) -> None:
         raise SplitError(str(exc)) from exc
     if tx.split_account_id is not None and current_backers(session, tx):
         raise SplitError(
-            "this split carries backing bank rows; remove the split first (it restores them)"
+            "this split carries backing bank transactions; remove the split first (it "
+            "restores them)"
         )
 
 
@@ -1703,8 +1731,9 @@ def draft_lines_for(
 
 def _splittable_bank_rows(session: Session, since: Any) -> list[Transaction]:
     """Posted plain bank rows from the feed (their lineage starts at a
-    downloaded row) that automation left as they came, dated since
-    ``since``, whose payee's alias group has a person's or an agent's split."""
+    downloaded row) that automation left as they came (no category a person or
+    an agent chose), dated since ``since``, whose payee's alias group has a
+    person's or an agent's split."""
     split_payees = session.execute(
         select(Transaction.payee_id)
         .where(_live_split_heads(), Transaction.origin.in_(USER_ORIGINS))
@@ -1732,6 +1761,7 @@ def _splittable_bank_rows(session: Session, since: Any) -> list[Transaction]:
                 Transaction.origin.in_(
                     (core.Origin.IMPORT.value, core.Origin.RULE.value, core.Origin.SYSTEM.value)
                 ),
+                ~hand_entries.current_choice().exists(),
                 bank_lineage.chain_head_clause(),
                 ~voids.voided_clause(),
             )

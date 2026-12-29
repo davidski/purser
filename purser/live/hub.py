@@ -472,7 +472,7 @@ def principal_state(session: Session, token: ApiToken | None) -> PrincipalState 
     now = datetime.now(UTC)
     if token is None or not security.can_read(token.scopes):
         return None
-    if not service.token_is_live(token, now):
+    if not service.token_is_live(session, token, now):
         return None
     expires = token.expires_at
     if token.kind == "session":

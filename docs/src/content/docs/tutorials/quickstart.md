@@ -19,13 +19,13 @@ Bank sync is optional. For live bank data, have your
 
 ```bash
 mkdir purser && cd purser
-curl -fsSLO https://raw.githubusercontent.com/mlamoure/purser/v2026.12.9/docker-compose.yml
+curl -fsSLO https://raw.githubusercontent.com/mlamoure/purser/v2027.1.0/docker-compose.yml
 docker compose pull
-docker run --rm ghcr.io/mlamoure/purser:v2026.12.9 keygen
+docker run --rm ghcr.io/mlamoure/purser:v2027.1.0 keygen
 ```
 
-The compose file belongs to the latest release, 2026.12.9, and names its image,
-`ghcr.io/mlamoure/purser:v2026.12.9` (linux/amd64 and linux/arm64). Every
+The compose file belongs to the latest release, 2027.1.0, and names its image,
+`ghcr.io/mlamoure/purser:v2027.1.0` (linux/amd64 and linux/arm64). Every
 release publishes its own at the same address under its tag (`vYYYY.M.PATCH`).
 The last command generates a key without starting the app or connecting
 to the database.
@@ -52,7 +52,8 @@ restarting and `docker compose logs purser` says the key is not set. If another
 program already uses port 8000, add `PURSER_HOST_PORT=8010` to `.env` and use
 that port below. Compose publishes Purser on this machine only; to use it from
 another machine at home, see
-[Another machine on your home network](../../how-to/docker-compose/#another-machine-on-your-home-network).
+[Another machine on your home network](../../how-to/docker-compose/#another-machine-on-your-home-network),
+or [Use Purser over Tailscale](../../how-to/tailscale/) for your own devices at home and away.
 
 ## 3. Run the setup wizard
 
@@ -83,8 +84,9 @@ everything else:
 6. Connect your AI agent: the wizard creates a scoped **read + write** API
    token and shows the exact steps for your client, with the address and
    token filled in: Claude Code, Claude Desktop, Codex, Gemini, OpenClaw or
-   any other MCP client. That scope pair lets your agent
-   act for you: you can review its changes in the audit log.
+   any other MCP client. For [Meta Muse](../../how-to/connect-muse/) it shows
+   a message to send, without the token. That scope pair lets
+   your agent act for you: you can review its changes in the audit log.
 
 SimpleFIN setup tokens come from your SimpleFIN Bridge account page and are
 one-time secrets — paste them only into the wizard, never into a chat.
@@ -109,7 +111,10 @@ you through installing the app and connecting it to the server you just
 set up. Your accounts are ready there too.
 
 Prefer a browser? Bookmark the address you used in step 3. The full web
-app is included with Purser. **Purser for Mac is coming soon.**
+app is included with Purser.
+
+**Purser for Mac is in beta.** Download it from its
+[GitHub releases](https://github.com/mlamoure/purser-desktop-mac/releases).
 
 ## Balances match your bank from the start
 

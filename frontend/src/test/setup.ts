@@ -60,6 +60,8 @@ afterEach(() => {
   cleanup();
   liveBridge.stop();
   vi.unstubAllGlobals();
+  // What one test chose to remember on the device is not the next one's default.
+  window.localStorage.clear();
   const missed = resetApiMock();
   if (missed.length > 0) {
     throw new Error(`API calls without a mockApi() route: ${missed.join(", ")}`);

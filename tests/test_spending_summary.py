@@ -432,3 +432,93 @@ class TestPayeeDisclosure:
         assert named and all(g["key"].startswith("py_") for g in named)
         # Totals are aggregates and stay exact.
         assert body["grand_total"] == full.json()["grand_total"]
+
+
+def _previous() -> dict[str, str]:
+    """The query for last month against the month before it."""
+    return {
+        "start": _month_start(1).isoformat(),
+        "end": (_month_start(0) - timedelta(days=1)).isoformat(),
+        "previous_start": _month_start(2).isoformat(),
+        "previous_end": (_month_start(1) - timedelta(days=1)).isoformat(),
+    }
+
+
+def _figures(group: dict[str, Any]) -> tuple[int | None, Decimal | None, Decimal | None]:
+    previous, change = group["previous"], group["change"]
+    return (
+        group["share_pct"],
+        None if previous is None else Decimal(previous),
+        None if change is None else Decimal(change),
+    )
+
+
+def test_payees_carry_their_share_and_change(ledger: TestClient) -> None:
+    """#1691: the later month spent 194.25, the one before 221.50."""
+    answer = _summary(ledger, group_by="payee", **_previous())
+    assert Decimal(answer["grand_total"]) == Decimal("194.25")
+    assert {g["key"]: _figures(g) for g in answer["groups"]} == {
+        "Larkspur Market": (46, Decimal("120.00"), Decimal("-30.00")),
+        "Ostrich Bistro": (31, Decimal(0), Decimal("60.00")),  # new this month
+        "Petrel Fuel": (15, Decimal("55.00"), Decimal("-25.00")),
+        "(none)": (5, Decimal(0), Decimal("10.00")),
+        "Corvid Cafe": (2, Decimal("46.50"), Decimal("-42.25")),
+    }
+    # A limit on the listed payees does not cut the earlier period's list.
+    first = _summary(ledger, group_by="payee", limit=1, **_previous())
+    assert first["truncated"] and first["groups"] == answer["groups"][:1]
+    # Without an earlier period the share stands alone.
+    alone = _summary(ledger, group_by="payee", start=_month_start(1).isoformat())
+    assert [_figures(g) for g in alone["groups"]] == [
+        (_figures(g)[0], None, None) for g in answer["groups"]
+    ]
+
+
+def test_an_earlier_list_cut_short_leaves_a_change_unknown(
+    ledger: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The largest payee of the earlier month is known; every other one is
+    unknown, not zero. The chart read's categories follow the same rule."""
+    monkeypatch.setattr("purser.ledger.reporting.SPENDING_GROUPS_MAX", 1)
+    payees = _summary(ledger, group_by="payee", **_previous())["groups"]
+    assert {g["key"]: g["change"] is None for g in payees} == {
+        "Larkspur Market": False,
+        "Ostrich Bistro": True,
+        "Petrel Fuel": True,
+        "(none)": True,
+        "Corvid Cafe": True,
+    }
+    assert all(g["previous"] is None for g in payees if g["change"] is None)
+    chart = ledger.get("/charts/spending", params=_previous()).json()
+    assert [b["key"] for b in chart["bars"] if b["change"] is not None] == ["expenses.groceries"]
+
+
+def test_categories_and_the_chart_read_give_the_same_share_and_change(
+    ledger: TestClient,
+) -> None:
+    groups = _summary(ledger, rollup=True, **_previous())["groups"]
+    chart = ledger.get("/charts/spending", params=_previous()).json()
+    assert {g["key"]: _figures(g) for g in groups} == {b["key"]: _figures(b) for b in chart["bars"]}
+    assert _figures(groups[0]) == (51, Decimal("120.00"), Decimal("-20.00"))
+
+
+def test_share_and_change_of_refunds_income_and_months(ledger: TestClient) -> None:
+    day = _month_start(1).replace(day=20)
+    _post(ledger, CHECKING, "expenses.groceries", "25.00", day, "Refund Desk")
+    refund = _summary(ledger, group_by="payee", **_previous())["groups"][-1]
+    assert (refund["key"], _figures(refund)) == ("Refund Desk", (0, Decimal(0), Decimal("-25.00")))
+    # Income reads negative, so it has no share; its change still does.
+    (salary,) = _summary(ledger, group_by="payee", category="income", **_previous())["groups"]
+    assert _figures(salary) == (None, Decimal("-2000.00"), Decimal(0))
+    (month,) = _summary(ledger, group_by="month", **_previous())["groups"]
+    assert _figures(month) == (100, None, None)
+
+
+def test_previous_period_refusals(ledger: TestClient) -> None:
+    whole = _previous()
+    for params in (
+        {"previous_start": whole["previous_start"]},
+        {"previous_end": whole["previous_end"]},
+        {"previous_start": whole["previous_end"], "previous_end": whole["previous_start"]},
+    ):
+        assert ledger.get("/spending/summary", params=params).status_code == 422

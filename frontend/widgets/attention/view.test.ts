@@ -212,7 +212,7 @@ describe("attention widget", () => {
     });
   });
 
-  it("an action that needs a bank row opens the item in Purser instead", () => {
+  it("an action that needs a bank transaction opens the item in Purser instead", () => {
     const { host, act } = fakeHost();
     render(DEMO, host);
     fireEvent.click(getByRole(item(1), "button", { name: "Find payment…" }));
@@ -279,23 +279,23 @@ describe("attention widget", () => {
     const combination = card.querySelector(".attention-combination") as HTMLElement;
     expect(combination.dataset.row).toBe(ID(11));
     // The bank row, each entry with its days from the row, the total and the difference.
-    expect(combination.querySelector("p")!.textContent).toBe("Bank row Nov 16 · EXAMPLE PLAN CONTRIBUTION · $600 · posted");
+    expect(combination.querySelector("p")!.textContent).toBe("Bank transaction Nov 16 · EXAMPLE PLAN CONTRIBUTION · $600 · posted");
     expect([...combination.querySelectorAll("li")].map((li) => li.textContent)).toEqual([
-      "Nov 14 · EXAMPLE PAYROLL · $400 · 2 days before the row",
-      "Nov 14 · EXAMPLE PAYROLL · $200 · 2 days before the row",
+      "Nov 14 · EXAMPLE PAYROLL · $400 · 2 days before the bank transaction",
+      "Nov 14 · EXAMPLE PAYROLL · $200 · 2 days before the bank transaction",
     ]);
     expect(combination.lastElementChild!.previousElementSibling!.textContent).toBe(
       "Entries total $600 · difference $0 · same payee",
     );
     // One Merge, on the combination; no Keep, and no button that only opens Purser to choose.
-    expect([...card.querySelectorAll("button")].map((b) => b.textContent)).toEqual(["Merge", "Open in Purser"]);
+    expect([...card.querySelectorAll("button")].map((b) => b.textContent)).toEqual(["Match", "Open in Purser"]);
   });
 
   it("merges the chosen combination through the host: its entries and its row", async () => {
     const { host, act } = fakeHost();
     render(DEMO, host);
-    fireEvent.click(getByRole(item(10), "button", { name: "Merge" }));
-    await waitFor(() => expect(getByText(item(10), "✓ Merge")).toBeTruthy());
+    fireEvent.click(getByRole(item(10), "button", { name: "Match" }));
+    await waitFor(() => expect(getByText(item(10), "✓ Match")).toBeTruthy());
     expect(act).toHaveBeenCalledTimes(1);
     expect(act).toHaveBeenCalledWith("merge_split_entries", {
       account: ID(10),
@@ -306,9 +306,9 @@ describe("attention widget", () => {
       row_ids: [ID(11)],
     });
     // Decided: no second Merge on the account.
-    expect(queryByRole(item(10), "button", { name: "Merge" })).toBeNull();
+    expect(queryByRole(item(10), "button", { name: "Match" })).toBeNull();
     expect(host.tellModel).toHaveBeenCalledWith(
-      `Decided in the Needs attention widget: split_entries ${ID(10)}: Merge.`,
+      `Decided in the Needs attention widget: split_entries ${ID(10)}: Match.`,
     );
   });
 
@@ -328,16 +328,16 @@ describe("attention widget", () => {
     const item10 = { ...split.items[0], combinations: [first, second], combination_count: 5, undone: 1 };
     render({ ...DEMO, groups: [{ ...split, items: [item10] }] }, host);
     expect(item(10).textContent).toContain(
-      "5 combined matches · the first 2 shown · 1 merge undone by the bank's change of a pending row",
+      "5 combined matches · the first 2 shown · 1 match undone by the bank's change of a pending transaction",
     );
     const cards = [...item(10).querySelectorAll<HTMLElement>(".attention-combination")];
     expect(cards).toHaveLength(2);
     expect([...cards[1].querySelectorAll("li")].map((li) => li.textContent)).toEqual([
-      "Dec 1 · Match · $350 · 1 day after the row",
-      "Nov 30 · $250 · the same day as the row",
+      "Dec 1 · Match · $350 · 1 day after the bank transaction",
+      "Nov 30 · $250 · the same day as the bank transaction",
     ]);
     expect(cards[1].textContent).not.toContain("same payee");
-    fireEvent.click(getByRole(cards[1], "button", { name: "Merge" }));
+    fireEvent.click(getByRole(cards[1], "button", { name: "Match" }));
     expect(act).toHaveBeenCalledWith("merge_split_entries", {
       account: ID(10),
       entries: [
@@ -348,11 +348,11 @@ describe("attention widget", () => {
     });
   });
 
-  it("offers no Merge on an item that only reports merges the bank undid", () => {
+  it("offers no Match on an item that only reports merges the bank undid", () => {
     const split = DEMO.groups.find((g) => g.key === "split_entries")!;
     const undoneOnly = { ...split.items[0], combinations: [], undone: 2, actions: [] };
     render({ ...DEMO, groups: [{ ...split, items: [undoneOnly] }] }, fakeHost().host);
-    expect(item(10).textContent).toContain("2 merges undone by the bank's change of a pending row");
+    expect(item(10).textContent).toContain("2 matches undone by the bank's change of a pending transaction");
     expect([...item(10).querySelectorAll("button")].map((b) => b.textContent)).toEqual(["Open in Purser"]);
   });
 

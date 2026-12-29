@@ -172,7 +172,10 @@ series cannot hide an extreme.
 Reconciling an account posts one adjustment for the difference between a
 statement balance and the register on that date, and records it. It compares
 against the same chain-head rows the running balance uses, on a basis you
-choose: posted rows only, or posted plus pending. Nothing re-checks it
+choose: posted rows only, or posted plus pending. You can instead name the
+transactions the statement includes, and it compares against the cleared
+balance plus those. An account with no bank feed is compared with its whole
+balance unless you name them. Nothing re-checks it
 afterwards: a later write moves the balance like any other, and
 voiding the adjustment undoes the reconciliation. Manual brokerage accounts
 require `component: "cash"` and reconcile only cash, excluding securities and
@@ -187,27 +190,32 @@ which every spending report leaves out and shows on its own line.
 ## Loans
 
 A loan is a ledger like any other account: its balance is its register, so a
-payment you enter, an interest charge and the lender's own rows all count, and
+payment you enter, an interest charge and the lender's own transactions all count, and
 the balance on any date is what the register says on that date.
 
 A mapped loan follows its lender: an entry you make is kept, and the next
 sync on or after its date brings the balance back to the lender's figure,
 with a dated row labelled **Balance the lender reported** for the
-difference. Rows the lender sends import as usual. This holds for a payment
+difference. Transactions the lender sends import as usual. This holds for a payment
 entered on the paying account too (a split's loan line or a transfer),
-whatever rows the lender uses to describe it: one row, several, or none.
-Nothing on a loan waits for the lender's own row: the paying account's bank
-row is the whole transfer, as for an account with no feed, and a split's
-loan line counts as soon as it is made. A lender row equal to the payment
-still joins it, in the same sync it arrives; the lender's other rows stay
-its own. A transfer pays the whole amount to the loan, so the lender's
+whatever the lender sends to describe it: one transaction, several, or none.
+Nothing on a loan waits for the lender's own transaction: the paying account's bank
+transaction is the whole transfer, as for an account with no feed, and a split's
+loan line counts as soon as it is made. A lender transaction equal to the payment
+still joins it, in the same sync it arrives; the lender's other transactions stay
+its own. A payment you enter on the loan itself, on one side only, works the
+same way: it counts from its date, waits for no bank transaction and is never listed
+as unmatched, and the lender's next balance is compared with a register that
+has it. It stays pending and is never posted by hand, so that a lender transaction
+equal to it can take its place. If you enter one the lender's balance already includes, both stay in
+the register until the next sync brings the balance back. A transfer pays the whole amount to the loan, so the lender's
 interest share ends up in the balance adjustment, never in spending: to
 track interest, pay with a split, a loan line for the principal and an
 interest line. If the lender posts a payment a few days after you
 enter it, a sync in between brings the balance back to the lender's figure,
-and the sync that brings the lender's row posts the opposite row: the two
+and the sync that brings the lender's transaction posts the opposite row: the two
 cancel. The adjustment is a balance change outside spending and income.
-A row the lender sends that pays the loan down (a payment, a principal-only
+A transaction the lender sends that pays the loan down (a payment, a principal-only
 payment, or the principal, interest and escrow parts of one) repeats money
 your paying account already records, so Purser files it in
 [Balance adjustments](../../explanation/categories/#balance-adjustments): it
@@ -217,7 +225,7 @@ uncategorized and asks. A category rule, or the category you chose before
 for that payee on the loan, comes first. A refund or credit posted to a
 loan (a rebate, a merchant refund on store financing) lands in Balance
 adjustments too; recategorize it by hand when it is real income. On a
-loan with a feed, these lender payment rows make up most of the Balance
+loan with a feed, these lender payments make up most of the Balance
 adjustments line on the Spending page.
 
 To state the balance yourself, reconcile the loan to the lender's figure, with
@@ -316,14 +324,13 @@ and your agent show the same figures:
   and what is left over; add `previous_start` and `previous_end` for the
   change from an earlier period.
 - `GET /budgets/{id}/charts/actual?period=2026-11`: budget against actual, a
-  bar per top-level budget line.
+  bar per top-level budget line. Bars whose categories share a name carry their
+  parents' names (`Auto › Insurance`).
 
 A percent change of 1,000% or more is left out (`change_pct` is null): from a
 window that opens near zero it means nothing, and the amount says it alone.
 The figures are the ones `/balance/history`, `/forecast`, `/networth/history`,
-`/spending/summary` and the budget status report, so they always agree. See
-[DESIGN.md](https://github.com/mlamoure/purser/blob/main/DESIGN.md) for each
-field.
+`/spending/summary` and the budget status report, so they always agree.
 
 
 ## Future value on the Overview

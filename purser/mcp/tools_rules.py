@@ -180,8 +180,8 @@ async def preview_rule(
 @audited_tool(kind="read", entity="rule", scope="read", emits=Emits(payee=True, rule_text=True))
 async def preview_link_rule(transaction_ids: list[str], counts: bool = False) -> dict[str, Any]:
     """The rule a link of these rows would make, before you link them: two
-    one-sided rows (or a bank row and the transfer waiting for it) as
-    confirm_transfer takes them, or a split and the bank row(s) matching its
+    one-sided rows (or a bank transaction and the transfer waiting for it) as
+    confirm_transfer takes them, or a split and the bank transaction(s) matching its
     entry. Answers the transfer_link rule as a sentence and its fields,
     covered_by (a rule that already covers the pair), repeats (the pattern
     repeats: ask the person whether to link it automatically; create_rule on

@@ -726,8 +726,8 @@
     "merge": null,
     "split_entry": null,
     "waiting_for_bank": false,
-    "clearing_status": null,
-    "clearing_date": null,
+    "clearing_status": "not_cleared",
+    "clearing_date": "entered-2",
     "clearing_marked": false,
     "unmatched": null,
     "has_linked_originals": false,
@@ -746,7 +746,7 @@
     "starting_balance": false,
     "opening_balance": false,
     "void": null,
-    "created_at": "instant-2"
+    "created_at": "instant-3"
    }
   ],
   "total": 1,

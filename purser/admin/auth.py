@@ -110,33 +110,42 @@ def require_write(token: CurrentToken) -> ApiToken:
 BROWSER_ONLY_CODE = "browser_sign_in_required"
 
 
-def browser_only(session: Session, token: ApiToken, more: str = "") -> HTTPException:
-    """Compatibility error for a grant missing the required approval."""
+def _client_name(session: Session, token: ApiToken) -> str | None:
     grant = session.get(OAuthGrant, token.grant_id) if token.grant_id is not None else None
     client = grants.CLIENTS.get(grant.client_id) if grant is not None else None
-    where = client.name if client is not None else "this device"
+    return client.name if client is not None else None
+
+
+def _browser_only(message: str) -> HTTPException:
     return HTTPException(
-        status.HTTP_403_FORBIDDEN,
-        detail={
-            "code": BROWSER_ONLY_CODE,
-            "message": (
-                "Use Purser's web app in a browser to approve this action. "
-                f"The current sign-in on {where} lacks this permission." + more
-            ),
-        },
+        status.HTTP_403_FORBIDDEN, detail={"code": BROWSER_ONLY_CODE, "message": message}
+    )
+
+
+def role_refused(session: Session, token: ApiToken, what: str = "") -> HTTPException:
+    """The refusal of a device grant without role access (decision 420). A
+    sign-in that exists cannot be approved later, in the web app or anywhere
+    else, so it says to sign in again. ``what`` is a sentence on the request."""
+    name = _client_name(session, token)
+    return _browser_only(
+        f"This device signed in{f' to {name}' if name else ''} without your account's "
+        "permissions. Sign in again on this device and choose Allow." + (f" {what}" if what else "")
     )
 
 
 def require_browser_grant(token: CurrentToken, session: DbSession) -> ApiToken:
     """Only the initiating browser session may approve an OAuth request."""
     if not grants.from_browser(session, token):
-        raise browser_only(session, token)
+        raise _browser_only(
+            "Use Purser's web app in a browser to approve this action. The current sign-in on "
+            f"{_client_name(session, token) or 'this device'} lacks this permission."
+        )
     return token
 
 
 def require_role_access(token: ApiToken, session: Session) -> ApiToken:
     if not grants.has_role_access(session, token):
-        raise browser_only(session, token, ". Sign in again to approve your role on this device.")
+        raise role_refused(session, token)
     return token
 
 

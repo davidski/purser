@@ -9,8 +9,7 @@ the ledger, for all your investment accounts, an account group (Brokerage,
 Retirement, Other), a tax type, one account, a holding or a lot, over any
 period. The `investment_performance` tool and
 `GET /investments/performance` return the same figures, so an agent never does
-the arithmetic. The design is in
-[DESIGN.md section 8](https://github.com/mlamoure/purser/blob/main/DESIGN.md).
+the arithmetic.
 
 ## The figures
 
@@ -76,9 +75,12 @@ was sold.
   shares that came in without the account's cash. If your bank also shows
   the contribution arriving and the purchase leaving, tick it (funded from
   cash), or the money counts twice.
-- **A share count entered by hand** is money added at that day's value, so a
-  reinvested dividend entered only as a new count counts as added, not
-  earned. Record the dividend and a purchase to count it as return.
+- **A share count entered by hand** is money added to the account at that
+  day's value, so a reinvested dividend entered only as a new count counts as
+  added to the account, not earned. The holding itself still counts the
+  dividend in its gain, so in the breakdown by holding "Cash and other" shows
+  the same amount as a loss. Record the dividend and a purchase paid with the
+  account's cash to count it as return in both.
 - **A fee outside the Fees category** (an advisory fee under Financial
   services, foreign tax withheld) counts as money taken out, not as a fee.
 - **Shares that arrive on a bank-connected account with no cash row** (a vest
@@ -89,17 +91,21 @@ was sold.
   them.
 - **A switch between bank holdings and holdings entered in Purser**: where the
   two counts differ, the step counts as the account joining tracking again,
-  not as a gain.
+  not as a gain. A dividend paid on that very day is not in the holding's
+  gain either.
 
 ## A holding and a lot
 
 A holding's **gain** (in the Holdings tab's Performance columns, in the
 breakdown by holding, and as the **gain on it** in the holding's own figures)
-is the change in its value not explained by buying and selling, plus what its
-shares **paid out to cash** (dividends): the same thing its return beside the
+is the change in its value not explained by buying and selling, plus the
+**dividends paid** on its shares: the same thing its return beside the
 benchmark measures, so a fund paying dividends at a flat price shows both a
-gain and a return. The paid-out amount is also given on its own. Without the
-price provider's total-return data, what it paid out is unknown and the gain
+gain and a return. A dividend reinvested the day it is paid counts the same
+way: the dividend as paid, the shares it bought as put in. So a money
+market fund at a constant price gains what it paid, whether or not the
+dividends stayed in it. **Dividends paid** is also given on its own. Without the
+price provider's total-return data, that figure is unknown and the gain
 is the price's alone. What a holding shows as added is what was put into it
 less what was taken out, trades included: a purchase with the account's own
 cash counts there, though for the account it is no money added. A purchase
@@ -107,8 +113,10 @@ paid from the account's cash, or a sale paid into it, entered with its price
 counts at what was paid or received, fees included, so shares bought below the market (an employee stock purchase
 discount, say) show the difference as the holding's gain; shares that came
 in or left without the account's cash, and a share count with no price, count
-at that day's close. On a
-bank-connected account the paid-out figure also carries the difference between
+at that day's close. When a trade's cash lands on a later day than the
+trade, that cash is in "Cash and other" from the day of the trade, never in
+the holding's gain. On a
+bank-connected account **Dividends paid** also carries the difference between
 your bank's prices and market closes, and the market's moves while your bank's
 figures stood still: when the bank sends new shares after a few stale days,
 only the new shares at that day's price count as money added. The security's own return is its total

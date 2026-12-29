@@ -43,7 +43,6 @@ router = APIRouter(prefix="/suggestions", tags=["suggestions"])
 
 SuggestionKind = Literal[
     "schedule",
-    "transfer_link",
     "match",
     "transfer_pair",
     "split",
@@ -51,24 +50,24 @@ SuggestionKind = Literal[
     "sign_change",
     "split_backing",
 ]
+# What a listed row may be: decided transfer_link rows stay as history (decision
+# 241), so a list with no kind filter still answers them; no filter names them.
+ListedSuggestionKind = Literal[SuggestionKind, "transfer_link"]
 SuggestionStatus = Literal["open", "accepted", "rejected", "withdrawn"]
 
 
 class SuggestionOut(BaseModel):
     id: uuid.UUID
-    kind: SuggestionKind = Field(
+    kind: ListedSuggestionKind = Field(
         description=(
             "schedule: a recurring bill or transfer to expect (draft = a schedule). "
-            "transfer_link: retired (decision 241), listed as history only: it proposed a "
-            "transfer_link rule after a manual transfer confirm; a link now creates its rule "
-            "itself (create_rule). "
-            "match: an open match proposal pairing an expected row with a bank row "
+            "match: an open match proposal pairing an expected row with a bank transaction "
             "(draft = the pair; accept confirms it, reject rejects it for good). "
-            "transfer_pair: a transfer candidate, two bank rows of exactly opposite amounts on "
-            "two accounts that nothing links automatically (draft = the pair; accept confirms "
-            "the transfer, reject remembers it is not one). "
-            "split: a recommended split. A new bank row from a payee with a split a person or "
-            "an agent made for a close amount (draft = the row and the lines to apply; accept "
+            "transfer_pair: a transfer candidate, two bank transactions of exactly opposite "
+            "amounts on two accounts that nothing links automatically (draft = the pair; accept "
+            "confirms the transfer, reject remembers it is not one). "
+            "split: a recommended split. A new bank transaction from a payee with a split a person "
+            "or an agent made for a close amount (draft = the row and the lines to apply; accept "
             "splits it). "
             "trade_rule: proposed by marking a row a securities trade (draft = a categorize "
             "rule that marks rows like it on that brokerage account as a securities trade). "
@@ -76,10 +75,11 @@ class SuggestionOut(BaseModel):
             "holds with the opposite sign, so it may have changed how it signs amounts on that "
             "account (draft = account, count, skipped, imported, pairs; accept acknowledges it, "
             "and only a newly re-sent transaction opens it again). "
-            "split_backing: a bank row (or one day's rows from one fetch) that may be the other "
-            "side of a split's unbacked [Account] line (draft = the split, the line and the rows; "
-            "accept matches the entry to them, reject remembers they are not its row). A "
-            "certain row is matched on its own, recorded already accepted, source automatic."
+            "split_backing: a bank transaction (or one day's from one fetch) that may be the "
+            "other side of a split's unbacked [Account] line (draft = the split, the line and the "
+            "bank transactions; accept matches the entry to them, reject remembers they are not "
+            "its own). A certain one is matched on its own, recorded already accepted, source "
+            "automatic. transfer_link: a decided card from an earlier release, history only."
         )
     )
     status: str = Field(
@@ -171,7 +171,7 @@ class DecisionRequest(BaseModel):
 
 class TransferPairDecisionOut(LinkRuleOutcomeOut):
     merged_transaction_id: uuid.UUID = Field(
-        description="the ONE transfer transaction the two bank rows became"
+        description="the ONE transfer transaction the two bank transactions became"
     )
 
 
@@ -189,7 +189,7 @@ class AmountMatchOfferOut(BaseModel):
 
 
 class PriceChangeOfferOut(BaseModel):
-    """After a person confirms a match whose bank row differs from a fixed
+    """After a person confirms a match whose bank transaction differs from a fixed
     schedule's amount (decision 197): offer to make it the schedule's amount
     (PATCH /schedules/{schedule_id} with amount)."""
 
@@ -213,7 +213,9 @@ class AttachedAutomaticallyOut(BaseModel):
     account_name: str
     line_target: str
     split_date: date_type
-    posted_date: date_type = Field(description="the bank row's date (the first, for several)")
+    posted_date: date_type = Field(
+        description="the bank transaction's date (the first, for several)"
+    )
     posted_amount: PlainDecimal = Field(description="its leg on the line's account (their sum)")
     rows: int
     decided_at: datetime
@@ -246,7 +248,7 @@ class DecisionOut(BaseModel):
     transfer: TransferPairDecisionOut | None = Field(
         default=None,
         description=(
-            "transfer_pair accepts: the transfer the pair merged into, and its rule "
+            "transfer_pair accepts: the transfer the pair became, and its rule "
             "(create_rule) or whether the pattern repeats"
         ),
     )
@@ -255,12 +257,14 @@ class DecisionOut(BaseModel):
     )
     split_backing: SplitBackingDecisionOut | None = Field(
         default=None,
-        description="split_backing accepts: the split whose entry the rows matched, the rows, "
+        description="split_backing accepts: the split whose entry was matched, the bank "
+        "transactions, "
         "and the rule (create_rule) or whether the pattern repeats",
     )
     price_change_offer: PriceChangeOfferOut | None = Field(
         default=None,
-        description="match accepts on a fixed schedule whose bank row's amount differs from "
+        description="match accepts on a fixed schedule whose bank transaction's amount "
+        "differs from "
         "the schedule's (decision 197): offer it as the new amount",
     )
     amount_match_offer: AmountMatchOfferOut | None = Field(
@@ -359,8 +363,8 @@ def list_suggestions(
 ) -> list[SuggestionOut]:
     """The inbox: open suggestions by confidence (snoozed ones hidden until
     their date unless include_snoozed). `kind` narrows it to schedules, to
-    the transfer-link rules manual confirms proposed, to the matcher's open
-    match proposals, or to the recent transfer candidates (transfer_pair).
+    the matcher's open match proposals, or to the recent transfer candidates
+    (transfer_pair).
     At most `limit` rows a page; GET /suggestions/counts says how many of
     each kind there are, and `offset` reaches the next page."""
     try:
@@ -419,7 +423,6 @@ class SuggestionCountsOut(BaseModel):
 
     total: int
     schedule: int
-    transfer_link: int
     match: int
     transfer_pair: int
     split: int
@@ -550,12 +553,12 @@ def undo(
     """Take back a decision on a match or split_backing card (write scope).
     A match card (#705): accepted → the match goes back to review; rejected
     → the pair is proposed again and the rejection forgotten; returns the
-    open card — the same one for a schedule occurrence. A split_backing card
-    (decision 180): accepted (by a person, or automatically at import) → its
-    rows are detached exactly, which is remembered (the card is returned
-    rejected, and nothing attaches them again); rejected → the card is open
-    again. 422 when the rows moved on since, or for any other kind or
-    status."""
+    open card — the same one, unless the bank transaction was corrected since. A
+    split_backing card (decision 180): accepted (by a person, or automatically
+    at import) → its bank transactions are detached exactly, which is remembered (the card
+    is returned rejected, and nothing attaches them again); rejected → the
+    card is open again. 422 when the transactions moved on since, or for any other
+    kind or status."""
     try:
         row = service.undo_match_decision(session, suggestion_id=suggestion_id, token=token)
     except LedgerError as exc:
@@ -585,7 +588,7 @@ def decide(
     rejects it for good; it has nothing to edit. If its proposal is already
     gone the suggestion is withdrawn and the call answers 422. A
     transfer_pair suggestion's accept confirms the transfer (as POST
-    /matching/confirm-transfer does: `transfer` names the merged row, and
+    /matching/confirm-transfer does: `transfer` names the linked transfer, and
     with `create_rule` the transfer_link rule it made) and reject remembers that the pair
     is not a transfer — the automatic link paths leave it alone too; nothing
     to edit, and a pair whose rows moved on withdraws it with a 422. A split
@@ -593,7 +596,7 @@ def decide(
     edited `lines`, edit_then_accept) through PUT /transactions/{id}/split;
     a row that stopped being splittable answers 422. A sign_change
     suggestion's accept (or reject) acknowledges it; nothing else changes. A
-    split_backing suggestion's accept matches the split entry to its rows
+    split_backing suggestion's accept matches the split entry to its bank transactions
     (`split_backing`, with `create_rule` the rule too), reject remembers they
     are not its row (exactly); nothing to edit, and rows that moved on
     withdraw it with a 422. `create_rule`, `link_earlier` and `confirm_links`

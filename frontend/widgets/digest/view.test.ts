@@ -26,6 +26,7 @@ function quiet(overrides: Partial<WhatsNewResult> = {}): WhatsNewResult {
 function budgetLine(overrides: Partial<DigestBudgetLine> = {}): DigestBudgetLine {
   return {
     category: "expenses.dining",
+    name: "Dining",
     period: "2026-11",
     level: "over",
     budget: "300.00",
@@ -72,6 +73,7 @@ describe("digest widget budget section", () => {
             budgetLine(),
             budgetLine({
               category: "expenses.utilities",
+              name: "Utilities",
               level: "projected_over",
               budget: "200.00",
               actual: "150.00",
@@ -92,6 +94,16 @@ describe("digest widget budget section", () => {
     expect(utilities.textContent).toContain("Utilities projected over budget");
     expect(utilities.querySelector("svg")?.getAttribute("stroke")).toBe("var(--text-warning)");
     expect(root.textContent).not.toContain("Quiet since your last check.");
+  });
+
+  it("shows the names the server gives, so two lines named alike differ (#1726)", () => {
+    const lines = [
+      budgetLine({ category: "expenses.auto.insurance", name: "Auto › Insurance" }),
+      budgetLine({ category: "expenses.home.insurance", name: "Home › Insurance" }),
+    ];
+    render(quiet({ budget: { count: 2, lines, truncated: false } }), host);
+    expect(budgetRow("expenses.auto.insurance").textContent).toContain("Auto › Insurance over budget");
+    expect(budgetRow("expenses.home.insurance").textContent).toContain("Home › Insurance over budget");
   });
 
   it("counts the lines the cap left out", () => {

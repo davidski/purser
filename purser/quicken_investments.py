@@ -65,9 +65,11 @@ from purser import (
     clock,
     crypto,
     import_mapping,
+    lineage,
     networth,
     qif_import,
     quicken_import,
+    transfers,
 )
 from purser import ledger as ledger_service
 from purser.config import get_settings
@@ -76,9 +78,11 @@ from purser.core import import_overrides as core_overrides
 from purser.core import ledger as core_ledger
 from purser.core import quicken_mac_investments as quicken
 from purser.core.numkey import number_key
+from purser.db import id_in
 from purser.decimals import plain
 from purser.holdings import history, overlay, prices, projection
 from purser.ledger import LedgerError
+from purser.ledger.errors import closed_account
 from purser.models import Account, ApiToken, HoldingsSnapshot, Posting, Schedule, Transaction
 
 SOURCE_NOTE = "Quicken for Mac data file"
@@ -514,8 +518,8 @@ def _steps(
     the days after today left out.
 
     A step carries the day's shares added or removed with no cash (#1344),
-    a removal at most what the day began with, so the count never goes below
-    zero on its way to the day's."""
+    a removal at most what the day began with after its split event, so the
+    count never goes below zero on its way to the day's."""
     series = [p.holdings() for p in positions]
     in_kind: dict[date_type, Decimal] = {}
     for position in positions:
@@ -545,7 +549,9 @@ def _steps(
             if whole is None:
                 folded += 1
             split = whole
-        moved = max(in_kind.get(day, ZERO), -previous)
+        # The day's split event applies before its removal (#624, #1705).
+        start = previous if split is None else core.split_quantity(previous, *split)
+        moved = max(in_kind.get(day, ZERO), -start)
         if quantity == previous and split is None and not moved:
             continue
         if not steps and quantity == 0 and split is None and not moved:
@@ -604,9 +610,7 @@ def _plan_account(
                 "holdings entered in Purser first"
             )
         elif account.closed_at is not None:
-            plan.refusal = (
-                f"{account.path} is closed and never had holdings entered in Purser; reopen it"
-            )
+            plan.refusal = closed_account(account.path)
         else:
             plan.switch_to_manual = True
             plan.holdings_source = "manual"
@@ -887,8 +891,6 @@ def _stored_amounts(
     for an account not created yet, None): a
     row a person corrected is read at its correction, a void one at zero
     (``lineage.current_rows``, #925)."""
-    from purser import lineage
-
     carried: dict[str, uuid.UUID] = {}
     wanted = list(hashes)
     for start in range(0, len(wanted), 1000):
@@ -1250,8 +1252,11 @@ def _file_import_clause() -> Any:
 
 
 def _file_rows_before(session: Session, account_id: uuid.UUID, day: date_type) -> Decimal:
-    """What the file imports' pending and posted rows dated before ``day``
-    sum to on the account: the cash a handover takes out (#896)."""
+    """What the file imports' rows dated before ``day`` brought the account:
+    the cash a handover takes out (#896). Each row counts once, at the amount
+    the file gave it, whatever was done to it since (#1220): a corrected or
+    voided posted row stays posted under its correction, an unlinked one is
+    its clone, and a linked one is void (``_linked_file_cash``)."""
     total = session.execute(
         select(func.coalesce(func.sum(Posting.amount), 0))
         .join(Transaction, Transaction.id == Posting.transaction_id)
@@ -1262,7 +1267,95 @@ def _file_rows_before(session: Session, account_id: uuid.UUID, day: date_type) -
             _file_import_clause(),
         )
     ).scalar_one()
-    return Decimal(total)
+    return Decimal(total) + _linked_file_cash(session, account_id, day)
+
+
+def _linked_file_cash(session: Session, account_id: uuid.UUID, day: date_type) -> Decimal:
+    """What the sum over live file rows is off by because rows were linked
+    into transfers (#1220). Linking voids a row, or the correction that
+    replaced it, and the transfer's leg stands for it.
+
+    A transfer has one leg on the account, for the cash of every row of the
+    account linked into it. Whose cash that is, the oldest record of it
+    says: of those rows and of the leg, each followed back to the row it
+    began as. The file brought it when that is the file's row, which then
+    counts although it is void. Otherwise the account had the cash before
+    the file's row came: a person's entry or the feed's row linked into the
+    same transfer, or the other side made a transfer to this account
+    earlier. The file's row was a second record of it and the link took it
+    out of the account, so it does not count, not even through a posted
+    original under a correction. Nor does it when a file import wrote the
+    leg itself, which the sum already counts.
+
+    The transfer's own age says nothing: a link writes a new one for cash
+    the account may have had for years."""
+    linked = {
+        row_id: into
+        for row_id, into in session.execute(
+            select(Transaction.id, Transaction.superseded_by)
+            .join(Posting, Posting.transaction_id == Transaction.id)
+            .where(
+                Posting.account_id == account_id,
+                Transaction.status == "void",
+                Transaction.superseded_by.is_not(None),
+                transfers.linked_original_clause(),
+            )
+        )
+        if into is not None
+    }
+    if not linked:
+        return ZERO
+    earlier = lineage.ancestry(session, {*linked, *linked.values()})
+    history_ids = {*earlier, *(row_id for ids in earlier.values() for row_id in ids)}
+    # Of all those rows, the ones with a leg on the account.
+    here = {
+        row.id: row
+        for row in session.execute(
+            select(
+                Transaction.id,
+                Transaction.status,
+                Transaction.date,
+                Transaction.created_at,
+                _file_import_clause().label("from_file"),
+                func.sum(Posting.amount).label("amount"),
+            )
+            .join(Posting, Posting.transaction_id == Transaction.id)
+            .where(id_in(Transaction.id, history_ids), Posting.account_id == account_id)
+            .group_by(Transaction.id)
+        )
+    }
+
+    def line(row_id: uuid.UUID) -> list[Any]:
+        """The row and what it was before, newest first, on the account."""
+        return [here[i] for i in (row_id, *earlier[row_id]) if i in here]
+
+    # Per transfer, the lines of the rows linked into it. A row that came
+    # back from a link is its own clone's history, no link.
+    joined: dict[uuid.UUID, list[list[Any]]] = {}
+    for row_id, into in linked.items():
+        if row_id not in earlier[into]:
+            joined.setdefault(into, []).append(line(row_id))
+    total = ZERO
+    for into, lines in joined.items():
+        leg = line(into)
+        counts = (
+            bool(leg)
+            and here[into].status in ("pending", "posted")
+            and not leg[-1].from_file  # the sum has it
+        )
+        # Rows written in one transaction share a time: the file's come first.
+        oldest = min(
+            (rows[-1] for rows in (*lines, leg) if rows),
+            key=lambda row: (row.created_at, not row.from_file),
+        )
+        for rows in lines:
+            file_row = next((row for row in rows if row.from_file), None)
+            if file_row is None or file_row.date >= day:
+                continue
+            brought = counts and rows[-1] is oldest
+            summed = file_row.status in ("pending", "posted")
+            total += (int(brought) - int(summed)) * Decimal(file_row.amount)
+    return total
 
 
 def _live(rows: Sequence[quicken_import.PlannedRow]) -> list[quicken_import.PlannedRow]:

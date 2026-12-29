@@ -9,7 +9,7 @@ description: >-
   with a read + write token — the agent acts with the user's authority, and
   can request its own access but cannot mint or widen it with that token.
 metadata:
-  version: "1.38.0"
+  version: "1.39.0"
 ---
 <!--
 Source of skills/purser/SKILL.md, which scripts/export_skills.py generates:
@@ -50,7 +50,7 @@ Follow the guide for network access and keep setup on the home network.
 
    ```bash
    mkdir purser && cd purser
-   curl -fsSLO https://raw.githubusercontent.com/mlamoure/purser/v2026.12.9/docker-compose.yml
+   curl -fsSLO https://raw.githubusercontent.com/mlamoure/purser/v2027.1.0/docker-compose.yml
    docker compose pull
    ```
 
@@ -126,7 +126,9 @@ Linux](https://mlamoure.github.io/purser/how-to/clients/) if the desktop
 and browser both trust the server's HTTPS address. Otherwise offer the
 web app and the reverse proxy guide. Let the person sign in themselves. They don't need an agent
 token to pair the app. On Mac, recommend the web app and mention that Purser
-for Mac is coming soon. Everyone can keep using the web app.
+for Mac is in beta: the person can download it from its [GitHub
+releases](https://github.com/mlamoure/purser-desktop-mac/releases).
+Everyone can keep using the web app.
 
 `GET /auth/setup/status` returns `{"setup_needed":false}` once the admin
 exists. If the human sees a sign-in page before creating the admin, stop:
@@ -174,7 +176,7 @@ only when they mean it. Changing a known password is the human's too
   read call such as `list_accounts`. `GET /llms.txt` on the instance carries
   the same guide.
 - `describe` also counts the transactions that need review. A row needs
-  review only for a reason: a bank-sync row with no category, or a
+  review only for a reason: a bank transaction with no category, or a
   reconciliation adjustment. `review_batch` lists them with their `reason`.
   Categorize a row with no category (`update_transaction`), and propose a
   rule when the payee will recur; recategorize or split an adjustment to

@@ -625,6 +625,105 @@ class TestBudgetChart:
         bar = withheld["groups"][0]["bars"][0]
         assert "budget" not in bar and "variance" not in bar and "actual" in bar
 
+    @staticmethod
+    def _bar_names(
+        client: TestClient, categories: dict[str, str], lines: list[str]
+    ) -> list[list[str]]:
+        """The names a budget's bars show, level by level, for these
+        categories (path: name) and a line on each of ``lines``."""
+        for path, name in categories.items():
+            kind = "category_income" if path.startswith("income.") else "category_expense"
+            _make(client, "/categories", {"name": name, "type": kind, "path": path})
+        created = client.post(
+            "/budgets",
+            json={
+                "name": "Household",
+                "starts_on": core_budgets.month_start(today()).isoformat(),
+                "lines": [{"category": path, "amount": "120.00"} for path in lines],
+            },
+        )
+        assert created.status_code == 201, created.text
+        chart = _get(client, f"/budgets/{created.json()['id']}/charts/actual")
+        names = {b["category"]: b["name"] for g in chart["groups"] for b in g["bars"]}
+        return [names[path].split(" \u203a ") for path in lines]
+
+    def test_bars_with_the_same_name_read_with_their_parent(
+        self, ledger: dict[str, str], client: TestClient
+    ) -> None:
+        """Two lines whose categories share a name (#1703) are told apart by
+        their parents' names; a name no other bar has stays as it is."""
+        assert self._bar_names(
+            client,
+            {
+                "expenses.auto": "Auto",
+                "expenses.auto.insurance": "Insurance",
+                "expenses.home": "Home",
+                "expenses.home.insurance": "Insurance",
+            },
+            ["expenses.auto.insurance", "expenses.home.insurance", "expenses.dining"],
+        ) == [["Auto", "Insurance"], ["Home", "Insurance"], ["Dining"]]
+
+    def test_bars_carry_as_many_parents_as_tell_them_apart(
+        self, ledger: dict[str, str], client: TestClient
+    ) -> None:
+        """Where the parents share a name too, the next one up is added, and
+        only to the bars that need it."""
+        assert self._bar_names(
+            client,
+            {
+                "expenses.auto": "Auto",
+                "expenses.auto.insurance": "Insurance",
+                "expenses.auto.insurance.car": "Car",
+                "expenses.home": "Home",
+                "expenses.home.insurance": "Insurance",
+                "expenses.home.insurance.car": "Car",
+                "expenses.home.rental": "Rental",
+                "expenses.home.rental.car": "Car",
+            },
+            [
+                "expenses.auto.insurance.car",
+                "expenses.home.insurance.car",
+                "expenses.home.rental.car",
+            ],
+        ) == [["Auto", "Insurance", "Car"], ["Home", "Insurance", "Car"], ["Rental", "Car"]]
+
+    def test_a_spending_and_an_income_bar_with_one_name_read_with_their_root(
+        self, ledger: dict[str, str], client: TestClient
+    ) -> None:
+        names = self._bar_names(
+            client,
+            {"expenses.consulting": "Consulting", "income.consulting": "Consulting"},
+            ["expenses.consulting", "income.consulting"],
+        )
+        assert names == [["Expenses", "Consulting"], ["Income", "Consulting"]]
+
+    def test_a_parent_with_no_category_of_its_own_reads_as_words(
+        self, ledger: dict[str, str], client: TestClient
+    ) -> None:
+        """A parent path no category carries is named from its label."""
+        names = self._bar_names(
+            client,
+            {
+                "expenses.second_home.insurance": "Insurance",
+                "expenses.auto": "Auto",
+                "expenses.auto.insurance": "Insurance",
+            },
+            ["expenses.second_home.insurance", "expenses.auto.insurance"],
+        )
+        assert names == [["Second home", "Insurance"], ["Auto", "Insurance"]]
+
+    def test_bars_no_parent_tells_apart_keep_their_name(
+        self, ledger: dict[str, str], client: TestClient
+    ) -> None:
+        """Two categories of one name under one parent: more parents would
+        only lengthen both."""
+        names = self._bar_names(
+            client,
+            {"expenses.pets_1": "Pets", "expenses.pets_2": "Pets"},
+            ["expenses.pets_1", "expenses.pets_2"],
+        )
+        assert names == [["Pets"], ["Pets"]]
+
 
 def _qif_years(years: int) -> str:
     """A bank account's QIF with a salary and two categorized payments every

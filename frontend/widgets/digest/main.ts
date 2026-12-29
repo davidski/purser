@@ -27,6 +27,7 @@ const DEMO: WhatsNewResult = {
     lines: [
       {
         category: "expenses.dining",
+        name: "Dining",
         period: "2026-07",
         level: "over",
         budget: "300.00",

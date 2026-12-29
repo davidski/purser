@@ -1,5 +1,193 @@
 {
  "file": "Date,Payee,Amount\n2026-03-01,Synthetic Employer,900.00\n2026-03-03,Synthetic Grocer,-25.00\n2026-03-04,Synthetic Cafe,-4.50\n",
+ "preview_card": {
+  "accounts": [
+   {
+    "counts": {
+     "completed_transfers": 0,
+     "in_file": 3,
+     "old_uncleared_posted": 0,
+     "one_leg_transfers": 0,
+     "opening_balances": 0,
+     "promoted": 0,
+     "skipped_cutoff": 0,
+     "skipped_dedup": 0,
+     "skipped_investment": 0,
+     "skipped_old_uncleared": 0,
+     "skipped_scheduled": 0,
+     "skipped_unmapped": 0,
+     "skipped_zero_amount": 0,
+     "split_remainders": 0,
+     "split_transfers": 0,
+     "transfers": 0,
+     "transfers_left_one_leg": 0,
+     "uncleared": 0,
+     "would_import": 3
+    },
+    "default_cutoff": null,
+    "existing_account": null,
+    "found_created": null,
+    "mapped": {
+     "id": "00000000-0000-0000-0000-000000000001",
+     "path": "liabilities.example_card",
+     "type": "credit_card"
+    },
+    "name": "__default__",
+    "sign": {
+     "negative": "-29.50",
+     "net": "870.50",
+     "positive": "900.00",
+     "suspect": true
+    },
+    "suggested_path": null,
+    "transactions": 3,
+    "transfers_only": false,
+    "type": "checking",
+    "will_create": null
+   }
+  ],
+  "balance_only": [],
+  "balance_only_largest": [],
+  "balance_only_pairs": [],
+  "balance_only_unused": [],
+  "categories": [],
+  "categories_created": [],
+  "categories_unresolved": [],
+  "category_details": [],
+  "category_overrides": [],
+  "category_overrides_unmatched": [],
+  "category_overrides_unmatched_detail": [],
+  "category_paths": {},
+  "category_summary": [
+   {
+    "after": {
+     "amount": "-870.50",
+     "lines": 3
+    },
+    "before": {
+     "amount": "-870.50",
+     "lines": 3
+    },
+    "file_category": null,
+    "moved": []
+   }
+  ],
+  "date_range": {
+   "end": "2026-03-04",
+   "start": "2026-03-01"
+  },
+  "new_transactions": 3,
+  "suggested_request": {
+   "account_map": {
+    "__default__": "liabilities.example_card"
+   },
+   "account_options": {
+    "__default__": {
+     "cutoff": null,
+     "invert": true,
+     "uncleared": null
+    }
+   },
+   "balance_only_categories": null,
+   "category_map": {},
+   "uncleared_older_than": null
+  },
+  "total_transactions": 3
+ },
+ "preview_card_picked": {
+  "accounts": [
+   {
+    "counts": {
+     "completed_transfers": 0,
+     "in_file": 3,
+     "old_uncleared_posted": 0,
+     "one_leg_transfers": 0,
+     "opening_balances": 0,
+     "promoted": 0,
+     "skipped_cutoff": 0,
+     "skipped_dedup": 0,
+     "skipped_investment": 0,
+     "skipped_old_uncleared": 0,
+     "skipped_scheduled": 0,
+     "skipped_unmapped": 0,
+     "skipped_zero_amount": 0,
+     "split_remainders": 0,
+     "split_transfers": 0,
+     "transfers": 0,
+     "transfers_left_one_leg": 0,
+     "uncleared": 0,
+     "would_import": 3
+    },
+    "default_cutoff": null,
+    "existing_account": null,
+    "found_created": null,
+    "mapped": {
+     "id": "00000000-0000-0000-0000-000000000001",
+     "path": "liabilities.example_card",
+     "type": "credit_card"
+    },
+    "name": "__default__",
+    "sign": {
+     "negative": "-29.50",
+     "net": "870.50",
+     "positive": "900.00",
+     "suspect": true
+    },
+    "suggested_path": null,
+    "transactions": 3,
+    "transfers_only": false,
+    "type": "checking",
+    "will_create": null
+   }
+  ],
+  "balance_only": [],
+  "balance_only_largest": [],
+  "balance_only_pairs": [],
+  "balance_only_unused": [],
+  "categories": [],
+  "categories_created": [],
+  "categories_unresolved": [],
+  "category_details": [],
+  "category_overrides": [],
+  "category_overrides_unmatched": [],
+  "category_overrides_unmatched_detail": [],
+  "category_paths": {},
+  "category_summary": [
+   {
+    "after": {
+     "amount": "870.50",
+     "lines": 3
+    },
+    "before": {
+     "amount": "870.50",
+     "lines": 3
+    },
+    "file_category": null,
+    "moved": []
+   }
+  ],
+  "date_range": {
+   "end": "2026-03-04",
+   "start": "2026-03-01"
+  },
+  "new_transactions": 3,
+  "suggested_request": {
+   "account_map": {
+    "__default__": "liabilities.example_card"
+   },
+   "account_options": {
+    "__default__": {
+     "cutoff": null,
+     "invert": true,
+     "uncleared": null
+    }
+   },
+   "balance_only_categories": null,
+   "category_map": {},
+   "uncleared_older_than": null
+  },
+  "total_transactions": 3
+ },
  "preview_created": {
   "accounts": [
    {
@@ -94,6 +282,194 @@
   },
   "total_transactions": 3
  },
+ "preview_feed": {
+  "accounts": [
+   {
+    "counts": {
+     "completed_transfers": 0,
+     "in_file": 3,
+     "old_uncleared_posted": 0,
+     "one_leg_transfers": 0,
+     "opening_balances": 0,
+     "promoted": 0,
+     "skipped_cutoff": 2,
+     "skipped_dedup": 0,
+     "skipped_investment": 0,
+     "skipped_old_uncleared": 0,
+     "skipped_scheduled": 0,
+     "skipped_unmapped": 0,
+     "skipped_zero_amount": 0,
+     "split_remainders": 0,
+     "split_transfers": 0,
+     "transfers": 0,
+     "transfers_left_one_leg": 0,
+     "uncleared": 0,
+     "would_import": 1
+    },
+    "default_cutoff": "2026-03-03",
+    "existing_account": null,
+    "found_created": null,
+    "mapped": {
+     "id": "00000000-0000-0000-0000-000000000001",
+     "path": "assets.second_checking",
+     "type": "checking"
+    },
+    "name": "__default__",
+    "sign": {
+     "negative": "-29.50",
+     "net": "870.50",
+     "positive": "900.00",
+     "suspect": false
+    },
+    "suggested_path": null,
+    "transactions": 3,
+    "transfers_only": false,
+    "type": "checking",
+    "will_create": null
+   }
+  ],
+  "balance_only": [],
+  "balance_only_largest": [],
+  "balance_only_pairs": [],
+  "balance_only_unused": [],
+  "categories": [],
+  "categories_created": [],
+  "categories_unresolved": [],
+  "category_details": [],
+  "category_overrides": [],
+  "category_overrides_unmatched": [],
+  "category_overrides_unmatched_detail": [],
+  "category_paths": {},
+  "category_summary": [
+   {
+    "after": {
+     "amount": "900.00",
+     "lines": 1
+    },
+    "before": {
+     "amount": "900.00",
+     "lines": 1
+    },
+    "file_category": null,
+    "moved": []
+   }
+  ],
+  "date_range": {
+   "end": "2026-03-04",
+   "start": "2026-03-01"
+  },
+  "new_transactions": 1,
+  "suggested_request": {
+   "account_map": {
+    "__default__": "assets.second_checking"
+   },
+   "account_options": {
+    "__default__": {
+     "cutoff": "2026-03-03",
+     "invert": false,
+     "uncleared": null
+    }
+   },
+   "balance_only_categories": null,
+   "category_map": {},
+   "uncleared_older_than": null
+  },
+  "total_transactions": 3
+ },
+ "preview_feed_picked": {
+  "accounts": [
+   {
+    "counts": {
+     "completed_transfers": 0,
+     "in_file": 3,
+     "old_uncleared_posted": 0,
+     "one_leg_transfers": 0,
+     "opening_balances": 0,
+     "promoted": 0,
+     "skipped_cutoff": 0,
+     "skipped_dedup": 0,
+     "skipped_investment": 0,
+     "skipped_old_uncleared": 0,
+     "skipped_scheduled": 0,
+     "skipped_unmapped": 0,
+     "skipped_zero_amount": 0,
+     "split_remainders": 0,
+     "split_transfers": 0,
+     "transfers": 0,
+     "transfers_left_one_leg": 0,
+     "uncleared": 0,
+     "would_import": 3
+    },
+    "default_cutoff": "2026-03-03",
+    "existing_account": null,
+    "found_created": null,
+    "mapped": {
+     "id": "00000000-0000-0000-0000-000000000001",
+     "path": "assets.second_checking",
+     "type": "checking"
+    },
+    "name": "__default__",
+    "sign": {
+     "negative": "-29.50",
+     "net": "870.50",
+     "positive": "900.00",
+     "suspect": false
+    },
+    "suggested_path": null,
+    "transactions": 3,
+    "transfers_only": false,
+    "type": "checking",
+    "will_create": null
+   }
+  ],
+  "balance_only": [],
+  "balance_only_largest": [],
+  "balance_only_pairs": [],
+  "balance_only_unused": [],
+  "categories": [],
+  "categories_created": [],
+  "categories_unresolved": [],
+  "category_details": [],
+  "category_overrides": [],
+  "category_overrides_unmatched": [],
+  "category_overrides_unmatched_detail": [],
+  "category_paths": {},
+  "category_summary": [
+   {
+    "after": {
+     "amount": "870.50",
+     "lines": 3
+    },
+    "before": {
+     "amount": "870.50",
+     "lines": 3
+    },
+    "file_category": null,
+    "moved": []
+   }
+  ],
+  "date_range": {
+   "end": "2026-03-04",
+   "start": "2026-03-01"
+  },
+  "new_transactions": 3,
+  "suggested_request": {
+   "account_map": {
+    "__default__": "assets.second_checking"
+   },
+   "account_options": {
+    "__default__": {
+     "cutoff": "2026-03-03",
+     "invert": false,
+     "uncleared": null
+    }
+   },
+   "balance_only_categories": null,
+   "category_map": {},
+   "uncleared_older_than": null
+  },
+  "total_transactions": 3
+ },
  "preview_first": {
   "accounts": [
    {
@@ -170,6 +546,206 @@
   "suggested_request": {
    "account_map": {},
    "account_options": {},
+   "balance_only_categories": null,
+   "category_map": {},
+   "uncleared_older_than": null
+  },
+  "total_transactions": 3
+ },
+ "preview_new_card": {
+  "accounts": [
+   {
+    "counts": {
+     "completed_transfers": 0,
+     "in_file": 3,
+     "old_uncleared_posted": 0,
+     "one_leg_transfers": 0,
+     "opening_balances": 0,
+     "promoted": 0,
+     "skipped_cutoff": 0,
+     "skipped_dedup": 0,
+     "skipped_investment": 0,
+     "skipped_old_uncleared": 0,
+     "skipped_scheduled": 0,
+     "skipped_unmapped": 0,
+     "skipped_zero_amount": 0,
+     "split_remainders": 0,
+     "split_transfers": 0,
+     "transfers": 0,
+     "transfers_left_one_leg": 0,
+     "uncleared": 0,
+     "would_import": 3
+    },
+    "default_cutoff": null,
+    "existing_account": null,
+    "found_created": null,
+    "mapped": null,
+    "name": "__default__",
+    "sign": {
+     "negative": "-29.50",
+     "net": "870.50",
+     "positive": "900.00",
+     "suspect": false
+    },
+    "suggested_path": null,
+    "transactions": 3,
+    "transfers_only": false,
+    "type": "checking",
+    "will_create": {
+     "name": "New Card",
+     "path": "liabilities.new_card",
+     "type": "credit_card"
+    }
+   }
+  ],
+  "balance_only": [],
+  "balance_only_largest": [],
+  "balance_only_pairs": [],
+  "balance_only_unused": [],
+  "categories": [],
+  "categories_created": [],
+  "categories_unresolved": [],
+  "category_details": [],
+  "category_overrides": [],
+  "category_overrides_unmatched": [],
+  "category_overrides_unmatched_detail": [],
+  "category_paths": {},
+  "category_summary": [
+   {
+    "after": {
+     "amount": "-870.50",
+     "lines": 3
+    },
+    "before": {
+     "amount": "-870.50",
+     "lines": 3
+    },
+    "file_category": null,
+    "moved": []
+   }
+  ],
+  "date_range": {
+   "end": "2026-03-04",
+   "start": "2026-03-01"
+  },
+  "new_transactions": 3,
+  "suggested_request": {
+   "account_map": {
+    "__default__": {
+     "create": {
+      "name": "New Card",
+      "path": null,
+      "type": "credit_card"
+     }
+    }
+   },
+   "account_options": {
+    "__default__": {
+     "cutoff": null,
+     "invert": true,
+     "uncleared": null
+    }
+   },
+   "balance_only_categories": null,
+   "category_map": {},
+   "uncleared_older_than": null
+  },
+  "total_transactions": 3
+ },
+ "preview_new_card_picked": {
+  "accounts": [
+   {
+    "counts": {
+     "completed_transfers": 0,
+     "in_file": 3,
+     "old_uncleared_posted": 0,
+     "one_leg_transfers": 0,
+     "opening_balances": 0,
+     "promoted": 0,
+     "skipped_cutoff": 0,
+     "skipped_dedup": 0,
+     "skipped_investment": 0,
+     "skipped_old_uncleared": 0,
+     "skipped_scheduled": 0,
+     "skipped_unmapped": 0,
+     "skipped_zero_amount": 0,
+     "split_remainders": 0,
+     "split_transfers": 0,
+     "transfers": 0,
+     "transfers_left_one_leg": 0,
+     "uncleared": 0,
+     "would_import": 3
+    },
+    "default_cutoff": null,
+    "existing_account": null,
+    "found_created": null,
+    "mapped": null,
+    "name": "__default__",
+    "sign": {
+     "negative": "-29.50",
+     "net": "870.50",
+     "positive": "900.00",
+     "suspect": false
+    },
+    "suggested_path": null,
+    "transactions": 3,
+    "transfers_only": false,
+    "type": "checking",
+    "will_create": {
+     "name": "New Card",
+     "path": "liabilities.new_card",
+     "type": "credit_card"
+    }
+   }
+  ],
+  "balance_only": [],
+  "balance_only_largest": [],
+  "balance_only_pairs": [],
+  "balance_only_unused": [],
+  "categories": [],
+  "categories_created": [],
+  "categories_unresolved": [],
+  "category_details": [],
+  "category_overrides": [],
+  "category_overrides_unmatched": [],
+  "category_overrides_unmatched_detail": [],
+  "category_paths": {},
+  "category_summary": [
+   {
+    "after": {
+     "amount": "870.50",
+     "lines": 3
+    },
+    "before": {
+     "amount": "870.50",
+     "lines": 3
+    },
+    "file_category": null,
+    "moved": []
+   }
+  ],
+  "date_range": {
+   "end": "2026-03-04",
+   "start": "2026-03-01"
+  },
+  "new_transactions": 3,
+  "suggested_request": {
+   "account_map": {
+    "__default__": {
+     "create": {
+      "name": "New Card",
+      "path": null,
+      "type": "credit_card"
+     }
+    }
+   },
+   "account_options": {
+    "__default__": {
+     "cutoff": null,
+     "invert": true,
+     "uncleared": null
+    }
+   },
    "balance_only_categories": null,
    "category_map": {},
    "uncleared_older_than": null

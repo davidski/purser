@@ -4,9 +4,9 @@
 field of every row, the paging fields and the order, for one small fixed
 ledger with one row of each shape. The fixture was written by the code before
 ``sort`` existed, so a read that names no sort answers what it always did.
-Ids are random and creation times are the database's clock, so each, and a
-cursor, which holds both, is replaced by the order in which it first appears;
-nothing else is touched.
+Ids are random and creation times are the database's clock, so each, a cursor,
+which holds both, and the day a not cleared row was entered, is replaced by
+the order in which it first appears; nothing else is touched.
 
 A change that means to alter the answer regenerates the fixture and reviews
 its diff:
@@ -37,7 +37,7 @@ NOW = datetime(2026, 6, 15, 12, tzinfo=UTC)
 CHECKING, SAVINGS = "assets.pin_checking", "assets.pin_savings"
 FOOD, HOME = "expenses.pin_food", "expenses.pin_home"
 ID_OR_INSTANT = re.compile(
-    r'(?<="next_cursor":")(?P<cursor>[^"]+)|'
+    r'(?<="next_cursor":")(?P<cursor>[^"]+)|(?<="clearing_date":")(?P<entered>[^"]+)|'
     r"(?P<id>[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})|\d{4}-\d\d-\d\dT[\d:.]+Z"
 )
 

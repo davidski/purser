@@ -579,7 +579,11 @@ class TestIdempotent:
                 },
             ),
             ("update_award_vest", future_vest),
-            ("dispose_asset", {"account": "assets.house", "as_of": today().isoformat()}),
+            (
+                "dispose_asset",
+                {"account": "assets.house", "as_of": today().isoformat()},
+            ),  # The sale closed it. A repeat is refused: the account is open.
+            ("reopen_account", {"account": "assets.house"}),
         ]
         idempotent_writes = {
             name

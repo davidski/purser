@@ -9,7 +9,7 @@ import threading
 import time
 import uuid
 from collections.abc import Iterator
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
@@ -17,7 +17,7 @@ import httpx2
 import pytest
 import uvicorn
 from fastapi.testclient import TestClient
-from sqlalchemy import Engine
+from sqlalchemy import Engine, select
 
 from tests.conftest import MCP_HTTP_TIMEOUT, today
 from tests.revision_rows import live_revision_id
@@ -154,6 +154,7 @@ EXPECTED_TOOLS = {
     "reconcile_account",
     "set_starting_balance",
     "update_account",
+    "reopen_account",
     "map_feed_accounts",
     "trigger_sync",
     "refetch_feed",
@@ -610,6 +611,325 @@ class TestMcpServer:
         calls = client.get("/audit", params={"action": "mcp.update_account"}).json()["items"]
         assert first["request_id"] in {call["request_id"] for call in calls}
 
+    def test_reopen_account_from_a_refused_write_to_an_accepted_one(
+        self, seeded_tokens: dict[str, str], live_server: LiveServer, client: TestClient
+    ) -> None:
+        """#1714: a write to a closed account is refused in words that say how
+        to go on, list_accounts and describe show the account as closed, and
+        reopen_account opens it by path or UUID, as the REST route does."""
+        made = client.post(
+            "/accounts", json={"name": "Old Savings", "type": "savings", "path": "assets.old"}
+        ).json()
+        assert client.post(f"/accounts/{made['id']}/close", json={}).status_code == 200
+        write = (
+            "create_transaction",
+            {
+                "account": "assets.old",
+                "category": "expenses.dining",
+                "amount": "-3.00",
+                "date_": today().isoformat(),
+            },
+        )
+        refused, listing, described, reopened, accepted = _mcp_call(
+            live_server.url,
+            seeded_tokens["agent"],
+            [
+                write,
+                ("list_accounts", {"include_balances": False}),
+                ("describe", {}),
+                ("reopen_account", {"account": "assets.old"}),
+                write,
+            ],
+        )
+        assert "assets.old is closed" in refused["error"], refused
+        assert "reopen_account" in refused["error"], refused
+        (listed,) = [a for a in listing["result"] if a["id"] == made["id"]]
+        (shown,) = [a for a in described["accounts"] if a["path"] == "assets.old"]
+        assert listed["closed"] is True and shown["closed"] is True
+        assert reopened == {
+            "id": made["id"],
+            "path": "assets.old",
+            "name": "Old Savings",
+            "type": "savings",
+            "closed": False,
+        }
+        assert "error" not in accepted, accepted
+
+        # The same change row and event as the REST route, beside the call row.
+        (change,) = client.get("/audit", params={"action": "account.reopen"}).json()["items"]
+        assert change["entity_id"] == made["id"]
+        assert change["before_after"]["before"]["closed_at"] is not None
+        assert change["before_after"]["after"] == {"closed_at": None}
+        calls = client.get("/audit", params={"action": "mcp.reopen_account"}).json()["items"]
+        assert change["request_id"] in {call["request_id"] for call in calls}
+        from purser import db
+        from purser.models import Event
+
+        with db.get_sessionmaker()() as session:
+            event = session.execute(
+                select(Event).where(
+                    Event.type == "account.reopened", Event.entity_id == uuid.UUID(made["id"])
+                )
+            ).scalar_one()
+            assert event.payload == {"path": "assets.old"}
+
+    def test_a_posted_row_on_a_closed_account_is_edited_without_reopening(
+        self, seeded_tokens: dict[str, str], live_server: LiveServer, client: TestClient
+    ) -> None:
+        """What reopen_account's description says about update_transaction."""
+        made = client.post(
+            "/accounts", json={"name": "Old Savings", "type": "savings", "path": "assets.old"}
+        ).json()
+        row = client.post(
+            "/transactions",
+            json={
+                "account": "assets.old",
+                "category": "expenses.dining",
+                "amount": "-3.00",
+                "date": today().isoformat(),
+                "status": "posted",
+            },
+        ).json()
+        closed = client.post(
+            f"/accounts/{made['id']}/close", json={"adjustment_category": "expenses.adjustments"}
+        )
+        assert closed.status_code == 200, closed.text
+        (edited,) = _mcp_call(
+            live_server.url,
+            seeded_tokens["agent"],
+            [
+                (
+                    "update_transaction",
+                    {"transaction_id": row["id"], "category": "expenses.groceries"},
+                )
+            ],
+        )
+        assert "error" not in edited, edited
+        assert client.get(f"/accounts/{made['id']}").json()["closed_at"] is not None
+
+    def test_reopen_account_refusals(
+        self, seeded_tokens: dict[str, str], live_server: LiveServer, client: TestClient
+    ) -> None:
+        """Write scope, and only a closed real account reopens."""
+        made = client.post(
+            "/accounts", json={"name": "Old Savings", "type": "savings", "path": "assets.old"}
+        ).json()
+        assert client.post(f"/accounts/{made['id']}/close", json={}).status_code == 200
+        (denied,) = _mcp_call(
+            live_server.url,
+            seeded_tokens["reader"],
+            [("reopen_account", {"account": "assets.old"})],
+        )
+        assert "requires scope: write" in denied["error"], denied
+        assert client.get(f"/accounts/{made['id']}").json()["closed_at"] is not None
+
+        by_id, again, category, unknown = _mcp_call(
+            live_server.url,
+            seeded_tokens["operator"],
+            [
+                ("reopen_account", {"account": made["id"]}),
+                ("reopen_account", {"account": "assets.old"}),
+                ("reopen_account", {"account": "expenses.dining"}),
+                ("reopen_account", {"account": "assets.nothing_here"}),
+            ],
+        )
+        assert by_id["closed"] is False
+        assert "assets.old is not closed" in again["error"]
+        assert "is a category" in category["error"]
+        assert "assets.nothing_here" in unknown["error"]
+
+    def test_reopen_account_admits_and_records_what_the_rest_route_does(
+        self,
+        seeded_tokens: dict[str, str],
+        live_server: LiveServer,
+        client: TestClient,
+    ) -> None:
+        """#1714: the same six callers, side by side. A read token is refused;
+        a write token reopens, a member's and one without read too (the route
+        asks for no role); a disabled person's token gets in nowhere (#1711)."""
+        from purser import db
+        from purser.admin import service
+        from purser.models import AuditLog, Event, User
+        from tests.people import add_person
+
+        person = {"password": "member-horse-battery"}
+        member = add_person(email="member@example.com", **person)
+        leaver = add_person(email="leaver@example.com", **person)
+
+        def mint(user_id: uuid.UUID, *scopes: str) -> str:
+            with db.get_sessionmaker()() as session:
+                _, raw = service.create_token(
+                    session,
+                    user=session.get_one(User, user_id),
+                    name="my-agent",
+                    scopes=list(scopes),
+                    actor_token_id=None,
+                )
+                session.commit()
+                return raw
+
+        callers = {
+            "read": seeded_tokens["reader"],
+            "write only": seeded_tokens["proposer"],
+            "read and write": seeded_tokens["agent"],
+            "a member's read": mint(member, "read"),
+            "a member's write": mint(member, "read", "write"),
+            "a disabled person's": mint(leaver, "read", "write"),
+        }
+        with db.get_sessionmaker()() as session:
+            session.get_one(User, leaver).disabled_at = datetime.now(UTC)
+            session.commit()
+        made = client.post(
+            "/accounts", json={"name": "Old Savings", "type": "savings", "path": "assets.old"}
+        ).json()
+        anonymous = TestClient(client.app)
+
+        def reopened_by_rest(raw: str) -> bool:
+            resp = anonymous.post(
+                f"/accounts/{made['id']}/reopen", headers={"Authorization": f"Bearer {raw}"}
+            )
+            assert resp.status_code in (200, 401, 403), resp.text
+            return bool(resp.status_code == 200)
+
+        def reopened_by_mcp(raw: str) -> bool:
+            resp = httpx2.post(
+                f"{live_server.url}/mcp/",
+                headers={
+                    "Authorization": f"Bearer {raw}",
+                    "Accept": "application/json, text/event-stream",
+                },
+                json={
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "initialize",
+                    "params": {
+                        "protocolVersion": "2025-06-18",
+                        "capabilities": {},
+                        "clientInfo": {"name": "test", "version": "1"},
+                    },
+                },
+                timeout=MCP_HTTP_TIMEOUT,
+            )
+            if resp.status_code == 401:
+                return False
+            assert resp.status_code == 200, resp.text
+            (out,) = _mcp_call(live_server.url, raw, [("reopen_account", {"account": made["id"]})])
+            if "error" in out:
+                assert "requires scope: write" in out["error"], out
+            return "error" not in out
+
+        def recorded() -> tuple[list[Any], list[Any]]:
+            """The change rows and events since the last look, without what
+            names the call: ids, times and the acting token."""
+            with db.get_sessionmaker()() as session:
+                changes = [
+                    (
+                        row.entity_type,
+                        row.entity_id,
+                        sorted(row.before_after["before"]),
+                        row.before_after["after"],
+                    )
+                    for row in session.execute(
+                        select(AuditLog).where(AuditLog.action == "account.reopen")
+                    ).scalars()
+                ]
+                events = [
+                    (row.entity_type, row.entity_id, row.payload)
+                    for row in session.execute(
+                        select(Event).where(Event.type == "account.reopened")
+                    ).scalars()
+                ]
+            return changes, events
+
+        admitted: dict[str, tuple[bool, bool]] = {}
+        for who, raw in callers.items():
+            answers, left = [], []
+            for reopen in (reopened_by_rest, reopened_by_mcp):
+                assert client.post(f"/accounts/{made['id']}/close", json={}).status_code == 200
+                changes, events = recorded()
+                answers.append(reopen(raw))
+                is_open = client.get(f"/accounts/{made['id']}").json()["closed_at"] is None
+                assert is_open is answers[-1], who
+                after_changes, after_events = recorded()
+                assert len(after_changes) - len(changes) == int(is_open)
+                assert len(after_events) - len(events) == int(is_open)
+                left.append((after_changes[len(changes) :], after_events[len(events) :]))
+                if not is_open:
+                    assert client.post(f"/accounts/{made['id']}/reopen").status_code == 200
+            assert left[0] == left[1], who
+            admitted[who] = (answers[0], answers[1])
+        assert admitted == {
+            "read": (False, False),
+            "write only": (True, True),
+            "read and write": (True, True),
+            "a member's read": (False, False),
+            "a member's write": (True, True),
+            "a disabled person's": (False, False),
+        }
+
+    def test_figures_are_right_at_once_after_reopen_account(
+        self, seeded_tokens: dict[str, str], live_server: LiveServer, client: TestClient
+    ) -> None:
+        """#1714: the REST route stores the net-worth days again after its
+        commit; no MCP write does. The days reopening changes are still stored
+        without the holdings, and every read answers them with."""
+        from purser import db, networth
+        from purser.models import NetWorthDaily
+
+        def day(ago: int) -> str:
+            return (today() - timedelta(days=ago)).isoformat()
+
+        broker = client.post(
+            "/accounts", json={"name": "Old Broker", "type": "brokerage", "path": "assets.broker"}
+        ).json()["id"]
+        assert client.patch(f"/accounts/{broker}", json={"holdings_source": "manual"}).is_success
+        assert client.post(
+            "/prices", json={"symbol": "SYNT", "date": day(30), "close": "50"}
+        ).is_success
+        assert client.post(
+            f"/accounts/{broker}/positions",
+            json={"symbol": "SYNT", "quantity": "10", "as_of": day(20)},
+        ).is_success
+        closed = client.post(f"/accounts/{broker}/close", json={"as_of": day(5)})
+        assert closed.status_code == 200, closed.text
+        networth.consume_watermark()
+
+        reads: list[tuple[str, dict[str, Any]]] = [
+            ("net_worth", {}),
+            ("net_worth", {"as_of": day(3)}),
+            ("account_balance", {"account": "assets.broker"}),
+            ("list_holdings", {"account": "assets.broker"}),
+            ("net_worth", {"period": "90d"}),
+        ]
+        calls = [*reads, ("reopen_account", {"account": "assets.broker"}), *reads]
+        out = _mcp_call(live_server.url, seeded_tokens["agent"], calls)
+        before, reopened, after = out[:5], out[5], out[6:]
+        assert reopened["closed"] is False
+
+        def stored() -> dict[Any, Decimal]:
+            with db.get_sessionmaker()() as session:
+                rows = session.execute(select(NetWorthDaily)).scalars()
+                return {row.as_of: Decimal(row.net_worth) for row in rows}
+
+        worth = Decimal("500")
+        stale = stored()  # nothing stored the days again
+        for i in (0, 1):
+            assert Decimal(after[i]["net_worth"]) - Decimal(before[i]["net_worth"]) == worth
+        assert Decimal(before[2]["balance"]) == 0 and Decimal(after[2]["balance"]) == worth
+        assert before[3] != after[3]
+        rise = Decimal(after[4]["current"]) - Decimal(before[4]["current"])
+        assert rise == worth
+
+        # The pass that stores them changes the rows and no answer.
+        networth.consume_watermark()
+        again = _mcp_call(live_server.url, seeded_tokens["agent"], reads)
+        assert again == after
+        fresh = stored()
+        for ago in (5, 3, 0):
+            on = today() - timedelta(days=ago)
+            assert fresh[on] - stale[on] == worth, ago
+        assert fresh[today() - timedelta(days=6)] == stale[today() - timedelta(days=6)]
+
     def test_update_account_refusals(
         self, seeded_tokens: dict[str, str], live_server: LiveServer, client: TestClient
     ) -> None:
@@ -846,7 +1166,7 @@ class TestMcpServer:
             ],
         )
         assert "error" in refused, refused
-        assert "Only Checking's bank sends a row" in refused["error"]
+        assert "Only Checking's bank sends a transaction" in refused["error"]
         assert "Record it as pending" in refused["error"]  # decision 223
         assert client.get(f"/transactions/{resp.json()['id']}").json()["is_transfer"] is False
 
@@ -1104,8 +1424,9 @@ class TestMcpServer:
             "clearing_status",
             "clearing_date",
         }
-        assert row["clearing_status"] is None
-        assert row["clearing_date"] is None
+        # The account has no bank feed: a person clears the row (decision 461).
+        assert row["clearing_status"] == "not_cleared"
+        assert row["clearing_date"] is not None
 
     def test_balance_present_under_a_real_account_perspective(
         self, seeded_tokens: dict[str, str], live_server: LiveServer

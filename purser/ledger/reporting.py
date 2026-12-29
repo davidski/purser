@@ -12,6 +12,7 @@ from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
 from purser import clock
+from purser.decimals import whole_percent
 from purser.ledger.accounts import BALANCE_ADJUSTMENTS_PATH, CATEGORY_TYPES, REAL_TYPES
 from purser.ledger.errors import LedgerError, check_path
 from purser.models import Payee, Posting, Transaction
@@ -276,6 +277,10 @@ def _payee_labels(session: Session, payee_ids: list[uuid.UUID | None]) -> dict[u
     }
 
 
+# The most groups one spending summary lists (the routes' cap).
+SPENDING_GROUPS_MAX = 200
+
+
 def spending_summary(
     session: Session,
     *,
@@ -286,6 +291,7 @@ def spending_summary(
     limit: int = 20,
     rollup: bool = False,
     account_filters: PostingAccountFilters = PostingAccountFilters(),
+    previous: tuple[date_type | None, date_type | None] | None = None,
     with_adjustments: bool = True,
 ) -> dict[str, Any]:
     """Server-side group-by so agents never sum rows in-context (DESIGN §10).
@@ -309,6 +315,15 @@ def spending_summary(
     grouping baseline mode uses). The conditions and ``grand_total`` are the
     same either way. ``group_count`` counts every matching group, before
     ``limit``.
+
+    Every group carries ``share_pct``, its whole percent of ``grand_total``
+    (a negative group is 0; None when the total is not positive). With
+    ``previous``, the dates of an earlier period, a category or payee group
+    also carries its ``previous`` total there and its ``change`` from it, and
+    the result's ``previous`` is that period's own summary: its largest
+    ``SPENDING_GROUPS_MAX`` groups. A group that list lacks was zero when the
+    list is complete, and is unknown (None) when it was cut short. A month
+    has no earlier self, so grouping by month compares nothing.
     """
     if group_by not in ("category", "payee", "month"):
         raise LedgerError("group_by must be category | payee | month")
@@ -364,9 +379,31 @@ def spending_summary(
         groups = [
             {"key": r.key, "total": Decimal(r.total), "transaction_count": r.tx_count} for r in rows
         ]
+    grand_total = Decimal(grand.grand_total)
+    before = None
+    if previous is not None and group_by != "month":
+        before = spending_summary(
+            session,
+            group_by=group_by,
+            start=previous[0],
+            end=previous[1],
+            category_subtree=category_subtree,
+            limit=SPENDING_GROUPS_MAX,
+            rollup=rollup,
+            account_filters=account_filters,
+            with_adjustments=False,
+        )
+    earlier = {g["key"]: g["total"] for g in before["groups"]} if before is not None else {}
+    unlisted = Decimal(0) if before is not None and not before["truncated"] else None
+    for g in groups:
+        was = earlier.get(g["key"], unlisted)
+        g["share_pct"] = whole_percent(max(g["total"], Decimal(0)), grand_total)
+        g["previous"] = was
+        g["change"] = g["total"] - was if was is not None else None
     return {
         "groups": groups,
-        "grand_total": Decimal(grand.grand_total),
+        "previous": before,
+        "grand_total": grand_total,
         "group_count": grand.group_count,
         "truncated": grand.group_count > len(groups),
         # Not spending (decision 182): on its own line, outside grand_total.

@@ -31,7 +31,7 @@ from purser.core import lots as core_lots
 from purser.decimals import plain
 from purser.holdings import captures, lotbook, projection
 from purser.holdings import service as holdings
-from purser.ledger import LedgerError, NotFoundError
+from purser.ledger import AccountClosedError, LedgerError, NotFoundError
 from purser.models import (
     Account,
     ApiToken,
@@ -89,7 +89,7 @@ def _account(session: Session, ref: str) -> Account:
     if account.is_virtual or account.type != "brokerage":
         raise LedgerError(f"{account.path} is not a brokerage account; awards belong to one")
     if account.closed_at is not None:
-        raise LedgerError(f"account {account.path} is closed (read-only)")
+        raise AccountClosedError(account.path)
     return account
 
 

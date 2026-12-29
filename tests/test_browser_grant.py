@@ -59,7 +59,11 @@ def _refused(response: Any) -> None:
     assert response.status_code == 403, response.text
     detail = response.json()["detail"]
     assert detail["code"] == BROWSER_ONLY_CODE, detail
-    assert "web app" in detail["message"] and "browser" in detail["message"]
+    # A sign-in that exists cannot be approved in the web app (#1579).
+    assert detail["message"] == (
+        "This device signed in to Purser for Linux without your account's permissions. "
+        "Sign in again on this device and choose Allow."
+    )
 
 
 def _calls(dependant: Any) -> set[Any]:
@@ -200,7 +204,11 @@ def test_a_native_token_presented_as_the_cookie_is_refused_too(admin_client: Tes
     _refused(thief.post("/tokens", json={"name": "kept"}))
     _, challenge = _pkce()
     thief.get("/oauth/authorize", params=_authorize_params(challenge))
-    _refused(thief.post("/oauth/authorize/request", json={"allow": True}))
+    consent = thief.post("/oauth/authorize/request", json={"allow": True})
+    assert consent.status_code == 403
+    assert consent.json()["detail"]["code"] == BROWSER_ONLY_CODE
+    # Approving another device is the web app's alone, so this one names it.
+    assert consent.json()["detail"]["message"].startswith("Use Purser's web app in a browser")
     with db.get_sessionmaker()() as session:
         pending = session.query(OAuthGrant).filter_by(activated_at=None).count()
     assert pending == 0
@@ -642,6 +650,28 @@ def test_approved_admin_role_survives_rotation_but_cannot_consent_from_device(
     app.cookies.clear()
     rotated = _refresh(app, tokens["refresh_token"], client_id).json()
     assert app.get("/users", headers=_bearer(rotated["access_token"])).status_code == 200
+
+
+def test_auth_me_says_whether_the_sign_in_may_use_the_role(admin_client: TestClient) -> None:
+    """#1579: true exactly where an administrator route would not refuse the
+    credential for its missing approval."""
+    app = _anonymous(admin_client)
+
+    def role_access(token: str) -> bool:
+        answer = app.get("/auth/me", headers=_bearer(token)).json()
+        assert answer["user"]["role"] == "admin"
+        return bool(answer["role_access"])
+
+    assert admin_client.get("/auth/me").json()["role_access"] is True
+    unapproved = _native(admin_client)["access_token"]
+    assert role_access(unapproved) is False
+    _refused(app.get("/users", headers=_bearer(unapproved)))
+    for client_id in (grants.LINUX, grants.MAC):
+        assert role_access(_approved(admin_client, client_id)["access_token"]) is True
+    # An API token is limited by its scopes, never by a device's approval.
+    for scopes in (["read"], ["read", "write", "admin"]):
+        made = admin_client.post("/tokens", json={"name": "agent", "scopes": scopes}).json()
+        assert role_access(made["token"]) is True
 
 
 def test_approved_member_stays_member(admin_client: TestClient) -> None:

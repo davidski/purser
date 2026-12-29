@@ -44,11 +44,12 @@ date, while your bank connection and your records stay with you.
 ## How it works
 
 <p align="center">
-  <img src="docs/public/architecture.svg" width="920" alt="How Purser works. Purser runs on your own computer or server: your records are encrypted, you set what each agent may see and change, and every agent call is logged. The Purser apps reach it with your sign-in: the web app in any browser and Purser for Linux, with Mac and Windows apps coming soon. Your AI agent, such as OpenClaw, Claude or OpenAI Codex, reaches it over MCP or REST with a token you create. Your banks are connected to Purser only, never to an AI provider. Bank sync is optional but recommended and runs through SimpleFIN, with Plaid coming soon.">
+  <img src="docs/public/architecture.svg" width="920" alt="How Purser works. Purser runs on your own computer or server: your records are encrypted, you set what each agent may see and change, and every agent call that reads or changes your finances is logged. The Purser apps reach it with your sign-in: the web app in any browser, Purser for Linux and Purser for Mac, which is in beta, with apps for Windows, iPhone and iPad coming soon. Your AI agent, such as OpenClaw, Claude, OpenAI Codex or Meta Muse, reaches it over MCP or REST with a token you create. Your banks are connected to Purser only, never to an AI provider. Bank sync is optional but recommended and runs through SimpleFIN, with Plaid coming soon.">
 </p>
 
-**Works with** Claude Code, Claude Desktop, Codex, Gemini CLI, OpenClaw and any
-other MCP client that can reach your server. There is a REST API too.
+**Works with** Claude Code, Claude Desktop, Codex, Gemini CLI, OpenClaw,
+[Meta Muse](https://mlamoure.github.io/purser/how-to/connect-muse/) and any
+other MCP client that can reach your server. There is a REST API as well.
 [Connect an agent](https://mlamoure.github.io/purser/how-to/connect-an-agent/)
 
 Other ways of putting AI on your finances have you connect your bank accounts
@@ -108,17 +109,22 @@ Code or Codex:
 Set up Purser for me by following https://mlamoure.github.io/purser/tutorials/ai-setup/
 ```
 
-Or do it yourself:
+For self-hosters:
 [Quickstart with Docker Compose](https://mlamoure.github.io/purser/tutorials/quickstart/)
 (Linux on amd64 or arm64, Apple Silicon Macs) or the
 [Helm chart](https://mlamoure.github.io/purser/how-to/kubernetes-helm/) for
-Kubernetes. Either way you finish in Purser's setup page, where you create your
-account and save your encryption key.
+Kubernetes. Either way you finish in Purser's setup page in your browser, where
+you create your account and save your encryption key.
 
-Then open Purser in any browser, or install the native
-[Purser for Linux](https://github.com/mlamoure/purser-desktop-linux).
-Purser for Mac and Windows are on the way: see
-[Choose an app](https://mlamoure.github.io/purser/how-to/clients/).
+### Native apps
+
+- **[Purser for Linux](https://mlamoure.github.io/purser/how-to/clients/#install-purser-for-linux)**
+  ([download](https://github.com/mlamoure/purser-desktop-linux/releases),
+  [source](https://github.com/mlamoure/purser-desktop-linux))
+- **[Purser for Mac](https://mlamoure.github.io/purser/how-to/clients/#install-the-purser-for-mac-beta)**,
+  in beta ([download](https://github.com/mlamoure/purser-desktop-mac/releases))
+- Purser for Windows, coming soon
+- Purser for iPhone and iPad, coming soon
 
 ## Your records stay yours
 
@@ -141,9 +147,8 @@ Purser is for people who want to keep their financial data private, with the
 option of asking an AI about it. It is also a good fit if you are leaving
 Quicken or a spreadsheet and want your history to come along.
 
-Know before you install: there is no hosted version. There is no mobile app
-yet. Use the web app from a browser on your home network, or from anywhere
-over Tailscale. Bank sync is optional and runs through a supported provider:
+Know before you install: there is no hosted version. On a phone, use Purser in
+the web browser; mobile apps are coming soon. Bank sync is optional and runs through a supported provider:
 SimpleFIN Bridge today, with Plaid coming soon. These are separate services
 with their own fees and bank coverage: see
 [Bank sync providers](https://mlamoure.github.io/purser/how-to/bank-sync-providers/).
@@ -158,8 +163,15 @@ releases are announced too. Bugs and ideas are welcome in
 privately through the [Security tab](https://github.com/mlamoure/purser/security)
 ([security policy](.github/SECURITY.md)).
 
+Bug reports and ideas help the most today. Code contributions will open once
+contribution terms are published. Until then, a pull request is read as a
+proposal: it isn't merged, but what it proposes may be built here, with credit
+to you in the release notes.
+
 Purser is free to self-host for personal and household finances under the
 [PolyForm Noncommercial License 1.0.0](LICENSE), from v2026.12.2; earlier
 releases remain under AGPL-3.0-only. Commercial use needs separate permission.
 Third-party components and their licences are listed in
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+Required Notice: Copyright (c) 2026 Mike Lamoureux

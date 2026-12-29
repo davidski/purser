@@ -195,16 +195,16 @@ TYPES: tuple[AttentionType, ...] = (
         "possible_transfers",
         "Possible transfers",
         "decide",
-        "Bank transactions that may be one movement between your accounts, or the bank row "
+        "Bank transactions that may be one movement between your accounts, or the bank transaction "
         "of a split's account line.",
         kinds=("transfer_pair", "split_backing"),
     ),
     AttentionType(
         "split_entries",
-        "Split entries to merge",
+        "Split entries to match",
         "decide",
-        "A bank row that equals several split lines counted before it came. Review and "
-        "merge the row with the lines it covers.",
+        "A bank transaction that equals several split lines counted before it came. Review and "
+        "match it with the lines it covers.",
         source=SPLIT_ENTRIES,
     ),
     AttentionType(
@@ -228,9 +228,7 @@ TYPES: tuple[AttentionType, ...] = (
         "recommended",
         "Ways to file incoming transactions like ones you filed before. "
         "A new rule stays a draft until you activate it.",
-        # transfer_link cards are retired (decision 241); the kind's decided
-        # rows stay as history, so it still belongs here (none is ever open).
-        kinds=("split", "transfer_link", "trade_rule"),
+        kinds=("split", "trade_rule"),
     ),
     AttentionType(
         "uncategorized_other",
@@ -372,7 +370,7 @@ ACCEPT_ADJUSTMENT = "Accept"
 # Split entries (#1042): merge a supported combination's entries with its
 # bank row. Keep is the account reconciliation's (decision 228), in the
 # register, for an entry no row will settle: never an action here.
-MERGE = "Merge"
+MERGE = "Match"
 # Other uncategorized transactions: hide it for 30 days, or for good.
 SNOOZE = "Snooze 30d"
 DONT_SHOW_AGAIN = "Don't show this again"
@@ -412,7 +410,9 @@ def actions_for(group: str, item: Mapping[str, Any]) -> list[Action]:
     if group in (LATE_BILLS, UNMATCHED_ENTRIES):
         flow = str(item.get("flow") or "payment")
         entry = group == UNMATCHED_ENTRIES
-        if item.get("connected", True):
+        # An unmatched entry waits for a bank row, so it is always on an
+        # account a feed sends one for (decision 461).
+        if entry or item.get("connected", True):
             # The bank row that settled it: payment_candidates lists the
             # ones to choose from, best first.
             first = Action(

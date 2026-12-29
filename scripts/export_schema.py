@@ -58,8 +58,7 @@ uv run python scripts/export_schema.py > SCHEMA.md
 ```
 
 The migrations in `migrations/versions/` are the schema; this file is a reading aid, and
-`tests/test_schema_reference.py` fails when the two differ. `DESIGN.md` section 3 says what the
-tables and columns mean and which rules hold between them.
+`tests/test_schema_reference.py` fails when the two differ.
 
 How to read it: definitions are as PostgreSQL reports them. The index behind a primary key or a
 unique constraint is not listed again under the indexes. A trigger names its function; the source is

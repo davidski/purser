@@ -135,6 +135,19 @@ one: the account's earliest feed-sourced transaction date minus a 3-day margin
 days later), or null when the feed has not touched the account. This is the
 per-request twin of the persistent [`feed_start`](../../how-to/simplefin/) boundary.
 
+The suggestion belongs to the account the rows go into. A file that names no
+account (`__default__`) has none until you map it: preview again with the
+target you chose, and `suggested_request.account_options` carries the cutoff
+(and `invert`, below) for it. A `create` that finds the account an earlier
+import made gets that account's suggestion. An account your request already
+gives `account_options` is left as you wrote it, so when you change its target,
+leave its options out to be suggested the new target's.
+
+The web app's Import page does this for you. Choose an account with a bank feed
+and **Rows from … on are left to your bank feed** appears under it with the
+suggested date filled in: change the date, or clear it to import every row. It
+stays as you set it until you choose another account.
+
 An account that [starts from the bank's balance](../starting-balance/) keeps
 matching the bank when you import its older history: Purser lowers the
 starting entry by exactly what the file brings in.
@@ -144,8 +157,10 @@ starting entry by exactly what the file brings in.
 Some banks export a card or loan file with spending as a positive number. A
 per-account `invert` flips every row's amount before hashing, category
 selection, payee memory, and transfer direction. The preview computes a sign
-diagnostic and pre-checks invert when a credit-card or loan target looks
-income-positive. **Footgun:** re-importing the same file with invert toggled
+diagnostic and suggests `invert` when a credit-card or loan target looks
+income-positive. On the Import page the box **Amounts look reversed for a
+credit card: flip their signs** then appears under the account, ticked; untick
+it if the file is right as it is. **Footgun:** re-importing the same file with invert toggled
 produces a disjoint set of content hashes and therefore duplicates. The
 preview's `skipped_dedup` count stays 0 across such a flip, which is the tell —
 watch it.
@@ -182,8 +197,8 @@ those dates.
 
 The file's bracket is what pairs the one-leg row: the pass looks on the account
 the bracket names for the row of the opposite amount within the household's
-transfer window (5 days unless changed) and merges
-the two into one transfer, whatever either row's payee says (an empty payee,
+transfer window (5 days unless changed) and links
+the two as one transfer, whatever either row's payee says (an empty payee,
 or a broker's name, carries no sign of a transfer on its own). A one-leg row it
 could not pair is listed in the import's result under `transfers_unpaired`,
 with the nearest row of the opposite amount on that account within 14 days
@@ -197,7 +212,7 @@ category (a deposit a rule called salary, say) is listed under
 categorized rows became transfers and undo one with `POST
 /transactions/{id}/unlink-transfer`; without `read` only its `count` is given.
 This is also what happens after you [replace an earlier
-import](#replace-an-earlier-import) with `--unlink`: the bank rows its transfers
+import](#replace-an-earlier-import) with `--unlink`: the bank transactions its transfers
 had absorbed stand alone again, and the new import pairs its rows with them.
 
 The auto-link pass never absorbs a row of an import into a transfer the same
@@ -472,7 +487,7 @@ file's category: a rule applied to history leaves it alone unless you ask it
 to change your own choices too.
 
 Entries are a decision about one file. They are not turned into rules: to have
-the same judgement apply to future bank rows, [write a rule](../../how-to/rules/)
+the same judgement apply to future bank transactions, [write a rule](../../how-to/rules/)
 against the payee as your bank words it.
 
 Every target in the request (`category_map`, the entries,
@@ -627,7 +642,7 @@ The file's **cleared flag** decides each remaining row's status:
   like with like — appear in the [forecast](../../explanation/forecasting/) (an
   overdue one lands today), raise `bill.late` like any unmatched expectation,
   and the [matcher](../../explanation/matching/) matches them when the bank's
-  posted row arrives. They never land `pending`: a feed sync voids any
+  posted transaction arrives. They never land `pending`: a feed sync voids any
   imported pending row it no longer lists, wherever that row came from.
 - A transfer lands `expected` only when no leg in the file is cleared; once
   either bank has seen it, it posts. A split transfer's one-leg entry follows
@@ -666,10 +681,14 @@ which promotes when any of its legs is now marked). Only a mark promotes: an
 account with no marks carries no clearing information, and neither does a CSV
 without a cleared column. Promotion is limited to accounts without a feed — on
 a feed-connected account the [matcher](../../explanation/matching/) matches the row
-to the bank's posted row when it arrives, and posting it from the file as
-well would count that charge twice. Schedule instances and feed rows are never
+to the bank's posted transaction when it arrives, and posting it from the file as
+well would count that charge twice. Schedule instances and bank transactions are never
 touched. Anything still expected can be posted by hand
-(`POST /transactions/{id}/post`) or voided.
+(`POST /transactions/{id}/post`) or voided. On an account without a feed it is
+also listed under **Not cleared** and when you
+[reconcile](../../how-to/reconcile-an-account/#an-account-with-no-bank-feed):
+ticking it posts it and marks it cleared. Once you have posted it yourself, a later
+file no longer changes it: tick it when your statement shows it.
 
 ## Idempotency
 
@@ -690,9 +709,7 @@ once.
 
 Both formats are raw-first: the verbatim upload is archived to `raw_fetches`
 before any ledger write, and re-uploading an identical file archives nothing
-new. The authoritative spec is
-[`DESIGN.md`](https://github.com/mlamoure/purser/blob/main/DESIGN.md)
-section 7.2.
+new.
 
 ## Size limits
 
@@ -773,7 +790,7 @@ the apply prints.
    Read the report:
 
    - how many rows go: the import's rows, every correction made to them
-     (`--include-corrections`) and the transfers merged from them. The
+     (`--include-corrections`) and the transfers linked from them. The
      opening balances the import booked, and the cash rows of a Quicken
      data file's investment accounts, are the import's own and go with it;
      the share counts and prices it recorded stay;
@@ -782,7 +799,7 @@ the apply prints.
      split held them (`--unlink`). An imported one names its batch: if it
      belongs to the same old import, add that batch with another `--batch`;
    - the transfers that had absorbed a row of the old import (made from
-     another account's row, such as the card's bank row for a payment from
+     another account's row, such as the card's bank transaction for a payment from
      checking), each with the account, date and amount of the leg the old row
      backed. Those reverted go back to the rows they were made from
      (`--unlink`), so the better import counts that money once. Those that
@@ -791,12 +808,12 @@ the apply prints.
      import brought whole goes with that import's batch;
    - the transfers that **stay** with a leg on an account you are clearing
      that no row ever backed, dated inside the removed rows' dates: Purser
-     made them from the other account's row (the card's bank row for a
+     made them from the other account's row (the card's bank transaction for a
      payment from checking, by a conversion or a transfer rule) or someone
      typed them. They are not derived from the old import, so it leaves them,
      but the better import brings that side of the money again. Each names
      the account, date and amount and what to do if the new data carries
-     that side: unlink a transfer Purser merged, give a converted one a
+     that side: unlink a transfer Purser linked, give a converted one a
      category, remove a typed one with `--row`;
    - per account, how much the balance changes, what the starting balance
      becomes, and whether the comparison with the bank changes.
@@ -837,7 +854,7 @@ the apply prints.
 6. **Check the comparison with the bank.** In step 2's report, an account
    with a starting balance from the bank says `bank comparison: unchanged`:
    its starting balance grew back by what was removed before it, so every
-   balance from its first feed row on is what it was. Confirm it under
+   balance from its first bank transaction on is what it was. Confirm it under
    **Settings -> Connections** (the **Compared with Purser** column) or
    `GET /connections/{id}/discovered`: each such account reads as it did
    before. An account without a starting balance now shows the removed

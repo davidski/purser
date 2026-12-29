@@ -149,9 +149,9 @@ export function SplitCell({
       {cell}
       <ExplainedTag
         variant="amber"
-        label="no matching row yet"
-        why="An account line of this split is a split entry still waiting for its account's bank row."
-        action="When the row arrives Purser matches it, or offers it in Needs attention; several entries for one row are merged in that account's register."
+        label="no bank transaction yet"
+        why="An account line of this split is a split entry still waiting for its account's bank transaction."
+        action="When it arrives Purser matches it, or offers it in Needs attention; several entries for one bank transaction are matched in that account's register."
       />
     </span>
   );
@@ -335,7 +335,7 @@ const REVIEW_REASONS: Record<
 > = {
   uncategorized: {
     label: "no category",
-    what: "A bank-sync row with no category.",
+    what: "A bank transaction with no category.",
     action: "Give it one and it no longer needs review.",
   },
   reconciliation_adjustment: {
@@ -380,11 +380,15 @@ export type RegisterRowProps = {
   brokerageFeed?: boolean;
   /** The account the row is seen from has no bank feed (Cash): no bank row
    * will come to pay an expected row, so Mark paid posts it as entered
-   * (#1186). */
+   * (#1186), and no words of the row speak of one (#1665). */
   noFeed?: boolean;
   /** A transfer whose other account has a bank feed: a bank row will come
    * there, so Mark paid finds it instead of posting (#1609). */
   otherSideFed?: boolean;
+  /** The row's own account (a split's, seen from one of its lines too) is a
+   * loan or property with a feed (`staysPending`): an entry there is never posted by hand, so the
+   * lender's own row can still match it (#1660). */
+  staysPending?: boolean;
   showClearing?: boolean;
   /** Open the row's edit form when it is first shown (a link's `&edit=1`,
    * #1188): only on a row that offers it, a manual transaction or a manual
@@ -410,7 +414,7 @@ export type RegisterRowProps = {
 /** A match a person made in the register. */
 export type MatchedText = { posted_id: string; label: string; answer: BankTextAnswer };
 
-type Panel = "split" | "split-card" | "void" | "override" | "paid" | "find-transfer" | "row-transfers" | "accept" | "edit" | "partners" | "link" | "posted-edit" | null;
+type Panel = "split" | "split-card" | "void" | "override" | "paid" | "find-payment" | "find-transfer" | "row-transfers" | "accept" | "edit" | "partners" | "link" | "posted-edit" | null;
 
 export function RegisterRow({
   t,
@@ -420,6 +424,7 @@ export function RegisterRow({
   brokerageFeed = false,
   noFeed = false,
   otherSideFed = false,
+  staysPending = false,
   showClearing = false,
   startEditing = false,
   currency,
@@ -606,10 +611,13 @@ export function RegisterRow({
     api.POST("/transactions/{tx_id}/post", { params: { path: { tx_id: t.id } } }),
   );
   // Mark paid on an account with no bank feed (#1186): there is no bank row
-  // to match, so the expected row posts as entered.
+  // to match, so the expected row posts as entered. On a loan or property
+  // with a feed the server enters it as pending instead (#1660).
   const paidAsEntered = useMutation({
     mutationFn: async () => {
-      const { error: err } = await api.POST("/transactions/{tx_id}/post", { params: { path: { tx_id: t.id } } });
+      const { error: err } = entersPaid
+        ? await api.POST("/expected/{transaction_id}/settle", { params: { path: { transaction_id: t.id } }, body: {} })
+        : await api.POST("/transactions/{tx_id}/post", { params: { path: { tx_id: t.id } } });
       if (err) throw new Error(errorDetail(err));
     },
     onSuccess: () => {
@@ -827,11 +835,13 @@ export function RegisterRow({
     actions.push({ key: "row-transfers", label: "Find transfer…", onSelect: () => open("row-transfers") });
   if (editableTransfer && !voided && panel !== "edit")
     actions.push({ key: "edit", label: "Edit transaction…", onSelect: () => open("edit") });
-  if (enteredFlat && !voided && panel !== "edit")
+  // A pending manual transaction is edited in place whether or not a bank row
+  // will come for it; one that waits lists Edit beside Mark paid below.
+  if ((enteredFlat || (handEntry && !unscheduled)) && !voided && panel !== "edit")
     actions.push({ key: "edit", label: "Edit", onSelect: () => open("edit") });
   // A link that asks for the edit form (`&edit=1`) opens it once, on a row
-  // that has one: the same two cases the menu offers Edit for.
-  const editOffered = !voided && (editableTransfer || enteredFlat || (unscheduled && handEntry));
+  // that has one: the same cases the menu offers Edit for.
+  const editOffered = !voided && (editableTransfer || enteredFlat || handEntry);
   const startedEditing = useRef(false);
   useEffect(() => {
     if (!startEditing || startedEditing.current || !editOffered) return;
@@ -839,8 +849,14 @@ export function RegisterRow({
     setPanel("edit");
   }, [startEditing, editOffered]);
   const openPaid = () => open(noFeed && otherSideFed ? "find-transfer" : "paid");
+  // On a loan or property with a feed Mark paid enters a planned bill, and
+  // the lender's row, where there is one, is found by its own item.
+  const entersPaid = staysPending && !t.is_transfer;
+  const findRow = entersPaid
+    ? { key: "find-payment", label: "Find payment", onSelect: () => open("find-payment") }
+    : { key: "paid", label: "Mark paid", onSelect: openPaid };
   // A pending manual transaction that still awaits its bank row uses Mark paid.
-  if (t.status === "pending" && !t.waiting_for_bank && (t.origin === "human" || t.origin === "agent"))
+  if (t.status === "pending" && !t.waiting_for_bank && !entersPaid && (t.origin === "human" || t.origin === "agent"))
     actions.push({ key: "post", label: "Post", disabled: postTx.isPending, onSelect: () => postTx.mutate() });
   if (canSplit(t) && panel !== "split")
     actions.push({ key: "split", label: "Split…", onSelect: () => open("split") });
@@ -875,7 +891,7 @@ export function RegisterRow({
       key: "unlink",
       label: "Unlink transfer",
       onSelect: () => {
-        if (window.confirm("Unlink this transfer? The original bank rows come back.")) unlink.mutate();
+        if (window.confirm("Unlink this transfer? The original bank transactions come back.")) unlink.mutate();
       },
     });
   if (isInstance) {
@@ -888,7 +904,8 @@ export function RegisterRow({
         open("override");
       },
     });
-    actions.push({ key: "paid", label: "Mark paid", onSelect: openPaid });
+    if (entersPaid) actions.push({ key: "paid", label: "Mark paid", onSelect: openPaid });
+    actions.push(findRow);
     actions.push({
       key: "skip",
       label: "Skip",
@@ -898,14 +915,14 @@ export function RegisterRow({
       },
     });
   }
-  if (enteredFlat && t.waiting_for_bank)
-    actions.push({ key: "paid", label: "Mark paid", onSelect: openPaid });
+  if ((enteredFlat && t.waiting_for_bank) || (entersPaid && t.status === "pending" && (enteredFlat || handEntry)))
+    actions.push(findRow);
   // Every expected row no schedule made waits for a bank row: a manual transaction,
   // and a manual import's uncleared row too. Each can be marked paid against
   // the bank's row or deleted; only a manual transaction is edited here.
   if (unscheduled) {
     if (handEntry && !editableTransfer) actions.push({ key: "edit", label: "Edit", onSelect: () => open("edit") });
-    actions.push({ key: "paid", label: "Mark paid", onSelect: openPaid });
+    actions.push(findRow);
     actions.push({
       key: "delete",
       label: "Delete",
@@ -934,7 +951,7 @@ export function RegisterRow({
       <ExplainedTag key="expected" label="Expected" why="Expected from a scheduled transaction; not in the balance yet" />,
     );
   else if (t.status === "expected" && !handEntry)
-    tags.push(<ExplainedTag key="expected" label="Expected" why="Not in the balance until the bank's row matches it" />);
+    tags.push(<ExplainedTag key="expected" label="Expected" why={noFeed || staysPending ? "Not in the balance yet" : "Not in the balance until the bank's transaction matches it"} />);
   // Who made a row, how its category was chosen and who linked a transfer
   // are in its history (the History button, #981, #1484), not tags: a tag is
   // for what asks the person to act or changes the balance.
@@ -1047,7 +1064,7 @@ export function RegisterRow({
       <Explainer
         focusable
         name="Balance adjustment"
-        body="Purser posted this after a sync so the account's cash plus its holdings equal the balance the broker reported (for example a buy the broker never sent as a row). It is neither spending nor income."
+        body="Purser posted this after a sync so the account's cash plus its holdings equal the balance the broker reported (for example a buy the broker never sent as a transaction). It is neither spending nor income."
         action="Turn the balance true-up off in the account's settings to stop future ones."
       >
         <span className="text-sm text-muted-foreground">Balance adjustment (invested cash)</span>
@@ -1120,7 +1137,7 @@ export function RegisterRow({
         {lead !== undefined && <Td className="py-3 pl-4 pr-0 sm:pl-6">{lead}</Td>}
         {showClearing && (
           <Td className={cn("py-3 pr-0", lead === undefined && "pl-4 sm:pl-6")}>
-            <ClearingIndicator t={t} accountId={registerAccountId} />
+            <ClearingIndicator t={t} accountId={registerAccountId} noFeed={noFeed} />
           </Td>
         )}
         <Td className={cn("whitespace-nowrap py-3 text-muted-foreground", !showClearing && lead === undefined && "pl-4 sm:pl-6")}>
@@ -1182,7 +1199,7 @@ export function RegisterRow({
                   <DecisionButton primary disabled={confirmTransfer.isPending} onClick={() => open("link")}>
                     Link transfer…
                   </DecisionButton>
-                  <Hint text="These two rows are never linked automatically">
+                  <Hint text="These two transactions are never linked automatically">
                     <DecisionButton disabled={notATransfer.isPending} onClick={() => notATransfer.mutate(candidate)}>
                       Not a transfer
                     </DecisionButton>
@@ -1530,12 +1547,21 @@ export function RegisterRow({
           />
         </PanelRow>
       )}
-      {panel === "paid" && noFeed && (
+      {panel === "paid" && (noFeed || entersPaid) && (
         <PanelRow columns={columns}>
           <div role="group" aria-label={`Mark ${name} paid`} className="flex flex-wrap items-center gap-2 text-sm">
             <span className="text-muted-foreground">
-              This account has no bank feed, so there is no bank row to match. Paid posts this as entered,{" "}
-              {formatMoney(t.amount, { currency })} on {formatDate(t.date)}, and it counts in the balance now.
+              {entersPaid ? (
+                <>
+                  Paid enters this as pending, {formatMoney(t.amount, { currency })} on {formatDate(t.date)}, and it
+                  counts in the balance. It stays pending, so the lender's or bank's own transaction can still match it if one comes.
+                </>
+              ) : (
+                <>
+                  This account has no bank feed, so there is no bank transaction to match. Paid posts this as entered,{" "}
+                  {formatMoney(t.amount, { currency })} on {formatDate(t.date)}, and it counts in the balance now.
+                </>
+              )}
             </span>
             <Button size="sm" disabled={paidAsEntered.isPending} onClick={() => paidAsEntered.mutate()}>
               Paid
@@ -1546,10 +1572,10 @@ export function RegisterRow({
           </div>
         </PanelRow>
       )}
-      {((panel === "paid" && !noFeed) || panel === "find-transfer") && (
+      {((panel === "paid" && !noFeed && !entersPaid) || panel === "find-payment" || panel === "find-transfer") && (
         <PanelRow columns={columns}>
           <PaidPicker
-            accountPath={accountPath}
+            accountPath={panel === "find-payment" ? (t.split_account_path ?? accountPath) : accountPath}
             currency={currency}
             around={t.date}
             transferId={panel === "find-transfer" ? t.id : undefined}
@@ -1731,6 +1757,7 @@ function EditHandEntry({
           className="h-8 w-32 text-right"
           inputMode="decimal"
           aria-invalid={!amountValid}
+          disabled={t.split_lines > 0}
           value={draft.amount}
           onChange={(e) => setDraft({ ...draft, amount: e.target.value })}
         />

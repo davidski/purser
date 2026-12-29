@@ -75,7 +75,7 @@ const GROUPS: { type: RuleKind; path: string; title: string; help: string }[] = 
     type: "transfer_link",
     path: "transfers",
     title: "Transfers",
-    help: "Pairs of transactions on two of your accounts that Purser links as one transfer, or a split's account line and the bank row that matches it. Made when you tick \"Link these automatically from now on\" as you link two transactions.",
+    help: "Pairs of transactions on two of your accounts that Purser links as one transfer, or a split's account line and the bank transaction that matches it. Made when you tick \"Link these automatically from now on\" as you link two transactions.",
   },
   {
     type: "categorize",
@@ -191,7 +191,7 @@ export default function Rules({ kind }: { kind: RuleKind }) {
         <Card>
           <p className="text-sm">
             Activating this rule links {plural(confirm.count, "pair", "pairs")} now, as soon as you confirm (also
-            any your matching option would leave as cards). Merging rows changes no balance, so the balance check
+            any your matching option would leave as cards). Linking transactions changes no balance, so the balance check
             cannot catch a wrong one; unlink one from the rule's list.
           </p>
           <div className="mt-2 flex gap-2">
@@ -368,7 +368,7 @@ function RuleLinks({ rule }: { rule: Rule }) {
             <Td className="text-right tabular-nums">{link.amount ? formatMoney(link.amount) : ""}</Td>
             <Td className="text-right">
               <Button size="sm" variant="ghost" disabled={unlink.isPending} onClick={() => unlink.mutate(link)}>
-                {link.kind === "split" ? "Unmerge" : "Unlink"}
+                {link.kind === "split" ? "Undo match" : "Unlink"}
               </Button>
             </Td>
           </tr>

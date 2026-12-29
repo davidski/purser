@@ -756,6 +756,7 @@ class TestTheLateGraceFollowsTheWindow:
     def test_an_entry_is_late_one_day_past_the_grace(
         self, seeded: None, client: TestClient, days: int | None, grace: int
     ) -> None:
+        _connect(CHECKING)  # late only where a bank row can come
         if days is not None:
             _window(client, days)
         edge = _entry(client, amount="-21.00", payee="Corner Cafe", days=-grace)
@@ -766,6 +767,7 @@ class TestTheLateGraceFollowsTheWindow:
     def test_changing_the_window_moves_which_entries_are_late(
         self, seeded: None, client: TestClient
     ) -> None:
+        _connect(CHECKING)
         entry = _entry(client, amount="-21.00", payee="Corner Cafe", days=-6)
         assert self._late(client) == set()
         _window(client, 2)
@@ -780,8 +782,8 @@ def test_a_proposal_made_under_the_earlier_score_is_judged_by_the_rule(
 ) -> None:
     """An open machine proposal from before the rule: on a row of exactly
     the entry's amount it is the only fit both ways and is confirmed at the
-    next pass; on a row of another amount it is no fit, and stays for a
-    person to decide."""
+    next pass; on a row of another amount it is no fit, and is taken back
+    (decision 472)."""
     entry = _entry(client, amount="-21.00", payee="Corner Cafe")
     bank = _feed(amount=bank_amount, payee="CORNER CAFE 0042")
     with migrated_engine.begin() as conn:
@@ -795,14 +797,14 @@ def test_a_proposal_made_under_the_earlier_score_is_judged_by_the_rule(
 
     stats = _run(client)
     match = _live(entry)
-    assert match is not None and match["posted_id"] == bank
     if settles:
+        assert match is not None and match["posted_id"] == bank
         assert stats["auto_matched"] == 1
         assert match["state"] == "confirmed"
         assert exact_revision(entry)["superseded_by_transaction_id"] == bank
     else:
+        assert match is None
         assert (stats["auto_matched"], stats["proposed"]) == (0, 0)
-        assert (match["state"], match["review_reason"]) == ("proposed", "payee")
         assert _detail(client, entry)["status"] == "pending"
 
 
@@ -898,3 +900,127 @@ def test_only_exact_pairs_ever_match_and_the_only_fit_both_ways_settles_at_once(
     # No bank row holds two entries (one live match per bank row).
     held = [m["posted_id"] for e in entry_ids if (m := _live(e)) is not None]
     assert len(held) == len(set(held))
+
+
+# ---------------------------------------------------------------------------
+# An open card decides nothing (#1638)
+# ---------------------------------------------------------------------------
+
+
+class TestAnOpenCardDecidesNothing:
+    def test_one_entry_two_rows_and_a_bill_stay_a_question(
+        self, seeded: None, client: TestClient
+    ) -> None:
+        """Both rows fit the entry and one of them is also the bill's. The
+        first pass asks about both; with nothing new, so does the next."""
+        resp = client.post(
+            "/schedules",
+            json={
+                "account": CHECKING,
+                "category": UTILITIES,
+                "rrule": "FREQ=MONTHLY",
+                "dtstart": today().isoformat(),
+                "amount": "-40.00",
+                "payee": "Water Works",
+            },
+        )
+        assert resp.status_code == 201, resp.text
+        entry = _entry(client, amount="-40.00", payee="Garden Shop", days=-4)
+        _feed(amount="-40.00", payee=BANK_TEXT, days_ago=6)
+        _feed(amount="-40.00", payee="WATER WORKS", days_ago=0)
+
+        stats = _run(client)
+        assert (stats["auto_matched"], stats["proposed"]) == (0, 2)
+        card = _live(entry)
+        for _ in range(3):
+            stats = _run(client)
+            assert (stats["auto_matched"], stats["proposed"]) == (0, 0)
+        assert _live(entry) == card
+
+    def test_two_entries_of_which_one_fits_both_rows_stay_a_question(
+        self, seeded: None, client: TestClient
+    ) -> None:
+        """The later entry's window reaches one row only. Two cards after the
+        first pass, and the second pass answers neither."""
+        _entry(client, amount="-21.00", payee="Corner Cafe", days=-4)
+        _entry(client, amount="-21.00", payee="Book Shop", days=1)
+        _feed(amount="-21.00", payee=BANK_TEXT, days_ago=7)
+        _feed(amount="-21.00", payee=BANK_TEXT, days_ago=0)
+
+        assert _run(client)["proposed"] == 2
+        assert _run(client)["auto_matched"] == 0
+
+    def test_one_entry_alone_with_two_rows_stays_a_question(
+        self, seeded: None, client: TestClient
+    ) -> None:
+        """The entry's own card counts beside the other row."""
+        entry = _entry(client, amount="-21.00", payee="Corner Cafe", days=-2)
+        for days_ago in (1, 0):
+            _feed(amount="-21.00", payee=BANK_TEXT, days_ago=days_ago)
+        assert _run(client)["proposed"] == 1
+        card = _live(entry)
+        for _ in range(3):
+            assert _run(client)["auto_matched"] == 0
+        assert _live(entry) == card
+
+
+class TestWeeklyEqualAmounts:
+    """The same amount every week, the bank posting it two days later."""
+
+    WEEKS = (21, 14, 7, 0)
+
+    def _typed(self, client: TestClient, ago: int) -> str:
+        return _entry(client, amount="-21.00", payee="Corner Cafe", days=-(ago + 2))
+
+    @pytest.mark.parametrize(
+        ("answers", "left_after"),
+        [
+            # Oldest first: each answer leaves the next week a question until
+            # the last pair is the only one.
+            ([0, 1, 2], [3, 2, 0]),
+            # A week in the middle settles the one before it as well.
+            ([1, 3], [2, 0]),
+        ],
+    )
+    def test_present_at_once_they_stay_questions_until_answered(
+        self, seeded: None, client: TestClient, answers: list[int], left_after: list[int]
+    ) -> None:
+        """A first sync, a file import, or entries typed ahead. Inside the
+        window of five days, one week's entry also fits the week before's
+        bank transaction, so all are asked about, on the right one each.
+        Every answer clears the questions that have no rival left."""
+        entries = [self._typed(client, ago) for ago in self.WEEKS]
+        rows = [_feed(amount="-21.00", payee=BANK_TEXT, days_ago=ago) for ago in self.WEEKS]
+        for _ in range(4):
+            assert _run(client)["auto_matched"] == 0
+        cards = [_live(entry) for entry in entries]
+        assert [(c["posted_id"], c["state"]) for c in cards if c] == [
+            (row, "proposed") for row in rows
+        ]
+
+        for week, left in zip(answers, left_after, strict=True):
+            card = _live(entries[week])
+            assert card is not None and card["state"] == "proposed"
+            assert client.post(f"/matching/{card['id']}/confirm").status_code == 200
+            for _ in self.WEEKS:
+                _run(client)
+            made = [_live(entry) for entry in entries]
+            assert [m["posted_id"] for m in made if m] == rows
+            assert sum(m["state"] == "proposed" for m in made if m) == left
+
+    def test_a_smaller_window_asks_nothing(self, seeded: None, client: TestClient) -> None:
+        _window(client, 3)
+        entries = [self._typed(client, ago) for ago in self.WEEKS]
+        rows = [_feed(amount="-21.00", payee=BANK_TEXT, days_ago=ago) for ago in self.WEEKS]
+        assert _run(client)["auto_matched"] == len(self.WEEKS)
+        made = [_live(entry) for entry in entries]
+        assert [m["posted_id"] for m in made if m] == rows
+
+    def test_synced_as_they_come_they_match_unasked(self, seeded: None, client: TestClient) -> None:
+        for ago in self.WEEKS:
+            entry = self._typed(client, ago)
+            assert _run(client)["proposed"] == 0
+            row = _feed(amount="-21.00", payee=BANK_TEXT, days_ago=ago)
+            assert _run(client)["auto_matched"] == 1
+            made = _live(entry)
+            assert made is not None and made["posted_id"] == row

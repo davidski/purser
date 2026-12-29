@@ -102,7 +102,7 @@ def _check(client: TestClient, row: str, source: str | None, *, by_person: bool 
     assert outcome["posted"] + outcome["pending"] == (0 if by_person else outcome["matched"])
 
 
-def _edit(client: TestClient, row: str, body: dict[str, Any]) -> dict[str, Any]:
+def _edit(client: TestClient, row: str, body: dict[str, Any], **consent: bool) -> dict[str, Any]:
     """The reviewed edit of a posted row; answers its receipt."""
     preview = _ok(client.post(f"/transactions/{row}/edit-preview", json=body))
     return dict(
@@ -111,6 +111,7 @@ def _edit(client: TestClient, row: str, body: dict[str, Any]) -> dict[str, Any]:
                 f"/transactions/{row}/edit-apply",
                 json={
                     **body,
+                    **consent,
                     "preview_token": preview["preview_token"],
                     "retry_key": str(uuid.uuid4()),
                 },
@@ -162,7 +163,7 @@ class TestTheSourceIsKept:
         _check(client, row, source)
 
 
-def _other_side() -> str:
+def _other_side(description: str = "OTHER SIDE") -> str:
     """The savings account's side of the row, not filed."""
     from decimal import Decimal
 
@@ -178,7 +179,7 @@ def _other_side() -> str:
             amount=Decimal("42.00"),
             date=today(),
             payee_name=None,
-            description="OTHER SIDE",
+            description=description,
             requested_status=core.Status.POSTED,
             origin=core.Origin.IMPORT,
             token=None,
@@ -264,7 +265,7 @@ class TestAConfirmedCategoryIsThePersons:
     def test_by_patch(self, client: TestClient, source: str, status: str) -> None:
         row = _filed(source, status=status)
         _ok(client.patch(f"/transactions/{row}", json={"category": UTILITIES}))
-        _check(client, row, "person" if status == "pending" else None, by_person=True)
+        _check(client, row, "person", by_person=True)
         assert _commit_history(client, row) == UTILITIES
 
     @pytest.mark.parametrize("more", [{}, {"payee": "City Power"}, {"amount": "-40.00"}])
@@ -285,7 +286,7 @@ class TestAConfirmedCategoryIsThePersons:
         row = _filed(source)
         _ok(client.patch(f"/transactions/{row}", json={"category": UTILITIES}))
         _undo(client, _edit(client, row, change))
-        _check(client, row, None, by_person=True)
+        _check(client, row, "person", by_person=True)
         assert _commit_history(client, row) == UTILITIES
 
 
@@ -319,10 +320,9 @@ class TestAnEditThatDoesNotSayStaysThePersons:
     """A correction written before the upgrade does not say whether it named
     the category: replacing a person's choice is the one wrong answer."""
 
-    @pytest.mark.parametrize("by", ["patch", "reviewed edit"])
-    def test_a_confirmation(self, client: TestClient, source: str, by: str) -> None:
+    def test_a_confirmation(self, client: TestClient, source: str) -> None:
         row = _filed(source)
-        _confirm(client, row, by)
+        _edit(client, row, {"category": UTILITIES})
         _forget_category_selected()
         _check(client, row, None, by_person=True)
         assert _commit_history(client, row) == UTILITIES
@@ -372,7 +372,7 @@ class TestAPersonsChoiceStaysTheirs:
         row = _filed("rule")
         _ok(client.patch(f"/transactions/{row}", json={"category": DINING}))
         _undo(client, _edit(client, row, {"category": UTILITIES}))
-        _check(client, row, None, by_person=True)
+        _check(client, row, "person", by_person=True)
 
     def test_a_pending_row_a_person_refiled_after_a_rule(self, client: TestClient) -> None:
         row = _filed("rule", status="pending")
@@ -384,7 +384,7 @@ class TestAPersonsChoiceStaysTheirs:
         _ok(client.patch(f"/transactions/{row}", json={"category": f"[{SAVINGS}]"}))
         body = {"category": UTILITIES, "account": CHECKING}
         _ok(client.patch(f"/transactions/{row}", json=body))
-        _check(client, row, None, by_person=True)
+        _check(client, row, "person", by_person=True)
 
     @pytest.mark.parametrize("second", [DINING, UTILITIES])
     def test_removing_a_split_names_the_category(self, client: TestClient, second: str) -> None:
@@ -417,7 +417,7 @@ class TestAPersonsChoiceStaysTheirs:
         _ok(client.put(f"/transactions/{row}/split", json={"lines": lines}))
         _ok(client.delete(f"/transactions/{row}/split", params={"category": UTILITIES}))
         if history:
-            _check(client, row, None, by_person=True)
+            _check(client, row, "person", by_person=True)
             return
         with _session() as session:
             tx = session.get(Transaction, uuid.UUID(live_revision_id(row)))

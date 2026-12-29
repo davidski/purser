@@ -64,6 +64,9 @@ What the command does:
   asks, an administrator included.
 - It does not show or change the encryption key.
 - If no account has that email, it lists the emails that have a password.
+- If an administrator [disabled](../disable-a-user/) the account, it changes
+  nothing and says so. Add `--enable` to let the person sign in again and print
+  the code. Their old password and old API tokens do not come back.
 
 ## Set the new password
 
@@ -96,10 +99,10 @@ issues a code for their own account in Purser's web app: signed in, you use
 
 The command ends that account's password and signs it out everywhere at once.
 It does not undo what someone did with the account before: another
-administrator they made can reset your password again, an API token with the
-admin scope keeps working, and changed single sign-on settings can let them
-sign in as you. So deal with those before you use your own code, as far as you
-can while signed out:
+administrator they made can still sign in, an API token with the admin scope
+keeps working, and changed single sign-on settings can let them sign in as
+you. So shut out what you can while signed out, and the rest right after you
+sign in:
 
 1. Run `purser reset-password` with your own email and keep the code. No
    administrator can replace it.
@@ -107,18 +110,19 @@ can while signed out:
    nothing, says no user has that email and lists every account that has a
    password, with its role.
 3. For each administrator you do not recognize, run `purser reset-password`
-   with its email and use that code yourself on the reset page, with a
-   password nobody else knows. Signed in as it, revoke its tokens in
-   **Settings, Agents & API**, undo single sign-on settings you did not make
-   in **Settings -> Security**, and log out. Purser cannot delete a user.
-   Repeat step 2 until nothing is new.
-4. Use your own code within its hour, or run the command again for a new one.
-5. Right after signing in, check what you could not see before: your own
-   account's tokens in **Settings, Agents & API**, **Settings -> Security**,
-   and **Settings, Users** for administrators who sign in only through single
-   sign-on (they are not in the command's list; end one you do not recognize
-   at your identity provider). **Settings, Audit log** shows what was done.
-6. If step 5 found anything, fix it, then run the command for your own account
+   with its email and throw the code away. That ends its password and signs it
+   out. Repeat step 2 until nothing is new.
+4. Use your own code within its hour. If it is refused or has lapsed, run the
+   command again for a new one. If the command says that your account is
+   disabled, add `--enable`.
+5. Right after signing in, open **Settings, Users** and
+   [disable](../disable-a-user/) every person you do not recognize. That also
+   ends their API tokens and their single sign-on, and it covers those who sign
+   in only through single sign-on, who are not in the command's list.
+6. Check the rest: your own account's tokens and the webhooks in
+   **Settings, Agents & API**, and the single sign-on settings in
+   **Settings -> Security**. **Settings, Audit log** shows what was done.
+7. If step 5 or 6 found anything, run the command for your own account
    once more and use the new code: someone may have used it to get back in
    meanwhile.
 
@@ -154,4 +158,4 @@ password or code: `user.password_change`, `user.password_reset_issued` (by an
 administrator, who also gets a code when adding a user, or by the host
 command), `user.password_reset`, and refused or throttled attempts
 (`auth.password_change_failed`, `auth.password_reset_failed` and their
-`_throttled` forms). See the [security model](../../explanation/security/#passwords-and-reset-codes).
+`_throttled` forms). `--enable` adds `user.enable`. See the [security model](../../explanation/security/#passwords-and-reset-codes).

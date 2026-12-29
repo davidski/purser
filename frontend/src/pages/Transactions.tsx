@@ -300,7 +300,7 @@ export default function Transactions() {
               onChange={(e) => update({ end: e.target.value })}
             />
           </div>
-          <Explainer name="Needs review" body="A bank-sync row with no category, or a reconciliation adjustment nobody has explained or accepted.">
+          <Explainer name="Needs review" body="A bank transaction with no category, or a reconciliation adjustment nobody has explained or accepted.">
             <Button
               type="button"
               variant="outline"
@@ -375,7 +375,7 @@ export default function Transactions() {
                   setAdding(false);
                   setSaved(
                     waiting
-                      ? (transfer ? "Saved. It stays out of the balance until it matches the bank's row." : "Saved. It counts from its date and remains not cleared until it matches.")
+                      ? (transfer ? "Saved. It stays out of the balance until it matches the bank's transaction." : "Saved. It counts from its date and remains not cleared until it matches.")
                       : "Saved.",
                   );
                 }}

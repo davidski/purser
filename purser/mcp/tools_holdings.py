@@ -622,7 +622,7 @@ async def record_sale(
     one once it posts, and hold exactly the net proceeds, to the cent);
     when it is a different payment of the same amount, call again with
     force_cash=true to post the sale's cash as well (audited). When the
-    broker's own row of exactly that cash arrives AFTER the sale, the import
+    broker's own transaction for exactly that cash arrives AFTER the sale, the import
     links it in place of Purser's row by itself: nothing to repair. A sale
     that would leave the position below zero on
     any date is refused, naming the date. dry_run=true answers with what the
@@ -1140,7 +1140,7 @@ async def record_split(
     cash_in_lieu (a decimal string, in cents): the cash the broker paid for
     the fractional share the split left. The fraction leaves in a sale whose
     proceeds are exactly that cash, recorded and later reversed with the
-    split; settle_date, transaction_id (link the broker's own cash row),
+    split; settle_date, transaction_id (link the broker's own cash transaction),
     force_cash and, on a position that tracks lots, lots or lot_method
     (fifo, lifo, hifo) apply to it as in record_sale, including the
     cash_already_recorded refusal. A wrong split is undone with
@@ -1813,12 +1813,12 @@ async def investment_performance(
     by=asset_class adds rows (at most 12: the largest, and one row of kind
     others that sums the rest, with their count and no return; a holding
     table ends with "Cash and other" so it adds up; a holding row's gain
-    counts what it paid out to cash, as its return does). By asset class,
+    counts the dividends it paid, as its return does). By asset class,
     each holding counts in each class by its mix
     (set_symbol_settings mix), in Unclassified without one; Cash holds the
     account cash and everything else the holdings do not carry. A holding
-    adds holding: gain_on_it (with what it paid out), paid_out (dividends
-    to cash), security_return, and the first benchmark's own total return
+    adds holding: gain_on_it (with the dividends paid), paid_out (dividends
+    paid, reinvested or not), security_return, and the first benchmark's own total return
     over the same days with the points between them (benchmark_return,
     security_vs_benchmark_points); a lot adds lot: unrealized_gain and
     total_return. Every figure Purser cannot work out

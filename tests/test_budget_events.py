@@ -343,6 +343,33 @@ class TestWhatsNew:
         assert first["period"] == "2026-11" and first["budget"] == "100.00"
         assert first["actual"] == "140.00" and first["budget_id"] == "b"
 
+    def test_lines_with_the_same_name_are_told_apart(
+        self, world: TestClient, db_session: Session
+    ) -> None:
+        """#1726: each line's name, among the lines listed, as the budget
+        chart composes it (decision 467). A category
+        deleted since reads as its path's last part."""
+        for name, path in (
+            ("Auto", "expenses.auto"),
+            ("Insurance", "expenses.auto.insurance"),
+            ("Home", "expenses.home"),
+            ("Insurance", "expenses.home.insurance"),
+        ):
+            resp = world.post(
+                "/categories", json={"name": name, "type": "category_expense", "path": path}
+            )
+            assert resp.status_code == 201, resp.text
+        self._emit(db_session, "expenses.auto.insurance", "over", actual="140.00")
+        self._emit(db_session, "expenses.home.insurance", "over", actual="130.00")
+        self._emit(db_session, "expenses.old_hobby", "over", actual="120.00")
+        db_session.commit()
+        lines = digest.whats_new(db_session)["budget"]["lines"]
+        assert [(line["category"], line["name"]) for line in lines] == [
+            ("expenses.auto.insurance", "Auto \u203a Insurance"),
+            ("expenses.home.insurance", "Home \u203a Insurance"),
+            ("expenses.old_hobby", "Old hobby"),
+        ]
+
     def test_projected_overage_counts_the_bills_to_come(
         self, clean_db: None, db_session: Session
     ) -> None:

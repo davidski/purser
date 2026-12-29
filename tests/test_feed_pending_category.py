@@ -313,6 +313,95 @@ class TestTheChoiceCarries:
         assert feed.only_row()["category_path"] == PETS
 
 
+class TestNoAutomaticLinkTakesTheChoice:
+    """The other side of a would-be transfer is on another account when the
+    bank posts the row: a category a person chose on the pending is not
+    replaced by a link nobody confirmed (#1611). The pair is a card."""
+
+    def _other_side(self, feed: Feed) -> None:
+        from purser import db, ledger
+        from purser.core import ledger as core
+        from purser.feed.importer import _uncategorized
+
+        resp = feed.client.post(
+            "/accounts", json={"name": "Savings", "type": "savings", "path": "assets.savings"}
+        )
+        assert resp.status_code == 201, resp.text
+        with db.get_sessionmaker().begin() as session:
+            ledger.create_flat_transaction(
+                session,
+                account_ref="assets.savings",
+                category_ref=str(_uncategorized(session, income=True).id),
+                amount=Decimal("80.00"),
+                date=today() - timedelta(days=1),
+                payee_name=None,
+                description="ONLINE TRANSFER",
+                requested_status=core.Status.POSTED,
+                origin=core.Origin.IMPORT,
+                token=None,
+                content_hash="other-side",
+            )
+
+    @pytest.mark.parametrize("chosen", [PETS, DINING], ids=["changed", "confirmed"])
+    def test_when_the_bank_posts_it(
+        self,
+        feed: Feed,
+        posted_as: Callable[[dict[str, Any]], dict[str, Any]],
+        chosen: str,
+    ) -> None:
+        feed.rule("Example Vet", DINING)
+        feed.sync([_pending()])
+        feed.categorize(feed.pending_id(), chosen)
+        self._other_side(feed)
+        feed.sync([posted_as(_pending())])
+        row = feed.only_row()
+        assert (row["status"], row["is_transfer"]) == ("posted", False)
+        assert (row["category_path"], row["category_source"]) == (chosen, "person")
+        cards = feed.client.get("/suggestions", params={"kind": "transfer_pair"}).json()
+        assert len(cards) == 1
+
+    def test_a_matched_pending_whose_category_was_changed(
+        self, feed: Feed, posted_as: Callable[[dict[str, Any]], dict[str, Any]]
+    ) -> None:
+        """The choice stays the person's through the match, the posting and
+        the match's undo."""
+        feed.sync([_pending()])
+        pending = feed.pending_id()
+        body = {
+            "account": CHECKING,
+            "category": DINING,
+            "amount": "-80.00",
+            "date": (today() - timedelta(days=2)).isoformat(),
+            "status": "expected",
+        }
+        entry = feed.client.post("/transactions", json=body).json()["id"]
+        match = feed.client.post(
+            "/matching/match", json={"expected_id": entry, "posted_id": pending}
+        ).json()
+        feed.categorize(pending, PETS)
+        self._other_side(feed)
+        feed.sync([posted_as(_pending())])
+        row = next(r for r in feed.register() if r["status"] == "posted")
+        assert (row["category_path"], row["category_source"]) == (PETS, "person")
+        assert row["is_transfer"] is False
+
+        resp = feed.client.post(f"/matching/{match['id']}/unmatch")
+        assert resp.status_code == 200, resp.text
+        feed.sync([posted_as(_pending())])
+        row = next(r for r in feed.register() if r["id"] == row["id"])
+        assert (row["category_path"], row["category_source"]) == (PETS, "person")
+        assert row["is_transfer"] is False
+
+    def test_a_rules_own_category_is_linked(
+        self, feed: Feed, posted_as: Callable[[dict[str, Any]], dict[str, Any]]
+    ) -> None:
+        feed.rule("Example Vet", DINING)
+        feed.sync([_pending()])
+        self._other_side(feed)
+        feed.sync([posted_as(_pending())])
+        assert feed.only_row()["is_transfer"] is True
+
+
 class TestUncategorizedPendingPostsAsToday:
     def test_a_rule_added_while_it_was_pending_categorizes_the_posted_row(
         self, feed: Feed, posted_as: Callable[[dict[str, Any]], dict[str, Any]]

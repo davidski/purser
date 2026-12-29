@@ -13,7 +13,8 @@ that list:
 - ``link``: settle it against the posted bank row the person picked;
 - ``settle``: on an account with no bank feed, post it with the amount and
   date that were actually paid (refused where a bank feeds the account: the
-  bank's row would count the payment a second time);
+  bank's row would count the payment a second time); on a loan or property
+  with a feed, enter it as pending instead (decision 469);
 - ``reschedule``: move this one row's date; the series keeps its slots;
 - ``skip``: skip this occurrence, or cancel a one-time payment;
 - ``remind``: leave it out of the list until the next ledger day.
@@ -139,7 +140,11 @@ def attention_of(
 
     A pending manual transfer (``matching._pending_transfer``) is an
     Unmatched entry from the day after its date (#1609): it already counts
-    on both accounts, so its bank row is what is missing, not a payment."""
+    on both accounts, so its bank row is what is missing, not a payment.
+
+    A manual transaction or transfer no feed sends a bank row for is never
+    listed, whether it was entered after the fact or ahead of its date
+    (``hand_entries.is_late``, decision 461)."""
     if proposed or reminded(tx, today):
         return None
     if tx.entry_terms is not None:
@@ -470,7 +475,13 @@ def _open(
     if due_entries.is_plan(candidate) and candidate.schedule_id is not None:
         # A date edit can enter the occurrence, and so does posting it when its
         # schedule has lines (decision 308): both write to the entry's accounts.
-        if edits_date or (enters and due_entries.has_lines(session, candidate.schedule_id)):
+        if edits_date or (
+            enters
+            and (
+                due_entries.has_lines(session, candidate.schedule_id)
+                or due_entries.stays_pending(session, candidate)
+            )
+        ):
             due_entries.lock_entry_accounts(session, candidate)
         due_entries.lock_schedule(session, candidate.schedule_id)
     tx = ledger_service.lock_transaction(session, tx_id)
@@ -517,15 +528,22 @@ def settle(
     the row's lock: it happens once, whole, or not at all, and a second
     request finds the row no longer open.
 
-    Refused in words (422): a row on an account a bank feeds (its payment is
-    found and linked, or the bank's row would count it twice), a planned
+    On a loan or property with a feed a planned occurrence is entered as
+    pending instead of posted (``due_entries.stays_pending``).
+
+    Refused in words (422): a row on any other account a bank feeds (its
+    payment is found and linked, or the bank's row would count it twice), a planned
     occurrence with a proposed match (decided first), a date after the
     ledger day (it has not been paid yet), and an amount that would turn a
     payment into a deposit or the reverse."""
     tx = _open(
         session, tx_id, token, "posting a transaction", edits_date=date is not None, enters=True
     )
-    refuse_bank_fed(tx)
+    enters = due_entries.is_plan(tx) and due_entries.stays_pending(session, tx)
+    if enters:
+        due_entries.refuse_proposed(session, tx)
+    else:
+        refuse_bank_fed(tx)
     if (date or tx.date) > clock.ledger_today():
         raise LedgerError("the actual payment date must be today or earlier")
     leg = matching.listed_leg(session, tx)
@@ -543,6 +561,11 @@ def settle(
             amount=new_amount,
             date=new_date,
             account_ref=str(leg.account_id) if new_amount is not None and leg is not None else None,
+        )
+    if enters:
+        # A date edit can have entered it already.
+        return (
+            due_entries.enter(session, tx_id=tx.id, token=token) if tx.entry_terms is None else tx
         )
     return ledger_service.transition_status(
         session, tx_id=tx.id, new_status=core.Status.POSTED, token=token

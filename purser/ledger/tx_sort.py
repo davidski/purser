@@ -177,9 +177,9 @@ def _cleared_ranks(
     scope = (
         [account]
         if account is not None
-        else session.scalars(select(Account).where(Account.connection_id.is_not(None)))
+        else session.scalars(select(Account).where(clearing.keeps_marks_clause()))
     )
-    sides = clearing.balance_sides(session, [a for a in scope if clearing.synced_account(a)], today)
+    sides = clearing.balance_sides(session, [a for a in scope if clearing.keeps_marks(a)], today)
     if account is not None:
         return {row_id: _CLEARED_RANK[side.mark.status] for (row_id, _), side in sides.items()}
     # Across accounts a row shows one side: a transfer waiting on its other

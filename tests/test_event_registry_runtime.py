@@ -28,6 +28,7 @@ from fastapi.testclient import TestClient
 from purser import events
 from tests.test_feed import FeedHarness, _serve_accounts
 from tests.test_splits_feed import _connect, _row
+from tests.test_transaction_history import _without_ids
 
 PROBE_TYPE = "probe.unregistered"
 PROBE_AMOUNT = "12.34"
@@ -78,7 +79,9 @@ def _what_tokens_get(client: TestClient) -> None:
     for query in ("", "&withhold=amount,description,payee"):
         body = client.get(f"/events?limit=500{query}", headers=reader)
         assert body.status_code == 200, body.text
-        assert PROBE_AMOUNT not in body.text and PROBE_TEXT not in body.text, body.text
+        # An event's time can read "…:12.34…" (#1645).
+        assert PROBE_AMOUNT not in _without_ids(body.text), body.text
+        assert PROBE_TEXT not in body.text, body.text
         items = body.json()
         probe = [e for e in items if e["type"] == PROBE_TYPE]
         assert probe and all(e["payload"] == {} for e in probe), probe

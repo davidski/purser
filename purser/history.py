@@ -761,7 +761,9 @@ def _purser_kind(ctx: _Context, original: Transaction, ids: frozenset[uuid.UUID]
         is not None
     ):
         if original.origin != "system":
-            return HistoryPurser(kind="transfer_link", label="Transfer linked from two bank rows")
+            return HistoryPurser(
+                kind="transfer_link", label="Transfer linked from two bank transactions"
+            )
         # Purser linked the two bank rows (#1484): the rule that did it, while
         # the link's audit row is kept.
         linked = session.execute(
@@ -973,14 +975,14 @@ _FIXED: dict[str, tuple[HistoryAction, str]] = {
     "transaction.void_reapplied": ("voided", "Void applied again after a re-import"),
     "transaction.restore": ("restored", "Restored"),
     "transaction.unsplit": ("unsplit", "Split removed"),
-    "transaction.split_attach": ("other", "Bank row attached to a split line"),
-    "transaction.split_detach": ("other", "Bank row detached from a split line"),
+    "transaction.split_attach": ("other", "Bank transaction attached to a split line"),
+    "transaction.split_detach": ("other", "Bank transaction detached from a split line"),
     # A merge (#1042): the split's account line settled by the account's
     # bank row, the row becoming the record, and both undone.
-    "merge.split_entry": ("other", "Account line matched to a bank row"),
-    "merge.split_entry_back": ("other", "Account line waiting again (merge undone)"),
-    "merge.record": ("other", "Matched to a split's account line (merged)"),
-    "merge.record_back": ("other", "Merge undone: category given back"),
+    "merge.split_entry": ("other", "Account line matched to a bank transaction"),
+    "merge.split_entry_back": ("other", "Account line waiting again (match undone)"),
+    "merge.record": ("other", "Matched to a split's account line"),
+    "merge.record_back": ("other", "Match undone: category given back"),
     "transaction.relink": ("other", "Moved to another account"),
     "transaction.import_override": ("edited", "Changed by an import's override"),
     # The match that gave the payee was undone (#1596).
@@ -991,7 +993,7 @@ _FIXED: dict[str, tuple[HistoryAction, str]] = {
     "transaction.mark_cleared": ("other", "Marked cleared"),
     "transaction.unmark_cleared": ("other", "Cleared mark removed"),
     "transfer.confirm": ("transfer_linked", "Linked as a transfer"),
-    "transfer.absorb": ("transfer_linked", "Took in the other account's bank row"),
+    "transfer.absorb": ("transfer_linked", "Took in the other account's bank transaction"),
     "transfer.unlink": ("transfer_unlinked", "Transfer unlinked"),
     "match.unmatch": ("match_undone", "Match undone"),
     "match.reject": ("other", "Proposed match rejected"),
@@ -1297,7 +1299,7 @@ def _describe(
         detail = None
         if match is not None:
             if match.expected_id in chain.ids:
-                detail = "Matched to a bank row"
+                detail = "Matched to a bank transaction"
             else:
                 expected = look.rows.get(match.expected_id)
                 if expected is not None and expected.schedule_id is not None:

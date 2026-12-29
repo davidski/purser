@@ -19,30 +19,48 @@ That is all a reconciliation is (decision 215):
   the newest date among the records that still stand; it is information only.
 - **Two bases.** Banks report a posted-only or a pending-inclusive balance
   (§7.3), so every record names the one it was compared on.
+- **Or a list of what the figure includes.** With ``included_ids`` (decision
+  457) the figure is compared with the account's cleared balance plus the
+  not cleared transactions the caller names, posted or pending. Committing
+  marks those cleared, except one the bank lists as pending, and leaves the
+  rest of the list waiting.
 - **Statement convention in, ledger sign inside.** Callers pass the figure the
   statement shows (positive = money held, or for a liability the amount owed);
   Purser converts it. Every amount it returns, except the echoed
   ``statement_balance``, is in ledger sign.
 - **Dry run is the commit path.** :func:`reconcile` computes the outcome first
   and writes only when ``dry_run`` is false.
-- **Serialized per account.** The account row is locked before anything is
-  read, so two reconciles of one account never read the same register.
+- **Serialized per account.** A commit locks the account row before anything
+  is read, so two reconciles of one account never read the same register, and
+  then the balance watermark, so no other write lands between its reads. A
+  dry run takes no lock; its caller reads one snapshot (``consistent_read``).
 """
 
 import uuid
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime
 from decimal import Decimal, InvalidOperation
 from typing import Literal
 
 from sqlalchemy import select, text
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, selectinload
 
-from purser import audit, clearing, clock, events, ledger, locks
+from purser import (
+    audit,
+    balances,
+    clearing,
+    clock,
+    events,
+    hand_entries,
+    ledger,
+    locks,
+)
+from purser import transaction_identity as identity
 from purser.admin import security
 from purser.assets import VALUE_CHANGE_TYPES
 from purser.core import ledger as core
+from purser.db import id_in
 from purser.feed.drift import ELIGIBLE_TYPES as _DRIFT_TYPES
 from purser.ledger.errors import refuse_out_of_range
 from purser.models import Account, AccountReconciliation, ApiToken, Transaction
@@ -120,16 +138,37 @@ class Outcome:
     basis: str
     statement_balance: Decimal  # as the statement shows it
     target_balance: Decimal  # ledger sign
-    ledger_balance: Decimal  # ledger balance on as_of in basis, before the adjustment
+    # The balance on as_of the figure is compared with, before the adjustment:
+    # the one in basis, or with a list the cleared balance and the listed items.
+    ledger_balance: Decimal
     adjustment: Decimal  # target - ledger_balance; 0 = already in balance
     category_path: str | None  # where the adjustment posts; None when 0
-    balance_today: Decimal  # ledger balance today in basis, with the adjustment
+    balance_today: Decimal  # the same balance today, with the adjustment
     last_reconciled_on: date  # the account's "last reconciled" once this commits
     reconciliation_id: uuid.UUID | None  # None on a dry run
     adjustment_tx_id: uuid.UUID | None
     dry_run: bool
-    # The posted rows the reconcile marks cleared (decision 393), by stable id.
+    # The rows the reconcile marks cleared (decisions 393 and 457), by stable id.
     cleared: tuple[uuid.UUID, ...] = ()
+    # With a list only (None without one).
+    included: "Included | None" = None
+
+
+@dataclass(frozen=True)
+class Included:
+    """The not cleared transactions the caller says the figure includes."""
+
+    cleared_balance: Decimal  # the account's cleared balance on as_of, before them
+    items: tuple[clearing.OpenItem, ...]
+
+    @property
+    def total(self) -> Decimal:
+        return _q(sum((item.amount for item in self.items), Decimal(0)))
+
+    @property
+    def to_mark(self) -> tuple[clearing.OpenItem, ...]:
+        """Not one the bank lists as pending: it posts, and clears, on its own."""
+        return tuple(item for item in self.items if not item.pending_at_bank)
 
 
 def _q(value: Decimal) -> Decimal:
@@ -233,16 +272,17 @@ def _validated_amount(value: Decimal) -> Decimal:
     return value
 
 
-def _lock_account(session: Session, account_id: uuid.UUID, component: str) -> Account:
-    """Serialize every reconcile of one account on its row lock: a waiter
-    reads the register only after the previous holder's entry committed.
+def _account(session: Session, account_id: uuid.UUID, component: str, *, lock: bool) -> Account:
+    """The account, refused when it does not reconcile. ``lock`` serializes
+    every commit of one account on its row lock: a waiter reads the register
+    only after the previous holder's entry committed.
 
     FOR NO KEY UPDATE, not FOR UPDATE: two reconciles still exclude each
     other, but an import inserting postings on the account (whose FK check
     takes KEY SHARE on this row) is not blocked — with FOR UPDATE, a sync
     holding the balance watermark and waiting on this row, while this
     reconcile waits on the watermark to post its adjustment, deadlocks."""
-    account = locks.lock_account(session, account_id)
+    account = locks.lock_account(session, account_id) if lock else session.get(Account, account_id)
     if account is None:
         raise ledger.NotFoundError(f"account {account_id} not found")
     if account.is_virtual:
@@ -272,6 +312,69 @@ def adjustment_path(account_type: str) -> str:
     return ledger.REVALUATION_PATH if account_type in VALUE_CHANGE_TYPES else CATEGORY_PATH
 
 
+def _cleared_in(figures: dict[str, Decimal], items: Iterable[clearing.OpenItem]) -> Decimal:
+    """The cleared balance: what is left of the balance without the items of
+    the Not cleared list that count in it."""
+    return figures[BASIS_PENDING_INCLUSIVE] - sum(
+        (item.amount for item in items if item.counted), Decimal(0)
+    )
+
+
+def _included(
+    session: Session,
+    account: Account,
+    as_of: date,
+    ids: Collection[uuid.UUID],
+    open_: dict[uuid.UUID, clearing.OpenItem],
+    figures: dict[str, Decimal],
+    today: date,
+) -> Included:
+    """The items ``ids`` name among ``open_``, the account's not cleared
+    transactions. Raises for one that is not there: in the words a single mark
+    is refused with when it cannot be marked at all, and naming it."""
+    named = identity.resolve_many(session, ids)
+    unlisted = [given for given in ids if named.get(given) not in open_]
+    for given in unlisted:
+        row = session.get(Transaction, named[given]) if given in named else None
+        if row is not None and any(p.account_id == account.id for p in row.postings):
+            try:
+                clearing.refuse_unmarkable(session, row, account, today)
+            except ledger.LedgerError as exc:
+                raise ledger.LedgerError(f"transaction {given}: {exc}") from exc
+    if unlisted:
+        raise ledger.LedgerError(
+            f"{account.path} does not list these as not cleared on or before {as_of}: "
+            f"{', '.join(str(given) for given in unlisted)}"
+        )
+    chosen = {named[given] for given in ids}
+    return Included(
+        cleared_balance=_q(_cleared_in(figures, open_.values())),
+        items=tuple(item for row_id, item in open_.items() if row_id in chosen),
+    )
+
+
+def _posted_with_marks(
+    session: Session, account: Account, figures: dict[str, Decimal], through: date, today: date
+) -> Decimal:
+    """The posted balance plus the pending rows a person marked cleared: the
+    bank's posted balance has their money (DESIGN §5.21)."""
+    return figures[BASIS_POSTED] + sum(
+        (
+            clearing.amount_on(row, account.id)
+            for row in clearing.marked_pending(session, account.id, today)
+            if row.date <= through
+        ),
+        Decimal(0),
+    )
+
+
+def _refuse_future(as_of: date, today: date) -> None:
+    if as_of > today:
+        raise ledger.LedgerError(
+            f"as_of {as_of} is in the future; reconcile a statement date on or before {today}"
+        )
+
+
 def reconcile(
     session: Session,
     *,
@@ -281,6 +384,7 @@ def reconcile(
     token: ApiToken,
     basis: str = BASIS_POSTED,
     component: Literal["balance", "cash"] = "balance",
+    included_ids: Collection[uuid.UUID] | None = None,
     dry_run: bool = False,
     today: date | None = None,
     note: str | None = None,
@@ -295,8 +399,17 @@ def reconcile(
     (decisions 113 and 190). ``note`` (where the figure came from) goes on the
     entry beside the figure.
 
+    On an account no bank feeds the figure is compared with the whole
+    balance, and ``basis`` is only recorded.
+
+    ``included_ids`` (an empty list too) names the account's not cleared
+    transactions that the figure includes: it is then compared with the
+    cleared balance plus those, they are marked cleared, and ``basis`` is
+    only recorded, since the list says which pendings count.
+
     Raises :class:`ledger.LedgerError` only for bad input, a future date or a
-    closed account. A dry run raises exactly what the commit would.
+    closed account. A dry run raises exactly what the commit would, and takes
+    no lock.
     """
     if not security.can_write(token.scopes):
         raise ledger.LedgerError("reconciling an account requires write scope")
@@ -305,17 +418,43 @@ def reconcile(
     statement_balance = _validated_amount(statement_balance)
     today = today or clock.ledger_today()
     refuse_out_of_range(as_of, "as_of")
-    if as_of > today:
-        raise ledger.LedgerError(
-            f"as_of {as_of} is in the future; reconcile a statement date on or before {today}"
-        )
+    _refuse_future(as_of, today)
 
-    account = _lock_account(session, account_id, component)
+    account = _account(session, account_id, component, lock=not dry_run)
     if account.closed_at is not None:
-        raise ledger.LedgerError(f"{account.path} is closed (read-only); reopen it to reconcile")
+        raise ledger.AccountClosedError(account.path)
     target = to_ledger_sign(account.type, statement_balance)
-    balances = ledger_balances(session, [(account.id, as_of), (account.id, today)])
-    observed = balances[(account.id, as_of)][basis]
+    if not dry_run:
+        # An entry the commit enters is locked first, then the watermark: from
+        # there on the balance and the open items are read from one ledger.
+        named = identity.resolve_many(session, included_ids or ())
+        for row_id in session.scalars(
+            select(Transaction.id)
+            .where(id_in(Transaction.id, set(named.values())), Transaction.status == "expected")
+            .order_by(Transaction.id)
+        ).all():
+            ledger.lock_transaction(session, row_id)
+        balances.hold_still(session)
+    figures = ledger_balances(session, [(account.id, as_of), (account.id, today)])
+    on_date, now = figures[(account.id, as_of)], figures[(account.id, today)]
+    included: Included | None = None
+    if included_ids is not None:
+        open_today = clearing.open_items(session, account, today, today)
+        open_ = {row_id: item for row_id, item in open_today.items() if item.row.date <= as_of}
+        included = _included(session, account, as_of, included_ids, open_, on_date, today)
+        observed = _q(included.cleared_balance + included.total)
+        observed_today = _cleared_in(now, open_today.values()) + included.total
+        to_clear = [item.row.stable_id for item in included.to_mark]
+    else:
+        # A statement of an account no bank feeds knows no pending entries: the
+        # figure is compared with the whole balance.
+        whole = clearing.kept_by_hand(account)
+        compared = BASIS_PENDING_INCLUSIVE if whole else basis
+        observed, observed_today = on_date[compared], now[compared]
+        if compared == BASIS_POSTED:
+            observed = _q(_posted_with_marks(session, account, on_date, as_of, today))
+            observed_today = _posted_with_marks(session, account, now, today, today)
+        to_clear = clearing.to_clear(session, account, as_of, today)
     adjustment = _q(target - observed)
     previous = last_reconciled(session, [account.id]).get(account.id)
     outcome = Outcome(
@@ -330,17 +469,142 @@ def reconcile(
         category_path=adjustment_path(account.type) if adjustment != 0 else None,
         # The entry is dated on or before today, so it moves today's balance
         # by exactly its amount.
-        balance_today=_q(balances[(account.id, today)][basis] + adjustment),
+        balance_today=_q(observed_today + adjustment),
         last_reconciled_on=max(previous, as_of) if previous else as_of,
         reconciliation_id=None,
         adjustment_tx_id=None,
         dry_run=dry_run,
-        cleared=tuple(clearing.to_clear(session, account, as_of, today)),
+        cleared=tuple(to_clear),
+        included=included,
     )
     if dry_run:
         return outcome
     return _record(
         session, account, outcome, previous=previous, token=token, note=note, today=today
+    )
+
+
+Kind = Literal[
+    "pending_at_bank", "transfer", "split", "scheduled", "manual_transaction", "transaction"
+]
+KIND_LABELS: dict[Kind, str] = {
+    "pending_at_bank": "Pending at the bank",
+    "transfer": "Transfer",
+    "split": "Split",
+    "scheduled": "Scheduled transaction",
+    "manual_transaction": "Manual transaction",
+    "transaction": "Transaction",
+}
+
+
+@dataclass(frozen=True)
+class OnlineBalance:
+    balance: Decimal  # ledger sign, as the feed reports it
+    on: date  # its ledger day, today at the latest
+    includes_pending: bool
+
+
+@dataclass(frozen=True)
+class ListedItem:
+    row: Transaction
+    amount: Decimal
+    kind: Kind
+    transfer_account: str | None
+    memo: str | None
+
+
+@dataclass(frozen=True)
+class NotCleared:
+    account: Account
+    as_of: date
+    cleared_balance: Decimal
+    online: OnlineBalance | None
+    items: list[ListedItem]
+
+
+def _online_balance(session: Session, account: Account, today: date) -> OnlineBalance | None:
+    """The bank's latest balance, for an account whose balance it compares."""
+    from purser.feed import drift, snapshot
+
+    if not clearing.synced_account(account):
+        return None
+    report = snapshot.bank_report(session, account, today)
+    if report.balance is None or report.comparison_unavailable is not None:
+        return None
+    on = report.balance_date
+    if on is None:  # an unreadable time: the day it was fetched
+        on = clock.ledger_date(report.fetched_at) if report.fetched_at else today
+    return OnlineBalance(
+        balance=_q(report.balance),
+        on=min(on, today),
+        includes_pending=snapshot.register_basis(session, account, today) != drift.POSTED_ONLY,
+    )
+
+
+def _kind(item: clearing.OpenItem) -> Kind:
+    from purser import transfers
+
+    row = item.row
+    if item.pending_at_bank:
+        return "pending_at_bank"
+    if transfers.is_transfer(row):
+        return "transfer"
+    if row.split_account_id is not None:
+        return "split"
+    if row.schedule_id is not None or row.entry_terms is not None:
+        return "scheduled"
+    return "manual_transaction" if hand_entries.entered_by_hand(row) else "transaction"
+
+
+def not_cleared(session: Session, account_id: uuid.UUID, as_of: date | None) -> NotCleared:
+    """What a reconcile of the account can include (decision 457): its not
+    cleared transactions dated on or before ``as_of`` (the online balance's
+    date by default, else today), and the cleared balance without them."""
+    from purser import memos, transfers
+
+    today = clock.ledger_today()
+    account = session.get(Account, account_id)
+    if account is None:
+        raise ledger.NotFoundError(f"account {account_id} not found")
+    if account.is_virtual:
+        raise ledger.LedgerError(f"{account.path} is a category; only real accounts reconcile")
+    online = _online_balance(session, account, today)
+    through = as_of or (online.on if online is not None else today)
+    refuse_out_of_range(through, "as_of")
+    _refuse_future(through, today)
+    items = clearing.open_items(session, account, through, today)
+    # Their payees and bank text, which the clearing read leaves out.
+    session.scalars(
+        select(Transaction)
+        .where(id_in(Transaction.id, list(items)))
+        .options(selectinload(Transaction.payee))
+    ).all()
+    figures = ledger_balances(session, [(account.id, through)])[(account.id, through)]
+    notes = memos.memos_for(session, [item.row for item in items.values()])
+    return NotCleared(
+        account=account,
+        as_of=through,
+        cleared_balance=_q(_cleared_in(figures, items.values())),
+        online=online,
+        items=[
+            ListedItem(
+                row=item.row,
+                amount=_q(item.amount),
+                kind=_kind(item),
+                transfer_account=next(
+                    (
+                        p.account.name
+                        for p in item.row.postings
+                        if not p.account.is_virtual and p.account_id != account.id
+                    ),
+                    None,
+                )
+                if transfers.is_transfer(item.row)
+                else None,
+                memo=notes.get(item.row.stable_id),
+            )
+            for item in items.values()
+        ],
     )
 
 
@@ -392,6 +656,12 @@ def _record(
     note: str | None = None,
     today: date,
 ) -> Outcome:
+    if outcome.included is not None:
+        # One the balance does not count yet counts from here on, as the
+        # figures above have it. Its row is locked before the watermark.
+        clearing.count_open(
+            session, [item.row for item in outcome.included.to_mark if not item.counted], token
+        )
     adjustment_tx_id: uuid.UUID | None = None
     note = note.strip() if note and note.strip() else None
     words = description(outcome, note)
@@ -452,7 +722,8 @@ def _record(
     )
     session.add(row)
     session.flush()
-    # The rows the statement covered are cleared in the same write (decision 393).
+    # The rows the statement covered, or those the caller named, are cleared in
+    # the same write (decisions 393 and 457).
     clearing.store_marks(session, account.id, list(outcome.cleared), today)
 
     facts = {
@@ -479,6 +750,14 @@ def _record(
             **facts,
             "last_reconciled_on": outcome.last_reconciled_on.isoformat(),
             "cleared": [str(stable_id) for stable_id in outcome.cleared],
+            **(
+                {}
+                if outcome.included is None
+                else {
+                    "cleared_balance": str(outcome.included.cleared_balance),
+                    "included": [str(item.row.stable_id) for item in outcome.included.items],
+                }
+            ),
         },
     )
     events.emit(

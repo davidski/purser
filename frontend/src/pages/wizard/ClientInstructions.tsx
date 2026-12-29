@@ -2,6 +2,7 @@ import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { QueryState } from "../../components/QueryState";
 import { Segmented } from "../../components/Segmented";
+import { cn } from "../../lib/utils";
 import { networkQuery } from "../settings/Reachability";
 import { CopyButton } from "./CopyButton";
 
@@ -12,15 +13,22 @@ const CLIENTS = [
   { id: "codex", label: "Codex" },
   { id: "gemini", label: "Gemini" },
   { id: "openclaw", label: "OpenClaw" },
+  { id: "muse", label: "Meta Muse" },
   { id: "other", label: "Other" },
 ];
 
-function Snippet({ text }: { text: string }) {
+function Snippet({ text, wrap = false }: { text: string; wrap?: boolean }) {
   return (
     <div>
       {/* Focusable: a long command scrolls sideways, and a keyboard user
           must be able to scroll it (WCAG 2.1.1). */}
-      <pre tabIndex={0} className="overflow-auto rounded bg-muted p-2 font-mono text-[11px]">
+      <pre
+        tabIndex={0}
+        className={cn(
+          "overflow-auto rounded bg-muted p-2 font-mono text-[11px]",
+          wrap && "whitespace-pre-wrap break-words",
+        )}
+      >
         {text}
       </pre>
       <div className="mt-2">
@@ -63,15 +71,34 @@ export function claudeDesktopConfig(mcpUrl: string, token: string): string {
   );
 }
 
+const MUSE_DOCS = "https://mlamoure.github.io/purser/how-to/connect-muse/";
+/** Stands in for the tailnet address when Purser's own is not https. */
+const EXAMPLE_TAILNET_MCP_URL = "https://purser.example.ts.net/mcp";
+
+/** The chat message that has Muse build its own connector. It never holds the
+ * token: Muse asks for that in a prompt of its own, outside the chat. */
+function museMessage(mcpUrl: string): string {
+  return (
+    "Connect to my Purser, the self-hosted personal finance app I run at home. It is on my " +
+    `tailnet and offers an MCP server over streamable HTTP at ${mcpUrl}, signed in with an API ` +
+    "token sent as an Authorization: Bearer header. Build a custom connector for it. Ask me for " +
+    "the token through your secure credential prompt, not in this chat. Then call its describe " +
+    "tool, tell me which accounts you can see, and save the connection so you can use it in " +
+    "future conversations."
+  );
+}
+
 /** Copy-paste setup for each supported MCP client, with the token filled in
- * and the address the server gives agents (#874: the same one "Where agents
- * connect" shows, not this browser's). Shown wherever a token has just been
+ * (except for Muse, whose message goes into a chat) and the address the server
+ * gives agents (#874: the same one "Where agents connect" shows, not this
+ * browser's). Shown wherever a token has just been
  * minted, by an admin: the wizard's last step and Settings -> Agents & API. */
 export function ClientInstructions({ token }: { token: string }) {
   const [client, setClient] = useState("claude-code");
   const network = useQuery(networkQuery);
   if (!network.data) return <QueryState query={network} what="the address agents connect to" />;
   const mcpUrl = network.data.mcp_url;
+  const isHttps = new URL(mcpUrl).protocol === "https:";
   const genericConfig = JSON.stringify(
     {
       mcpServers: {
@@ -173,6 +200,30 @@ export function ClientInstructions({ token }: { token: string }) {
         </div>
       )}
 
+      {client === "muse" && (
+        <div className="space-y-3 text-sm">
+          <p>
+            <b>Meta Muse</b> runs in Meta's cloud and reaches Purser over your own Tailscale
+            network. First{" "}
+            <a className="underline" href={MUSE_DOCS} target="_blank" rel="noreferrer">
+              put Purser on that network and let Muse join it
+            </a>
+            . Then send Muse this message:
+          </p>
+          <Snippet text={museMessage(isHttps ? mcpUrl : EXAMPLE_TAILNET_MCP_URL)} wrap />
+          {!isHttps && (
+            <p>
+              Replace <code>{EXAMPLE_TAILNET_MCP_URL}</code> with the <code>https://</code>{" "}
+              address Tailscale gives Purser, followed by <code>/mcp</code>. Muse cannot use{" "}
+              <code>{mcpUrl}</code>.
+            </p>
+          )}
+          <p className="text-xs text-muted-foreground">
+            Muse asks for the token in a prompt of its own. Paste it there, never into the chat.
+          </p>
+        </div>
+      )}
+
       {client === "other" && (
         <div className="space-y-3 text-sm">
           <p>Any MCP client that speaks streamable HTTP. The usual config shape:</p>
@@ -183,10 +234,12 @@ export function ClientInstructions({ token }: { token: string }) {
         </div>
       )}
 
-      <p className="text-xs text-muted-foreground">
-        The address above is the one Purser gives out (<code>PURSER_PUBLIC_URL</code>). If your
-        agent reaches Purser at another address, change the host in the snippet.
-      </p>
+      {(client !== "muse" || isHttps) && (
+        <p className="text-xs text-muted-foreground">
+          The address above is the one Purser gives out (<code>PURSER_PUBLIC_URL</code>). If your
+          agent reaches Purser at another address, change the host in the snippet.
+        </p>
+      )}
     </div>
   );
 }

@@ -562,14 +562,14 @@ def test_concurrent_retry_creates_one_receipt(client, migrated_engine):
     assert Decimal(_ok(client.get(f"/transactions/{_head(anchor)}"))["amount"]) == Decimal("101")
 
 
-def test_undo_restores_folded_bank_row_kept_by_upgrade(clean_db, db_session, monkeypatch):
+def test_undo_restores_the_folded_bank_row_of_a_kept_line(clean_db, db_session):
     from purser import ledger, merges
     from tests.test_merges_legacy_lines import _left_line
     from tests.test_merges_starting_figure import _token
     from tests.test_migration_merges import Ledger
 
     book = Ledger(db_session)
-    tx, _ = _left_line(book, "closed_own_account", monkeypatch)
+    tx, _ = _left_line(book, kept=True)
     token = _token(db_session)
     req = historical_edits.HistoricalEditIn(category=str(book.salary.path))
     view = historical_edits.preview(db_session, tx.id, req, token)

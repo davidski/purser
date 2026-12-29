@@ -43,6 +43,7 @@ from purser.core import ledger as core
 from purser.feed import drift, envelope
 from purser.feed.envelope import MASK, STATED_TYPE
 from purser.feed.inventory import redact_name
+from purser.ledger.errors import closed_account
 from purser.models import Account, Connection
 
 LIABILITY_TYPES = frozenset({"credit_card", "loan"})
@@ -501,8 +502,11 @@ def _resolve(
             except ledger_service.LedgerError as exc:
                 problems.append(f"{where}: {exc}")
                 continue
-            if existing.is_virtual or existing.closed_at is not None:
-                problems.append(f"{where}: {existing.path} is not an open account")
+            if existing.is_virtual:
+                problems.append(f"{where}: {existing.path} is a category, not an account")
+                continue
+            if existing.closed_at is not None:
+                problems.append(f"{where}: {closed_account(existing.path)}")
                 continue
             if existing.currency.strip() != proposal.currency:
                 problems.append(

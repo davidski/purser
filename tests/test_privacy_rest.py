@@ -69,7 +69,6 @@ EXEMPT_PATHS = {
     "/llms.txt",
     "/source",
     "/healthz",
-    "/mcp",
     "/.well-known/oauth-authorization-server",
 }
 READ_POSTS = {
@@ -406,6 +405,16 @@ def transfer_partner(seeded: dict[str, Any], migrated_engine: Engine) -> str:
         payee=PARTNER_PAYEE,
         amount=PARTNER_AMOUNT,
         on=today() - timedelta(days=10),
+        description=PARTNER_TEXT,
+        account_path="liabilities.card",
+    )
+    # A second row the card counts as cleared: its cleared balance is a total,
+    # which stays exact, and must not be the one row's own amount.
+    _bank_row(
+        migrated_engine,
+        payee=PARTNER_PAYEE,
+        amount="-4.06",
+        on=today() - timedelta(days=11),
         description=PARTNER_TEXT,
         account_path="liabilities.card",
     )
@@ -905,6 +914,11 @@ def _urls(
         # private note, and the payee's name may appear in rendered text.
         "/transactions/{transaction_id}/history": f"/transactions/{voided['zero']}/history",
         "/accounts/{account_id}/balance/series": f"/accounts/{checking}/balance/series",
+        # What a reconcile can include (#1612): the plan's waiting split lines,
+        # with their payees and bank text.
+        "/accounts/{account_id}/not-cleared": (
+            f"/accounts/{accounts.get('assets.sbplan', checking)}/not-cleared"
+        ),
         "/accounts/{account_id}/loan-terms": f"/accounts/{loan}/loan-terms",
         "/accounts/{account_id}/payoff": f"/accounts/{loan}/payoff?extra=15.00",
         # The card's statement cycle (#698): its statements' balances owed.
@@ -923,11 +937,6 @@ def _urls(
         "/matching/auto-confirmed": "/matching/auto-confirmed",
         "/suggestions/attached-automatically": "/suggestions/attached-automatically",
         "/schedules": "/schedules",
-        # The account's bank descriptions and what a payee rule takes
-        # (decision 224): payees and descriptions of bank rows.
-        "/schedules/payee-match-preview": (
-            "/schedules/payee-match-preview?account=assets.checking&mode=contains&text=canary"
-        ),
         "/schedules/match-preview": "/schedules/match-preview",
         "/schedules/{schedule_id}": f"/schedules/{schedule}",
         "/schedules/instances/{transaction_id}/certainty": (
@@ -1171,8 +1180,8 @@ class TestCanary:
                 seen = {e["type"] for e in r.json()}
                 assert {
                     "feed.sign_changed",
-                    "transaction.split_backing_added",
-                    "transaction.split_backing_removed",
+                    "merge.created",
+                    "merge.removed",
                     "account.balance_adjusted",
                     "account.starting_balance_set",
                 } <= seen, sorted(seen)
@@ -1306,8 +1315,8 @@ class TestCanary:
         full = admin_client.get("/events?limit=500", headers=_bearer(seeded)).json()
         assert len(full) < 500  # one page holds every seeded event
         assert {
-            "transaction.split_backing_added",
-            "transaction.split_backing_removed",
+            "merge.created",
+            "merge.removed",
             "account.balance_adjusted",
             "feed.sign_changed",
             "transaction.voided",

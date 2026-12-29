@@ -46,7 +46,7 @@ bank's balance and the account's ledger:
 | Starting balance | `4152.34` |
 
 - **Dated the day before the account's earliest transaction**, so every
-  balance from the first feed row onward reads as the bank would have shown
+  balance from the first bank transaction onward reads as the bank would have shown
   it, and a balance chart does not jump on the day you set Purser up.
 - **Against the system account `equity.opening_balances`.** It is neither
   income nor spending, so no report counts it. The register labels the row

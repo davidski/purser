@@ -71,7 +71,7 @@ def _print_plans(accounts: list[dict[str, Any]]) -> None:
             suggested = next(c for c in check["choices"] if c["suggested"])
             typer.echo(
                 f"    suggested cash cutoff {suggested['cutoff']} (first row Purser holds); "
-                f"before the first feed row {check['first_feed_date']} the file has "
+                f"before the first bank transaction {check['first_feed_date']} the file has "
                 f"{check['file_balance']}, the ledger {check['ledger_balance']}"
             )
             for choice in check["choices"]:

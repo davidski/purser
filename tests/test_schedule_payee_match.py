@@ -8,7 +8,6 @@ bank row that fails it is no candidate for the schedule's occurrences (auto
 tier, rule path or proposal), and a row that passes agrees on who. A row
 sharing the occurrence's counterparty still needs matching bank text.
 Changing the rule withdraws open machine proposals whose row fails it.
-``GET /schedules/payee-match-preview`` shows what a rule would take.
 
 Synthetic data only. Weekly schedules give several occurrences inside the
 materialization horizon; occurrences start at the test clock's today.
@@ -92,31 +91,33 @@ def _first(schedule: dict[str, Any]) -> str:
 class TestTheFields:
     def test_a_schedule_starts_automatic(self, seeded: None, client: TestClient) -> None:
         schedule = _schedule(client)
-        assert (schedule["payee_match"], schedule["payee_match_text"]) == ("automatic", None)
+        assert (schedule["payee_match"], schedule["payee_match_texts"]) == ("automatic", [])
         (listed,) = client.get("/schedules").json()
-        assert (listed["payee_match"], listed["payee_match_text"]) == ("automatic", None)
+        assert (listed["payee_match"], listed["payee_match_texts"]) == ("automatic", [])
 
     def test_a_rule_is_kept_as_typed(self, seeded: None, client: TestClient) -> None:
-        schedule = _schedule(client, payee_match="contains", payee_match_text="  XSTRM Media ")
-        assert (schedule["payee_match"], schedule["payee_match_text"]) == (
+        schedule = _schedule(
+            client, payee_match="contains", payee_match_texts=[{"text": "  XSTRM Media "}]
+        )
+        assert (schedule["payee_match"], schedule["payee_match_texts"]) == (
             "contains",
-            "XSTRM Media",
+            [{"text": "XSTRM Media", "anywhere": False}],
         )
 
     @pytest.mark.parametrize(
         "fields",
         [
             {"payee_match": "equals"},
-            {"payee_match": "contains", "payee_match_text": ""},
-            {"payee_match": "contains", "payee_match_text": " -- !! "},
-            {"payee_match": "automatic", "payee_match_text": "xstrm"},
-            {"payee_match_text": "xstrm"},
-            {"payee_match": "starts_with", "payee_match_text": "xstrm"},
-            {"payee_match": "equals", "payee_match_text": "x" * 201},
+            {"payee_match": "contains", "payee_match_texts": [{"text": ""}]},
+            {"payee_match": "contains", "payee_match_texts": [{"text": " -- !! "}]},
+            {"payee_match": "automatic", "payee_match_texts": [{"text": "xstrm"}]},
+            {"payee_match_texts": [{"text": "xstrm"}]},
+            {"payee_match": "starts_with", "payee_match_texts": [{"text": "xstrm"}]},
+            {"payee_match": "equals", "payee_match_texts": [{"text": "x" * 201}]},
         ],
     )
     def test_a_rule_that_could_match_nothing_is_refused(
-        self, seeded: None, client: TestClient, fields: dict[str, str]
+        self, seeded: None, client: TestClient, fields: dict[str, Any]
     ) -> None:
         body = {
             "account": CHECKING,
@@ -132,27 +133,29 @@ class TestTheFields:
         resp = client.patch(f"/schedules/{schedule['id']}", json=fields)
         assert resp.status_code == 422, resp.text
         kept = client.get(f"/schedules/{schedule['id']}").json()
-        assert (kept["payee_match"], kept["payee_match_text"]) == ("automatic", None)
+        assert (kept["payee_match"], kept["payee_match_texts"]) == ("automatic", [])
 
     def test_an_update_changes_only_what_is_sent(self, seeded: None, client: TestClient) -> None:
-        schedule = _schedule(client, payee_match="equals", payee_match_text="XSTRM Media")
-        mode_only = _patch(client, schedule, payee_match="contains")
-        assert (mode_only["payee_match"], mode_only["payee_match_text"]) == (
-            "contains",
-            "XSTRM Media",
+        schedule = _schedule(
+            client, payee_match="equals", payee_match_texts=[{"text": "XSTRM Media"}]
         )
-        text_only = _patch(client, schedule, payee_match_text="0042 xstrm")
-        assert (text_only["payee_match"], text_only["payee_match_text"]) == (
+        mode_only = _patch(client, schedule, payee_match="contains")
+        assert (mode_only["payee_match"], mode_only["payee_match_texts"]) == (
             "contains",
-            "0042 xstrm",
+            [{"text": "XSTRM Media", "anywhere": False}],
+        )
+        text_only = _patch(client, schedule, payee_match_texts=[{"text": "0042 xstrm"}])
+        assert (text_only["payee_match"], text_only["payee_match_texts"]) == (
+            "contains",
+            [{"text": "0042 xstrm", "anywhere": False}],
         )
         untouched = _patch(client, schedule, memo="family plan")
-        assert (untouched["payee_match"], untouched["payee_match_text"]) == (
+        assert (untouched["payee_match"], untouched["payee_match_texts"]) == (
             "contains",
-            "0042 xstrm",
+            [{"text": "0042 xstrm", "anywhere": False}],
         )
         cleared = _patch(client, schedule, payee_match="automatic")
-        assert (cleared["payee_match"], cleared["payee_match_text"]) == ("automatic", None)
+        assert (cleared["payee_match"], cleared["payee_match_texts"]) == ("automatic", [])
 
     def test_the_change_is_audited(
         self, seeded: None, client: TestClient, migrated_engine: Engine
@@ -200,7 +203,10 @@ class TestTheFields:
         accepted = client.post(f"/suggestions/{card['id']}/decide", json={"decision": "accept"})
         assert accepted.status_code == 200, accepted.text
         (schedule,) = client.get("/schedules").json()
-        assert (schedule["payee_match"], schedule["payee_match_text"]) == ("contains", "xstrm")
+        assert (schedule["payee_match"], schedule["payee_match_texts"]) == (
+            "contains",
+            [{"text": "xstrm", "anywhere": False}],
+        )
 
 
 # --------------------------------------------------------------------------
@@ -606,163 +612,6 @@ class TestSettingTheRuleReDecidesOpenProposals:
             migrated_engine, live_revision_id(reopened["transaction_id"], role="occurrence")
         )
         assert (kept["id"], kept["state"]) == (returned["id"], "proposed")
-
-
-# --------------------------------------------------------------------------
-# The preview
-# --------------------------------------------------------------------------
-
-
-class TestThePreview:
-    def _rows(self, client: TestClient, engine: Engine) -> None:
-        for days_ago, payee, account in (
-            (1, "XSTRM MEDIA 0042", CHECKING),
-            (8, "XSTRM MEDIA 0042", CHECKING),
-            (3, "BRIDGE TOLL", CHECKING),
-            (20, "CITY POWER CO", CHECKING),
-            (179, "OLD GYM", CHECKING),
-            (181, "LONG AGO SHOP", CHECKING),
-            (2, "RESERVE INTEREST", SAVINGS),
-        ):
-            _imported(
-                client, engine, account, "-9.00", today() - timedelta(days=days_ago), payee=payee
-            )
-
-    def _preview(self, client: TestClient, **params: Any) -> dict[str, Any]:
-        resp = client.get("/schedules/payee-match-preview", params=params)
-        assert resp.status_code == 200, resp.text
-        return dict(resp.json())
-
-    def test_it_lists_recent_bank_descriptions_newest_first(
-        self, seeded: None, client: TestClient, migrated_engine: Engine
-    ) -> None:
-        self._rows(client, migrated_engine)
-        # Not bank rows: a hand entry, and a row typed in by hand.
-        for status in ("expected", "posted"):
-            made = client.post(
-                "/transactions",
-                json={
-                    "account": CHECKING,
-                    "category": "expenses.streaming",
-                    "amount": "-9.00",
-                    "date": today().isoformat(),
-                    "payee": "Typed By Hand",
-                    "status": status,
-                },
-            )
-            assert made.status_code == 201, made.text
-
-        preview = self._preview(client, account=CHECKING)
-        assert preview["scanned"] == 5
-        assert preview["matched"] == 0
-        assert [(r["payee"], r["count"], r["matches"]) for r in preview["rows"]] == [
-            ("XSTRM MEDIA 0042", 2, None),
-            ("BRIDGE TOLL", 1, None),
-            ("CITY POWER CO", 1, None),
-            ("OLD GYM", 1, None),
-        ]
-        first = preview["rows"][0]
-        assert first["last_date"] == (today() - timedelta(days=1)).isoformat()
-        assert first["description"] == "XSTRM MEDIA 0042"
-
-    @pytest.mark.parametrize(
-        ("mode", "rule_text", "taken"),
-        [
-            ("contains", "xstrm", {"XSTRM MEDIA 0042"}),
-            ("contains", "ridge", set()),  # not inside "bridge"
-            ("contains", "toll", {"BRIDGE TOLL"}),
-            ("equals", "City Power Co.", {"CITY POWER CO"}),
-            ("equals", "city power", set()),
-        ],
-    )
-    def test_it_marks_what_the_rule_takes(
-        self,
-        seeded: None,
-        client: TestClient,
-        migrated_engine: Engine,
-        mode: str,
-        rule_text: str,
-        taken: set[str],
-    ) -> None:
-        self._rows(client, migrated_engine)
-        preview = self._preview(client, account=CHECKING, mode=mode, text=rule_text)
-        assert {r["payee"] for r in preview["rows"] if r["matches"]} == taken
-        assert all(r["matches"] is not None for r in preview["rows"])
-        assert preview["matched"] == sum(r["count"] for r in preview["rows"] if r["matches"])
-
-    def test_no_text_gives_no_verdict(
-        self, seeded: None, client: TestClient, migrated_engine: Engine
-    ) -> None:
-        self._rows(client, migrated_engine)
-        for params in ({"mode": "contains"}, {"mode": "equals", "text": " . "}):
-            preview = self._preview(client, account=CHECKING, **params)
-            assert preview["matched"] == 0
-            assert {r["matches"] for r in preview["rows"]} == {None}
-
-    def test_it_lists_at_most_25_and_counts_every_row(
-        self, seeded: None, client: TestClient, migrated_engine: Engine
-    ) -> None:
-        for i in range(27):
-            _imported(
-                client,
-                migrated_engine,
-                CHECKING,
-                "-9.00",
-                today() - timedelta(days=i),
-                payee=f"VENDOR {i:02d} XSTRM",
-            )
-        preview = self._preview(client, account=CHECKING, mode="contains", text="xstrm")
-        assert len(preview["rows"]) == 25
-        assert preview["rows"][0]["payee"] == "VENDOR 00 XSTRM"
-        assert (preview["scanned"], preview["matched"]) == (27, 27)
-
-    def test_the_account_may_be_an_id_and_must_exist(
-        self, seeded: None, client: TestClient, migrated_engine: Engine
-    ) -> None:
-        self._rows(client, migrated_engine)
-        accounts = {a["path"]: a["id"] for a in client.get("/accounts").json()}
-        by_id = self._preview(client, account=accounts[SAVINGS])
-        assert [r["payee"] for r in by_id["rows"]] == ["RESERVE INTEREST"]
-        assert client.get("/schedules/payee-match-preview").status_code == 422
-        missing = client.get("/schedules/payee-match-preview", params={"account": "assets.nope"})
-        assert missing.status_code == 404, missing.text
-        bad = client.get(
-            "/schedules/payee-match-preview", params={"account": CHECKING, "mode": "prefix"}
-        )
-        assert bad.status_code == 422, bad.text
-
-    def test_it_needs_read_scope_and_honours_withhold(
-        self, seeded: None, client: TestClient, migrated_engine: Engine
-    ) -> None:
-        self._rows(client, migrated_engine)
-        made = client.post("/tokens", json={"name": "writer", "scopes": ["write"]})
-        assert made.status_code == 201, made.text
-        writer = {"Authorization": f"Bearer {made.json()['token']}"}
-        client.cookies.clear()
-        refused = client.get(
-            "/schedules/payee-match-preview", params={"account": CHECKING}, headers=writer
-        )
-        assert refused.status_code == 403, refused.text
-        assert (
-            client.get("/schedules/payee-match-preview", params={"account": CHECKING}).status_code
-            == 401
-        )
-
-
-def test_the_preview_withholds_payees_and_descriptions_on_request(
-    seeded: None, client: TestClient, migrated_engine: Engine
-) -> None:
-    _imported(client, migrated_engine, CHECKING, "-9.00", today(), payee="XSTRM MEDIA 0042")
-    resp = client.get(
-        "/schedules/payee-match-preview",
-        params={"account": CHECKING, "mode": "contains", "text": "xstrm", "withhold": "payee"},
-    )
-    assert resp.status_code == 200, resp.text
-    body = resp.json()
-    assert "XSTRM" not in resp.text
-    (row,) = body["rows"]
-    assert row["matches"] is True and row["payee"].startswith("py_")
-    assert body["withheld"]
 
 
 # --------------------------------------------------------------------------

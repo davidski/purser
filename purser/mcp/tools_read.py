@@ -120,7 +120,7 @@ async def describe() -> dict[str, Any]:
                 ),
                 "lifecycle": (
                     "expected -> pending -> posted; an expected or pending row that is "
-                    "skipped, voided or taken over by its bank row becomes void, as does "
+                    "skipped, voided or taken over by its bank transaction becomes void, as does "
                     "a row joined into a transfer; posted is immutable (a correction or a "
                     "void adds a reversal and a replacement)"
                 ),
@@ -471,7 +471,7 @@ async def search_transactions(
 
     status: pending, posted (the default pair), expected, void, and three
     views: hand_entered (open entries a person or an agent made, waiting for
-    the bank's row), unmatched (the Not cleared view through today, including
+    the bank's transaction), unmatched (the Not cleared view through today, including
     entries waiting for the bank and bank-pending rows when the account's
     online balance leaves them out), and upcoming (plans and transactions
     dated after today). With an account the filter uses that account's side.
@@ -638,17 +638,17 @@ async def get_transaction(transaction_id: str) -> dict[str, Any]:
     """Full detail for one transaction: postings and provenance links. A
     split also carries `split`: its account and its lines ({category,
     amount, memo?, backing_ids?} — the shape split_transaction takes, so an
-    edit can start from it; backing_ids are the bank rows merged into an
+    edit can start from it; backing_ids are the bank transactions matched to an
     account line). A voided row carries `void` ({void_id, original_id,
     note?, amount}: the zero row a void left and the row it took out both
     carry it); void_transaction with restore=true undoes it. A split's
-    account line is a split entry: one no bank row matches yet says unbacked:
+    account line is a split entry: one no bank transaction matches yet says unbacked:
     true (and suggestion_id when a split_backing suggestion offers a row for
-    it; no_counterpart: true when it is history its account's bank rows no
+    it; no_counterpart: true when it is history its account's bank transactions no
     longer fit, alone or combined: keep_split_entries when the person says so);
     a matched one names its merge_id (backed_automatically, a date, when Purser
     matched it on its own), a
-    kept one kept: true. A bank row that matches split entries carries
+    kept one kept: true. A bank transaction that matches split entries carries
     `merge` ({merge_id, covers: [{transaction_id, date, line, amount}]}):
     unmerge undoes it."""
 
@@ -752,7 +752,7 @@ async def get_transaction(transaction_id: str) -> dict[str, Any]:
 
 
 def _merge_record(session: Session, t: Any) -> dict[str, Any]:
-    """``merge`` on a bank row that is a merge's record (#1042)."""
+    """``merge`` on a bank transaction that is a merge's record (#1042)."""
     from purser import ledger as ledger_service
     from purser import merges
 
@@ -789,7 +789,7 @@ async def get_transaction_history(
     its correction chain, newest first (the same answer as REST
     GET /transactions/{id}/history). created: {at, source (person, api_token,
     bank_feed, file_import, purser), actor, channel (ui, rest, mcp), feed?,
-    file?, purser?}, read from the chain's original row: a bank row a token
+    file?, purser?}, read from the chain's original row: a bank transaction a token
     recategorized was still created by the bank feed; null when that row is
     not known (corrected more times than one history follows). changes[]: {at, action,
     label, detail, category_source, actor, channel, request_id}. An actor
@@ -960,18 +960,19 @@ async def list_schedules(status: str | None = None) -> list[dict[str, Any]]:
 )
 async def list_unmatched(direction: str = "expected") -> list[dict[str, Any]]:
     """Unmatched report with aging. direction=expected includes expected and
-    due pending rows awaiting a bank row. Late rows have late=true. A manual
+    due pending rows awaiting a bank transaction. Late rows have late=true. A manual
     transaction recorded after the fact is late once its date is further back
     than the household's entry match window, 5 days unless changed, plus 2
-    for the bank row to arrive. Filter using late.
+    for the bank transaction to arrive. One no bank feed sends a transaction for is never
+    late. Filter using late.
     direction=posted -> unexpected spend to triage. A late row
     needs_attention lists today carries attention: late_bill, or
     unmatched_entry for an entry recorded after the fact, a late transfer
     recorded as pending or a scheduled occurrence entered on its date that
-    its bank row has not confirmed after the same wait; one left out until
+    its bank transaction has not confirmed after the same wait; one left out until
     tomorrow (remind_tomorrow) carries remind_on instead. An expected row the
-    matcher has proposed a bank row for carries has_proposed_match,
-    proposed_posted_id (that bank row's id) and proposal_id (the proposal's
+    matcher has proposed a bank transaction for carries has_proposed_match,
+    proposed_posted_id (that bank transaction's id) and proposal_id (the proposal's
     id); both keys are absent otherwise. The proposal waits in
     list_suggestions (kind='match') for decide_suggestion; match with
     expected_id = transaction_id and posted_id = proposed_posted_id also

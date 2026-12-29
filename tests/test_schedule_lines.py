@@ -118,6 +118,22 @@ def _match(client: TestClient, occurrence: str, bank: str) -> str:
     return match_id
 
 
+def _file_by_rule(client: TestClient, category: str) -> None:
+    """A new rule files the payroll rows under ``category``, past ones too."""
+    ids = {c["path"]: c["id"] for c in client.get("/categories").json()}
+    body = {
+        "type": "categorize",
+        "match_field": "description",
+        "match_mode": "contains",
+        "match_text": "SYNTHETIC PAYROLL",
+        "category_id": ids[category],
+        "activate": True,
+    }
+    rule = client.post("/rules", json=body).json()["id"]
+    resp = client.post(f"/rules/{rule}/apply-history", json={"dry_run": False, "posted": "correct"})
+    assert resp.status_code == 200, resp.text
+
+
 def _head(bank: str) -> str:
     from purser import lineage
 
@@ -512,6 +528,31 @@ class TestUndo:
         assert _postings(bank) == before_postings
         assert _balances(client) == before
         _zero_sum()
+
+    @pytest.mark.parametrize("status", ["pending", "posted"])
+    def test_a_rules_category_comes_back_as_the_rules(
+        self, seeded: None, client: TestClient, status: str
+    ) -> None:
+        """Undo gives the row its earlier category; no person named it
+        (#1611), so a later rule still replaces it."""
+        from purser.models import CategoryChoice
+
+        schedule = _paycheck(client)
+        bank = _feed(status=status)
+        _file_by_rule(client, BONUS)
+        match_id = _match(client, _occurrence(client, schedule["id"]), bank)
+        assert len(_lines_of(client, bank)) == 3
+        resp = client.post(f"/matching/{match_id}/unmatch")
+        assert resp.status_code == 200, resp.text
+        params = {"account": CHECKING, "with_category_provenance": True}
+        rows = client.get("/transactions", params=params).json()["items"]
+        (row,) = [r for r in rows if r["origin"] != "schedule"]
+        assert (row["category_path"], row["category_source"]) == (BONUS, "rule")
+        with _session() as session:
+            assert session.query(CategoryChoice).count() == 0
+        _file_by_rule(client, SALARY)
+        head = client.get(f"/transactions/{_head(bank)}").json()
+        assert head["category_path"] == SALARY
 
     def test_a_merged_entry_is_released_first(self, seeded: None, client: TestClient) -> None:
         schedule = _paycheck(client)

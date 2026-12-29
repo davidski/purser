@@ -1,5 +1,5 @@
 import { screen, waitFor, within } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { components } from "../../api/schema";
 import { apiMock, fail, mockApi, ok } from "../../test/api";
 import { renderWithProviders } from "../../test/render";
@@ -296,5 +296,148 @@ describe("Users", () => {
     expect(await screen.findByText(/signs in only through SSO/)).toBeInTheDocument();
     expect(screen.queryByText(/shown once/)).toBeNull();
     confirm.mockRestore();
+  });
+
+  describe("disabling and enabling (#1711)", () => {
+    const me = { user: { id: "u-1" }, scopes: ["read", "write", "admin"] };
+
+    /** The page as the signed-in admin sees it, beside one other person. The
+     * confirmation is accepted; its words are what `confirm` was given. */
+    function open(person: Partial<UserOut>, routes: Parameters<typeof mockApi>[0] = {}) {
+      const other = userRow({ id: "u-2", email: "alex@example.test", role: "member", api_tokens: [], ...person });
+      mockApi({ "GET /users": () => ok([userRow({ api_tokens: ["mine"] }), { ...other }]), ...routes });
+      const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
+      const view = renderWithProviders(<Users />);
+      view.queryClient.setQueryData(meQuery.queryKey, me);
+      return { ...view, other, confirm, asked: () => confirm.mock.calls[0][0] };
+    }
+    const row = async () => (await screen.findByRole("cell", { name: "alex@example.test" })).closest("tr")!;
+
+    afterEach(() => vi.restoreAllMocks());
+
+    it("disables a member and shows the state in place of the ways in", async () => {
+      const { user, other, asked } = open(
+        { has_oidc: true },
+        {
+          "POST /users/{user_id}/disable": () => {
+            other.disabled_at = "2026-12-27T15:00:00Z";
+            return ok(other);
+          },
+        },
+      );
+      await choose(user, "alex@example.test", "Disable…");
+      expect(asked()).toBe(
+        "Disable alex@example.test? They are signed out everywhere, at once, and cannot sign in until you enable them again. Everything they entered stays.\n\n" +
+          "An API token an administrator gave them keeps working. The administrator who created it can revoke it in Settings, Agents & API.",
+      );
+      expect(apiMock.POST).toHaveBeenCalledWith("/users/{user_id}/disable", { params: { path: { user_id: "u-2" } } });
+      const badge = await within(await row()).findByText("disabled");
+      expect(await focusTip(badge)).toHaveTextContent("Disabled on Dec 27, 2026. They cannot sign in.");
+      expect(within(await row()).queryByText("password")).toBeNull();
+      expect(within(await row()).queryByText("oidc")).toBeNull();
+      expect(await rowMenuItems(user, await row())).toEqual(["Enable…"]);
+    });
+
+    it("names an administrator's API tokens, and what keeps going", async () => {
+      const { user, asked } = open(
+        { role: "admin", api_tokens: ["my-agent", "budget-script"] },
+        { "POST /users/{user_id}/disable": ok(userRow()) },
+      );
+      await choose(user, "alex@example.test", "Disable…");
+      expect(asked()).toBe(
+        "Disable alex@example.test? They are signed out everywhere, at once, and cannot sign in until you enable them again. Everything they entered stays.\n\n" +
+          "These API tokens stop working for good, with the agents and scripts that use them: my-agent, budget-script. To keep one running, first create a new token for it under your own account.\n\n" +
+          "Webhooks they set up keep sending. Check them in Settings.",
+      );
+    });
+
+    it("does nothing when the question is declined, and offers no Disable on your own row", async () => {
+      const { user, confirm } = open({});
+      confirm.mockReturnValue(false);
+      await choose(user, "alex@example.test", "Disable…");
+      expect(apiMock.POST).not.toHaveBeenCalled();
+      const own = screen.getByText("admin@example.test").closest("tr")!;
+      expect(await rowMenuItems(user, own)).toEqual(["Change password…"]);
+    });
+
+    it("enables with a code to hand over", async () => {
+      const { user, other, asked } = open(
+        { disabled_at: "2026-12-27T15:00:00Z" },
+        {
+          "POST /users/{user_id}/enable": () => {
+            other.disabled_at = null;
+            other.password_reset_expires_at = CODE.expires_at;
+            return ok({ ...other, ...CODE });
+          },
+        },
+      );
+      await choose(user, "alex@example.test", "Enable…");
+      expect(asked()).toBe(
+        "Enable alex@example.test? They can sign in again. You get a one-time code to give them, and they choose a new password with it.",
+      );
+      const shown = await screen.findByRole("status");
+      expect(shown).toHaveTextContent("One-time code for alex@example.test, shown once:");
+      expect(shown).toHaveTextContent(CODE.reset_code);
+      expect(shown).toHaveTextContent(
+        `They choose a new password with this code. Give them this code and this address: ${CODE.reset_url}`,
+      );
+      expect(shown).not.toHaveTextContent(/Single sign-on/);
+      expect(await within(await row()).findByText("code not used yet")).toBeInTheDocument();
+    });
+
+    it("says single sign-on works without the code, and that old tokens stay revoked", async () => {
+      const { user, other, asked } = open(
+        { role: "admin", has_oidc: true, disabled_at: "2026-12-27T15:00:00Z" },
+        { "POST /users/{user_id}/enable": () => ok({ ...other, disabled_at: null, ...CODE }) },
+      );
+      await choose(user, "alex@example.test", "Enable…");
+      expect(asked()).toBe(
+        "Enable alex@example.test? They can sign in again. You get a one-time code to give them, and they choose a new password with it. Single sign-on works without the code. Their old API tokens stay revoked.",
+      );
+      expect(await screen.findByRole("status")).toHaveTextContent(
+        "They choose a new password with this code. Single sign-on works without the code. Give them",
+      );
+    });
+
+    it("enables someone who only uses single sign-on, with no code", async () => {
+      const { user, other, asked } = open(
+        { has_password: false, has_oidc: true, disabled_at: "2026-12-27T15:00:00Z" },
+        {
+          "POST /users/{user_id}/enable": () => {
+            other.disabled_at = null;
+            return ok({ ...other, reset_code: null, expires_at: null, reset_url: null });
+          },
+        },
+      );
+      await choose(user, "alex@example.test", "Enable…");
+      expect(asked()).toBe("Enable alex@example.test? They can sign in again with single sign-on.");
+      expect(await within(await row()).findByText("oidc")).toBeInTheDocument();
+      expect(screen.queryByRole("status")).toBeNull();
+    });
+
+    it("shows why the server refused, as while a code from the server is outstanding", async () => {
+      const why = "A reset of alex@example.test was started on the server Purser runs on";
+      const { user } = open(
+        { disabled_at: "2026-12-27T15:00:00Z" },
+        { "POST /users/{user_id}/enable": fail(409, why) },
+      );
+      await choose(user, "alex@example.test", "Enable…");
+      expect(await screen.findByText(why)).toBeInTheDocument();
+      expect(within(await row()).getByText("disabled")).toBeInTheDocument();
+    });
+
+    it("takes away a code on show for someone who is then disabled", async () => {
+      const { user, other } = open(
+        {},
+        {
+          "POST /users/{user_id}/password-reset": ok({ ...CODE, sessions_ended: 0 }, 201),
+          "POST /users/{user_id}/disable": () => ok(other),
+        },
+      );
+      await choose(user, "alex@example.test", "Reset password…");
+      expect(await screen.findByRole("status")).toHaveTextContent(CODE.reset_code);
+      await choose(user, "alex@example.test", "Disable…");
+      await waitFor(() => expect(screen.queryByText(CODE.reset_code)).toBeNull());
+    });
   });
 });

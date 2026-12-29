@@ -53,7 +53,7 @@ from purser import audit, clock, networth
 from purser.core.holdings import SYMBOL_PATTERN
 from purser.holdings.providers import CRYPTO
 from purser.holdings.service import origin_of
-from purser.ledger.errors import LedgerError, NotFoundError
+from purser.ledger.errors import AccountClosedError, LedgerError, NotFoundError
 from purser.models import (
     Account,
     ApiToken,
@@ -838,7 +838,7 @@ def set_target(
         if account.type != "brokerage":
             raise LedgerError("not an investment account")
         if account.closed_at is not None:
-            raise LedgerError(f"account {account.path} is closed (read-only)")
+            raise AccountClosedError(account.path)
     weights = _checked({str(c): w for c, w in mix.items()}) if mix is not None else None
     session.info.pop(MIX_READS, None)
     scope = str(account_id) if account_id is not None else group or "all"

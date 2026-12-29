@@ -111,7 +111,3 @@ when actual exceeds the target, `projected_over` when actual plus the
 scheduled bills does, otherwise `on_track`. An income line is `on_track` or
 `above_plan`, never over. How far you are from an even pace is reported
 alongside for you or your agent to interpret; it never changes the state.
-
-The full semantics are in
-[`DESIGN.md`](https://github.com/mlamoure/purser/blob/main/DESIGN.md)
-section 3.8.

@@ -1052,7 +1052,7 @@ class TestRaces:
         first = self._new_session()
         member = first.get(User, member_id)
         assert member is not None
-        replacement = password.issue_reset(first, user=member, via="host", actor_token_id=None)
+        replacement = password.issue_reset(first, user=member, caller=None)
         out = _racing(
             first,
             lambda s: password.redeem(
@@ -1067,16 +1067,20 @@ class TestRaces:
     def test_two_racing_issues_replace_cleanly(
         self, admin: TestClient, db_session: Session
     ) -> None:
+        from purser.admin import service
+        from purser.admin.auth import SESSION_COOKIE
+
         member_id = _user(db_session, MEMBER["email"]).id
         first = self._new_session()
         member = first.get(User, member_id)
         assert member is not None
-        password.issue_reset(first, user=member, via="admin", actor_token_id=None)
+        caller = service.authenticate_token(first, admin.cookies[SESSION_COOKIE], touch=False)
+        password.issue_reset(first, user=member, caller=caller)
 
         def second(s: Session) -> str:
             again = s.get(User, member_id)
             assert again is not None
-            return password.issue_reset(s, user=again, via="host", actor_token_id=None).code
+            return password.issue_reset(s, user=again, caller=None).code
 
         out = _racing(first, second)
         assert out["waited"] and "error" not in out

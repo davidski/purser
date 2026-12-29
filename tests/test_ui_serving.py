@@ -1,5 +1,6 @@
 """Setup wizard support + SPA serving (issue #12)."""
 
+import mimetypes
 import re
 from collections.abc import Iterator
 from pathlib import Path
@@ -146,6 +147,17 @@ class TestSpaTraversal:
         assert resp.status_code == 200
         assert resp.headers["content-type"].startswith(media_type)
         assert resp.content == b"icon"
+
+    def test_media_type_does_not_depend_on_the_host(
+        self, spa_client: TestClient, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # mimetypes also reads the host's mime.types files, and macOS's call
+        # an .ico image/x-icon (#1712).
+        mimetypes.init()
+        monkeypatch.setitem(mimetypes.types_map, ".ico", "image/x-icon")
+        assert mimetypes.guess_type("favicon.ico")[0] == "image/x-icon"
+        resp = spa_client.get("/favicon.ico")
+        assert resp.headers["content-type"] == "image/vnd.microsoft.icon"
 
     def test_symlink_escape_refused(self, tmp_path: Path, spa_client: TestClient) -> None:
         link = tmp_path / "static" / "leak"

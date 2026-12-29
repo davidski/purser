@@ -38,7 +38,7 @@ def _active_agent(session: Session, state: AppSetting | None) -> UUID | None:
     if datetime.fromisoformat(owner["deadline"]) <= now:
         return None
     token = session.get(ApiToken, UUID(owner["token_id"]))
-    if token is None or not service.token_is_live(token, now):
+    if token is None or not service.token_is_live(session, token, now):
         return None
     return token.id
 

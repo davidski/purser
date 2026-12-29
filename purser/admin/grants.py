@@ -220,7 +220,7 @@ def is_live(session: Session, grant: OAuthGrant, now: datetime | None = None) ->
     if grant.client_id != WEB:
         return True
     tokens = session.execute(select(ApiToken).where(ApiToken.grant_id == grant.id)).scalars()
-    return any(service.token_is_live(t, now) for t in tokens)
+    return any(service.token_is_live(session, t, now) for t in tokens)
 
 
 # --------------------------------------------------------------------------
@@ -299,9 +299,10 @@ def end_for_user(
     session: Session, user_id: uuid.UUID, *, keep_grant_id: uuid.UUID | None = None
 ) -> int:
     """Revoke every live grant of a user but ``keep_grant_id`` (a password
-    change or reset, decision 314), an authorization code not yet exchanged
-    included. Unaudited here: the caller's own row
-    (``user.password_change``, ``user.password_reset``, ``user.password_reset_issue``)
+    change or reset, decision 314; disabling or enabling the person, #1711),
+    an authorization code not yet exchanged included. Unaudited here: the
+    caller's own row (``user.password_change``, ``user.password_reset``,
+    ``user.password_reset_issued``, ``user.disable``, ``user.enable``)
     records how many ended. Returns that number."""
     now = _now()
     stmt = select(OAuthGrant).where(
@@ -446,6 +447,15 @@ def _mint(session: Session, grant: OAuthGrant, now: datetime) -> Issued:
     )
 
 
+def _person_disabled(session: Session, grant: OAuthGrant) -> bool:
+    """A disabled person's grant gives out no token (#1711), even one that
+    ``service.token_is_live`` would refuse. Asked before the grant changes:
+    the caller commits a refusal."""
+    from purser.admin import service
+
+    return service.is_disabled(session, grant.user_id)
+
+
 def _family(refresh_token: str) -> tuple[str, str] | None:
     """(family, secret) of a refresh token, or None when it is not one."""
     if not refresh_token.startswith(REFRESH_PREFIX):
@@ -466,8 +476,8 @@ def exchange_code(
     """``grant_type=authorization_code``. The code is single use: presenting
     it again revokes the grant it made and every token of it (RFC 6749
     4.1.2). A wrong client, redirect URI or verifier is ``invalid_grant`` and
-    leaves the code alone. The caller commits even on ``OAuthError``: a
-    revocation must stand."""
+    leaves the code alone, and so does a disabled person (#1711). The caller
+    commits even on ``OAuthError``: a revocation must stand."""
     grant = session.execute(
         select(OAuthGrant).where(OAuthGrant.code_hash == _hash(code)).with_for_update()
     ).scalar_one_or_none()
@@ -486,7 +496,7 @@ def exchange_code(
             revoke(session, grant, actor_token_id=None, reason="code_reuse")
         raise OAuthError("invalid_grant", _BAD_CODE)
     now = _now()
-    if grant.revoked_at is not None or grant.expires_at <= now:
+    if grant.revoked_at is not None or grant.expires_at <= now or _person_disabled(session, grant):
         raise OAuthError("invalid_grant", _BAD_CODE)
     if grant.client_id != client_id or grant.redirect_uri != redirect_uri:
         raise OAuthError("invalid_grant", _BAD_CODE)
@@ -536,7 +546,12 @@ def refresh(session: Session, *, refresh_token: str, client_id: str) -> Issued:
     now = _now()
     if grant.client_id != client_id:
         raise OAuthError("invalid_grant", _BAD_REFRESH)
-    if grant.revoked_at is not None or grant.activated_at is None or grant.expires_at <= now:
+    if (
+        grant.revoked_at is not None
+        or grant.activated_at is None
+        or grant.expires_at <= now
+        or _person_disabled(session, grant)
+    ):
         raise OAuthError("invalid_grant", _BAD_REFRESH)
     return _mint(session, grant, now)
 

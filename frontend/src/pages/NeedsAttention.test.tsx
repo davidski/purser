@@ -411,7 +411,7 @@ describe("Needs attention page — types", () => {
     const items = await within(section).findAllByRole("listitem");
     expect(items[0]).toHaveTextContent("EXAMPLE PAYROLL");
     expect(items[0]).toHaveTextContent(
-      "Example 401(k) · $600.00 on Nov 26, 2026 · attached to the split of Nov 24, 2026",
+      "Example 401(k) · $600.00 on Nov 26, 2026 · matched to the split of Nov 24, 2026",
     );
     expect(items[1]).toHaveTextContent("Example Power");
     await user.click(within(items[0]).getByRole("button", { name: "Undo" }));
@@ -883,7 +883,7 @@ describe("Needs attention page — types", () => {
   });
 });
 
-describe("Needs attention page — split entries to merge (#1042)", () => {
+describe("Needs attention page — split entries to match (#1042)", () => {
   it("lists each account's supported combinations, with Review opening the merge with them ticked", async () => {
     // An account whose entries and rows form no combination is the register's, not listed (#1186).
     const waitingOnly = splitEntriesOut({ account_id: "acct-quiet", account_name: "Quiet Plan" });
@@ -895,16 +895,16 @@ describe("Needs attention page — split entries to merge (#1042)", () => {
       },
     });
     const { user } = page("/needs-attention?type=split_entries&card=acct-401k");
-    const region = await screen.findByRole("region", { name: "Split entries to merge" });
+    const region = await screen.findByRole("region", { name: "Split entries to match" });
     expect(await within(region).findByText("EXAMPLE PLAN CONTRIBUTION")).toBeInTheDocument();
     expect(within(region).getByText("EXAMPLE PAYROLL")).toBeInTheDocument();
-    expect(within(region).getByText("2 days before the row")).toBeInTheDocument();
+    expect(within(region).getByText("2 days before the bank transaction")).toBeInTheDocument();
     expect(within(region).queryByText("Quiet Plan")).not.toBeInTheDocument();
     expect(document.getElementById("attention-card-acct-401k")).toBeInTheDocument();
     // Nothing is merged, and nothing kept, from here without the review.
-    expect(within(region).queryByRole("button", { name: /^(Merge|Keep)/ })).not.toBeInTheDocument();
+    expect(within(region).queryByRole("button", { name: /^(Match|Keep)/ })).not.toBeInTheDocument();
     await user.click(within(region).getByRole("button", { name: "Review: Example 401(k), Nov 16, 2026 $600.00" }));
-    expect(await within(region).findByRole("heading", { name: "Merge split entries on Example 401(k)" })).toBeInTheDocument();
+    expect(await within(region).findByRole("heading", { name: "Match split entries on Example 401(k)" })).toBeInTheDocument();
     expect(await within(region).findByRole("checkbox", { name: /EXAMPLE PLAN CONTRIBUTION/ })).toBeChecked();
     expect(apiMock.POST).not.toHaveBeenCalled();
   });

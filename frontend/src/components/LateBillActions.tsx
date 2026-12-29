@@ -79,11 +79,13 @@ export function billPath(b: Bill, { edit = false }: { edit?: boolean } = {}): st
 
 /** The first button and the panel it opens. An account with a bank feed
  * waits for the bank's row, so the person finds it; with none nothing will
- * arrive, so they say what was paid. */
+ * arrive, so they say what was paid. An unmatched entry is always on an
+ * account with a feed (decision 461). */
 function firstAction(b: Bill, entry: boolean): { panel: PanelKind; label: string } {
+  if (entry) return { panel: "find", label: FIND_TRANSACTION.label };
   const flow = flowOf(b);
   if (b.connected === false) return { panel: "settle", label: SETTLE[flow].label };
-  return { panel: "find", label: (entry ? FIND_TRANSACTION : FIND[flow]).label };
+  return { panel: "find", label: FIND[flow].label };
 }
 
 function panelLabel(b: Bill, panel: PanelKind, entry: boolean): string {

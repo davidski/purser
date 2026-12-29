@@ -163,7 +163,7 @@ class PerfRowOut(BaseModel):
     return_: PerfRateOut | None = Field(default=None, alias="return")
     vs_benchmark_points: PlainDecimal | None = None
     reason: str | None = None
-    # A holding row: what its shares paid out to cash (dividends), inside
+    # A holding row: the dividends its shares paid, reinvested or not, inside
     # its gain; null without total-return data.
     paid_out: PlainDecimal | None = None
     # A holding row held in one account only: that account (its holding page).
@@ -179,11 +179,11 @@ class PerfChangeOut(BaseModel):
 
 class PerfHoldingOut(BaseModel):
     """A holding's own figures (decision 344): the gain on the shares held,
-    with what they paid out to cash as the return counts it; what was put
-    in or taken out on the days the count changed; what the shares paid out
-    to cash (dividends; null without total-return data, and the gain is
+    with the dividends they paid as the return counts them; what was put
+    in or taken out on the days the count changed; the dividends the shares
+    paid, reinvested or not (null without total-return data, and the gain is
     then the price's alone); the security's own total return; and the
-    holding's return with what it paid out (the figure compared with the
+    holding's return with those dividends (the figure compared with the
     benchmark)."""
 
     gain_on_it: PlainDecimal

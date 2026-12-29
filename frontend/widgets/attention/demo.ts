@@ -121,8 +121,8 @@ export const DEMO: NeedsAttentionResult = {
     },
     {
       key: "split_entries",
-      title: "Split entries to merge",
-      help: "A bank row that equals several split lines counted before it came. Review them and merge the row with the lines it covers.",
+      title: "Split entries to match",
+      help: "A bank transaction that equals several split lines counted before it came. Review and match it with the lines it covers.",
       level: "decide",
       count: 1,
       counted: 1,
@@ -151,7 +151,7 @@ export const DEMO: NeedsAttentionResult = {
           ],
           url: card("split_entries", 10),
           actions: [
-            { label: "Merge", tool: "merge_split_entries", arguments: { account: id(10) }, needs: ["entries", "row_ids"] },
+            { label: "Match", tool: "merge_split_entries", arguments: { account: id(10) }, needs: ["entries", "row_ids"] },
           ],
         },
       ],

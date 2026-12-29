@@ -30,7 +30,7 @@ describe("Settings, Categories", () => {
     expect(screen.getByLabelText("Description of expense.food")).toBeInTheDocument();
   });
 
-  it("lets an admin turn off flagging bank-sync rows with no category, with its own Save (#694)", async () => {
+  it("lets an admin turn off flagging bank transactions with no category, with its own Save (#694)", async () => {
     const config = configOut();
     mockApi({ "GET /categories": ok([]), "GET /config": ok(config), "PUT /config": ok(config) });
     const view = renderWithProviders(<Categories />);

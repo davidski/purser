@@ -200,8 +200,8 @@ an award.
 
 ## What the audit log records
 
-Every MCP tool call, MCP resource read and REST read by an integration has a
-privacy record in **Settings -> Audit log > Data shared**:
+Every MCP tool call, read of a financial MCP resource and REST read by an
+integration has a privacy record in **Settings -> Audit log > Data shared**:
 
 - **Privacy requested:** the fields the call asked to withhold. The entry
   shows a **Privacy used** badge.
@@ -230,8 +230,6 @@ individual amounts takes `withhold`; the MCP tool catalog and the REST API
 reference list it on each one. Write responses echo what was written and are
 not scrubbed. Purser's own web pages always show you full detail: the web app
 never passes `withhold`.
-
-The authoritative design is section 9 of DESIGN.md.
 
 ## Upgrading
 

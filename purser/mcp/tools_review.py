@@ -31,7 +31,7 @@ async def review_batch(
     with `total` and `remaining` (the rows after this page). reason keeps
     one reason's rows; offset skips the rows of earlier pages, so paging
     with offset reaches every row. A row needs review for one `reason`:
-    uncategorized (a bank-sync row with no category: categorize it with
+    uncategorized (a bank transaction with no category: categorize it with
     update_transaction, and propose_rule when the payee will recur) or
     reconciliation_adjustment (the difference a reconcile posted: recategorize
     or split it to what it really was, or accept_reconciliation_adjustment
@@ -164,9 +164,10 @@ async def categorize_transactions(
     refused with a reason. The answer is counts (changed, unchanged:
     already that category, refused) and refused: each reason with its count
     and its transaction_ids (the first 50 refused ids in all; refused_unlisted
-    counts the rest, and hint says how to see their reasons). After a lost
-    answer, a repeat answers the posted rows already changed as refused ("a
-    later row replaced this one"), not changed. batch_id ties the call's
+    counts the rest, and hint says how to see their reasons). An unchanged
+    row's category is recorded as the person's choice, so no rule applied to
+    history or automatic link replaces it; the row is not rewritten. After a
+    lost answer, a repeat counts the rows already changed as unchanged. batch_id ties the call's
     audit records together (an administrator can find them by it). Every
     row the call names stays locked until it ends, changed or not; on a
     slow host send smaller batches. dry_run=true checks every row and writes nothing."""

@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session
 
 from purser import quicken_investments
 from purser.admin import grants, security
-from purser.admin.auth import browser_only
+from purser.admin.auth import role_refused
 from purser.api.import_models import (
     BALANCE_ONLY_DOC,
     BalanceOnlyLine,
@@ -207,8 +207,8 @@ class InvestmentCutoffNote(BaseModel):
     note). ``no_later_count``: the file still holds shares there and Purser
     has no count of the symbol from the cutoff (``purser_on`` and
     ``purser_quantity`` null): if Purser holds it under another symbol, map
-    it in ``security_map``. A feed row with no share count gives no note. ``count_differs``: the
-    two counts are not equal, so the value steps at the join; not when
+    it in ``security_map``. A bank transaction with no share count gives no note. ``count_differs``:
+    the two counts are not equal, so the value steps at the join; not when
     Purser's first count is a 0 on the cutoff day (the position was ended
     there, as ``no_later_count`` suggests). A note, never a
     refusal: the commit writes the same with or without it."""
@@ -225,8 +225,8 @@ class InvestmentCutoffNote(BaseModel):
 
 class InvestmentCutoffChoice(BaseModel):
     """One candidate cash cutoff: the file's cash before it; ``left_out``,
-    the file's lines from it to the first feed row that neither the import
-    nor the feed books; ``overlap``, the lines from the first feed row up to
+    the file's lines from it to the first bank transaction that neither the import
+    nor the feed books; ``overlap``, the lines from the first bank transaction up to
     it that the import books beside the feed's; ``held``, the rows Purser
     already holds before it, which stay (the handover takes out only the
     file's)."""
@@ -242,7 +242,7 @@ class InvestmentCutoffChoice(BaseModel):
 
 class InvestmentCutoffCheck(BaseModel):
     """For a mapped account with a feed (#896, as the register half's
-    ``cutoff_check``): the file's cash on the day before the first feed row
+    ``cutoff_check``): the file's cash on the day before the first bank transaction
     beside the ledger's that day, before this import. The suggested cutoff
     is the first row Purser holds on the account from any source."""
 
@@ -649,7 +649,7 @@ def needs_admin(session: Session, token: ApiToken | None, accounts: list[str]) -
         f"Purser: {', '.join(accounts)}"
     )
     if token is not None and security.is_admin(token.scopes):
-        return browser_only(session, token, f". {what}")
+        return role_refused(session, token, f"{what}.")
     return HTTPException(status.HTTP_403_FORBIDDEN, f"requires scope: admin. {what}")
 
 

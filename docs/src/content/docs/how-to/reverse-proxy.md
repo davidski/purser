@@ -14,7 +14,9 @@ and agents inside it, put your own HTTPS reverse proxy in front. With
 `PURSER_PUBLIC_URL` set to its `https://` address, the "Connect a device" link
 sends the apps through the proxy too, with ordinary certificate checks, and
 port 8443 can stay private like port 8000. Purser does not test or support
-internet-facing setups; what follows is what a proxy needs. This page gives working
+internet-facing setups; what follows is what a proxy needs. If you want a
+trusted address for your own devices only, [Tailscale](../tailscale/) is an
+alternative that needs no domain name or proxy of your own. This page gives working
 examples for Caddy, nginx and Traefik with the
 [Docker Compose](../docker-compose/) setup, then explains each setting they
 depend on.
@@ -103,6 +105,12 @@ nginx installed on the Docker host, with a certificate you manage (for example
 with certbot). Use the same `.env` values and override file as for Caddy:
 
 ```nginx
+# Pass WebSocket upgrades on: Purser's live updates need them.
+map $http_upgrade $connection_upgrade {
+    default upgrade;
+    ''      close;
+}
+
 server {
     listen 80;
     server_name purser.example.com;
@@ -123,16 +131,19 @@ server {
 
     location / {
         proxy_pass http://127.0.0.1:8000;
-        proxy_set_header Host $host;
+        proxy_set_header Host $http_host;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $connection_upgrade;
     }
 
     # MCP answers each request with a server-sent event stream: pass it on
     # as it arrives, and allow slow tool calls to finish.
     location /mcp {
         proxy_pass http://127.0.0.1:8000;
-        proxy_set_header Host $host;
+        proxy_set_header Host $http_host;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
         proxy_http_version 1.1;
@@ -350,9 +361,8 @@ a `POST`, and Purser answers it with a server-sent event stream
 (`text/event-stream`) that closes when the answer is complete. A proxy that
 buffers responses holds the stream back until it ends, so turn buffering off
 for `/mcp` (`proxy_buffering off` in nginx). Long tool calls keep the response
-open; allow them more than nginx's default 60 second read timeout. An agent
-may call `/mcp` without the trailing slash; Purser redirects it to `/mcp/`, so
-route the whole `/mcp` prefix to Purser.
+open; allow them more than nginx's default 60 second read timeout. `/mcp` and
+`/mcp/` both answer, so route the whole `/mcp` prefix to Purser.
 
 ## Check the result
 
@@ -370,7 +380,9 @@ setup from the request your browser just made through the proxy:
 - **The address.** If `PURSER_PUBLIC_URL` is not the HTTPS address you opened,
   the card says so and shows the line to set. Until then links and connection
   steps name the old address, agents that use the new one get `421`, and the
-  session cookie is not marked `Secure`.
+  session cookie is not marked `Secure`. If you listed the address you opened
+  in `PURSER_ALLOWED_HOSTS`, as a second address beside the main one, the card
+  says which address is the main one instead.
 - **Forwarded headers.** The card says whether Purser trusts the proxy's
   `X-Forwarded-For`. When it does not, it says whether `FORWARDED_ALLOW_IPS`
   is set and shows the address the proxy connected from, which is the value

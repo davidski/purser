@@ -274,7 +274,7 @@ def test_needs_attention_shows_the_evidence_and_merge(clean_db: None, db_session
     # One fixed action; the person's choice of combination supplies the rest.
     assert item["actions"] == [
         {
-            "label": "Merge",
+            "label": "Match",
             "tool": "merge_split_entries",
             "arguments": {"account": str(book.plan.id)},
             "needs": ["entries", "row_ids"],

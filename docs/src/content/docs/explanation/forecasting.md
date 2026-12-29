@@ -86,7 +86,8 @@ or `""` in MCP removes the threshold and stops its alerts.
 ## Horizon semantics
 
 The horizon is a count of days forward from today, up to 365. Schedules
-materialize their instances on a rolling 60-day window; for slots past that the
+materialize their instances on a rolling window, 60 days unless you
+[change it](../../how-to/schedules-and-bills/#rules-and-instances); for slots past that the
 forecaster expands the rules on the fly, so a 180-day call still shows every
 occurrence. Those events are flagged `projected` — the rule expects them, but
 no instance row exists yet to edit or match — while events with a
@@ -101,11 +102,11 @@ on each account it touches. A late planned bill stays in Needs attention.
 The uncleared rows of a
 [file import](../../how-to/import-qif-csv/) are `expected` too, so an outstanding
 check lands on day 0 the same way until the matcher pairs it with the bank's
-posted row. A slot you skipped never appears,
+posted transaction. A slot you skipped never appears,
 projected or not. The series stays daily, and the full daily series is always
 available behind a `purser://` resource.
 
-For a future instance with a proposed match, the bank's row is already in
+For a future instance with a proposed match, the bank's transaction is already in
 the opening balance. The forecast leaves out the future instance while the
 proposal stands. Once an instance is entered, its pending row contributes to
 the opening balance. Confirming its match leaves one contribution.
@@ -120,12 +121,13 @@ the instance with a different amount or date) or `statement` (a recorded
 [card statement balance](../../how-to/schedules-and-bills/#card-statement-balances)).
 A card payment sized from its
 [statement cycle](../../how-to/schedules-and-bills/#card-payments-from-the-statement-cycle)
-is `statement_close` (the statement has closed), `cycle_projection` (the next
+is `statement_close` (the statement has closed), `cycle_to_date` (what is owed
+so far, with nothing projected), `cycle_projection` (the next
 statement, projected to its close), or `statement_average` /
 `same_cycle_last_year` (a later month).
 The REST forecast and the full daily series carry `basis` on every event;
 `forecast_balance` names it only for `statement`, `override`,
-`statement_close` and `cycle_projection`, the amounts an agent should be
+`statement_close`, `cycle_to_date` and `cycle_projection`, the amounts an agent should be
 able to explain, and leaves it off the rest to stay inside its budget.
 
 ## Estimate range
@@ -182,9 +184,10 @@ account, how many instances and projected occurrences went into the line, how
 many open [suggestions](../../how-to/suggestions/) name the account, and
 `matches_pending` — how many instances were left out as paid pending a match
 confirmation, with their net in `matches_pending_net` (a decimal string,
-present only when it is not zero). The headline names them too, so a caller
+present only when it is not zero). A transfer is left out of each account that already
+has its own bank transaction for the payment. The headline names them too, so a caller
 knows confirmations are outstanding: `list_unmatched` shows each one with
-`proposed_posted_id`, the bank row it was paired with, and `match` on that
+`proposed_posted_id`, the bank transaction it was paired with, and `match` on that
 pair confirms it. A flat
 line with `schedules_active: 0` is not a calm month — it is an account with
 nothing modeled, and the headline says so instead of reporting that the
@@ -231,7 +234,9 @@ Two ranges are chosen separately: **History** (1M, 3M, 6M, YTD, 1Y, 5Y,
 10Y, All; only the windows the account's history covers) is how far back to
 look and **Forecast** (Off, 30d, 90d, 1Y) how far ahead. Checking, savings, cash and credit-card accounts open at 3M and 30d;
 every other account opens at 1Y with the forecast off, and a closed account
-has no forecast. Both ranges are in the page's address (`?history=6m&forecast=90`),
+has no forecast. A forecast range you pick is remembered in this browser, Off
+included: one choice for checking, savings, cash and credit-card accounts, one
+for all others. Both ranges are in the page's address (`?history=6m&forecast=90`),
 so a link can open an account with its forecast on: **View forecast** beside
 each account on the **Bills & income** page opens it at 30 days.
 
@@ -240,15 +245,13 @@ balance or most owed across the whole chart, and the ending balance when the
 forecast changes. They stack on a phone. Hover or focus the change for the
 opening and current balances behind it. Selecting a day opens
 its transactions or expected rows in the register. While Purser matches new
-bank rows after a sync or refetch, the chart retains the last completed
+bank transactions after a sync or refetch, the chart retains the last completed
 forecast and requests an update. REST signals this interval with 503 and
 `detail.code` set to `forecast_updating`. Under the chart,
 **Upcoming and estimate details** lists each upcoming occurrence with how
 its amount is calculated and its certainty.
 
-The authoritative spec is
-[`DESIGN.md`](https://github.com/mlamoure/purser/blob/main/DESIGN.md)
-section 6 (schedules and forecasting). The tool contract is in the
+The tool contract is in the
 [MCP tool catalog](../../reference/mcp-tools/) under `forecast_balance`.
 
 

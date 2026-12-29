@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 from purser import event_registry, events, webhook_data
 from purser import webhooks as service
 from purser.admin import security
+from purser.admin import service as identity
 from purser.admin.auth import AdminToken, ReadToken
 from purser.api.disclosure import NOTHING, Emits, disclose
 from purser.db import DbSession
@@ -310,6 +311,7 @@ def create_subscription(
     """Add an admin webhook: Purser's signed body to a receiver you run, or
     (kind openclaw) an OpenClaw gateway's agent hook. Secrets, header values
     and the hook token are stored encrypted and never returned."""
+    identity.lock_people(session, caller=token)
     try:
         subscription = service.create_subscription(
             session,
@@ -365,6 +367,7 @@ def update_subscription(
     for name in ("url", "event_types", "include_corrections", "active"):
         if name in changes and changes[name] is None:
             raise HTTPException(422, f"{name} cannot be null")
+    identity.lock_people(session, caller=token)
     try:
         subscription = service.update_subscription(
             session, subscription_id=subscription_id, changes=changes, actor_token_id=token.id
@@ -544,6 +547,7 @@ def approve_callback_request(
     wildcard) answers 422 with the reason; dismiss that request."""
     from purser import event_callback_requests
 
+    identity.lock_people(session, caller=token)
     try:
         done = event_callback_requests.approve(session, request_id, actor_token_id=token.id)
     except ValueError as exc:  # the allowlist refuses the origin (#871)

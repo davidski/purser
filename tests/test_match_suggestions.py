@@ -520,15 +520,16 @@ class TestTheSweep:
         open card whose proposal is gone is withdrawn."""
         expected_id = _expected(client, "-180.00", today())
         # A row outside the matcher's date window, which it would never pair
-        # on its own, so the rejected proposal is not proposed again.
+        # on its own, so the rejected proposal is not proposed again. A person
+        # put it back in review, so the matcher leaves it (decision 472).
         posted_id = _imported(
             client, migrated_engine, "assets.checking", "-150.00", today() - timedelta(days=30)
         )
         with migrated_engine.begin() as conn:
             conn.execute(
                 text(
-                    "INSERT INTO matches (expected_id, posted_id, score, variance, state)"
-                    " VALUES (:e, :p, 0.6, 30, 'proposed')"
+                    "INSERT INTO matches (expected_id, posted_id, score, variance, state,"
+                    " review_reason) VALUES (:e, :p, 0.6, 30, 'proposed', 'returned')"
                 ),
                 {"e": expected_id, "p": posted_id},
             )

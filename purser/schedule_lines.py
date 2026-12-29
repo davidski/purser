@@ -41,7 +41,7 @@ from purser import audit, hand_entries
 from purser import ledger as ledger_service
 from purser.core import ledger as core
 from purser.db import id_in
-from purser.ledger import LedgerError
+from purser.ledger import AccountClosedError, LedgerError
 from purser.models import (
     Account,
     ApiToken,
@@ -103,7 +103,7 @@ def _target(session: Session, target: str, account: Account) -> Account:
                 "lines name a category or another account"
             )
         if other.closed_at is not None:
-            raise LedgerError(f"{other.path} is closed; reopen it to book a line to it")
+            raise AccountClosedError(other.path)
         if other.currency.strip() != account.currency.strip():
             raise LedgerError("currency mismatch (v1 has no FX)")
         return other
@@ -1256,7 +1256,7 @@ def give_back(
             "source": given.get("previous_source") or hand_entries.SOURCE_MATCH_UNDONE,
             "restored": True,
             "match_id": str(match.id),
-            "reason": "the match that gave this bank row its split was undone",
+            "reason": "the match that gave this bank transaction its split was undone",
         },
     )
     return row

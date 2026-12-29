@@ -16,7 +16,7 @@ An account whose holdings come from the feed needs none of this: its buy and
 sell rows are marked as securities trades instead, and its cash is kept in step
 with the broker's balance after each sync (see
 [Mark brokerage buys and sells](../../how-to/brokerage-trades/)). On an account whose holdings
-are entered in Purser, record the trade and link its bank row; marking a row there is
+are entered in Purser, record the trade and link its bank transaction; marking a row there is
 refused.
 
 ## Switch the account to manual holdings
@@ -261,7 +261,7 @@ with the split: 25 shares in a 1-for-10 split become 2.5 shares, and the
 The cash works like any sale's ([below](#sales-and-purchases-move-cash)). It
 lands on the account's cash against `equity.securities`. If the account
 already shows that cash, the call is refused, and you can link the broker's
-row with `transaction_id` or override with `force_cash`. `settle_on` posts
+transaction with `transaction_id` or override with `force_cash`. `settle_on` posts
 the cash later. A position that tracks lots draws the fraction from the lots
 named (`lot_method` or `lots`), or by the account's method when every share
 is in a lot, and the realized gain is the cash less
@@ -308,7 +308,7 @@ curl -X POST https://purser.example.com/positions/<position id>/events \
   account `equity.securities`. That account is not a category: the proceeds
   never count as income or spending, and net worth does not move: by default
   the cash posts on the trade date, the day the shares leave the holdings. (A
-  later `settle_on`, or a linked bank row dated after the trade, leaves net
+  later `settle_on`, or a linked bank transaction dated after the trade, leaves net
   worth short by the sale's value until that date; see below.) The register
   shows it as **Securities trade**.
 - `proceeds_to: "none"` records a sale without cash, such as shares withheld
@@ -367,49 +367,51 @@ override and the row it went past. `record_sale` names that row too, as
 `cash_probe_overridden`, in its answer and in a dry run with `force_cash`.
 
 A trade's cash moves only with its trade. Its row cannot be edited or
-recategorized, merged into a transfer or matched to a bill, and neither can
-the bank row a trade linked. Reversing the sale undoes the cash too, the way
+recategorized, linked into a transfer or matched to a bill, and neither can
+the bank transaction a trade linked. Reversing the sale undoes the cash too, the way
 every posted row is corrected (a reversal and its replacement): Purser's own
 row is corrected to zero, so the register keeps it at 0.00 as the record of
 the undo, and a linked row gets its old category back.
 
-### When the broker's row arrives after the sale
+### When the broker's transaction arrives after the sale
 
-If you record the sale before the broker's "SOLD" row reaches Purser, Purser
-posts the cash itself. When the feed then delivers a row of exactly that
+If you record the sale before the broker's "SOLD" transaction reaches Purser, Purser
+posts the cash itself. When the feed then delivers a transaction of exactly that
 amount on the account, dated from the trade to five days after settlement
 (the later of `settle_on` and the next business day), the import links it as
 the sale's cash in place of Purser's own row, the same way `transaction_id`
-links one: the cash is counted once, and the row keeps the bank's date and
+links one: the cash is counted once, and it keeps the bank's date and
 description. Purser's row stays in the history as void, pointing at the
-bank's row. The sync result counts these rows as `linked_trade_cash`. While
-the broker's row is still pending it is not imported at all
-(`skipped_trade_cash_pending`); the posted row takes over when the bank books
+bank's transaction. The sync result counts these as `linked_trade_cash`. While
+the broker's transaction is still pending it is not imported at all
+(`skipped_trade_cash_pending`); the posted one takes over when the bank books
 it. This works on every import, including an outage repair and a manual
-refetch. Reversing the sale later gives the bank's row back the category it
+refetch. Reversing the sale later gives the bank's transaction back the category it
 was imported with, so the bank's money stays on the account as an ordinary
 deposit.
 
 A row outside that window, or of another amount, imports as an ordinary row.
 If that leaves the cash counted twice, reverse the sale's event and record it
-again with `transaction_id` naming the feed's row. On an account that has
+again with `transaction_id` naming the feed's transaction. On an account that has
 "Feed balance is cash" on, the drift check shows such a gap.
 
 ### Cash in transit
 
 The shares leave the holdings on the trade date, but the cash can land later:
 on `settle_on` when you give a later date, or on the bank's date when the
-cash is the broker's row. Until the cash lands, Purser counts it as in
+cash is the broker's transaction. Until the cash lands, Purser counts it as in
 transit: the position's holdings row carries it in its `market_value`, and
 `list_holdings` and `GET /holdings` show it as `in_transit` (a sale's
 proceeds positive, a cash-funded buy's cost negative). Net worth therefore
 stays the same across a sale at the market price, on every day, including
-weekends between a Friday trade and a Monday bank row. After a sale of every
+weekends between a Friday trade and a Monday bank transaction. After a sale of every
 share, the position still shows a zero-share line worth the cash until the
 cash date. `unrealized_gain` covers the shares only. The cash counts once:
 until it lands, the account's cash line on the Holdings tab leaves it out and
 the line carries it. When the shares left after a sale have no price, the line
 still counts its cash in transit; the unpriced shares count as nothing.
+The line's performance (its gain, its return and what was added) covers the
+shares only.
 
 ## Pay held for a purchase plan
 
@@ -654,7 +656,7 @@ Some plans' feeds send a fund they hold but cannot value: an employer
 plan's collective trust, say, which no market-data provider prices. The
 feed reports the shares with a market value of `0`, or with none at all, so
 the position would add nothing to the balance. You do not need to enter that account's
-holdings in Purser for it: record the fund's unit price, and Purser values the feed's row from
+holdings in Purser for it: record the fund's unit price, and Purser values the feed's transaction from
 it on read.
 
 ```text
@@ -677,7 +679,7 @@ curl -X POST https://purser.example.com/prices \
   Trust`, say) cannot be priced: no recorded price matches it. Such a
   position is flagged `unpriceable` (in `list_holdings`, `GET /holdings` and
   `whats_new`) and adds nothing; there is nothing to record for it.
-- Any feed row of that symbol that holds shares with no value (`0` or none) is worth
+- Any bank transaction of that symbol that holds shares with no value (`0` or none) is worth
   shares × the newest price dated on or before the row's date. A price you
   record wins over a provider's of the same date. The feed's stored row
   never changes, and a value the feed does send is never overridden.
@@ -754,7 +756,7 @@ across them; a line with open lots carries `short_term_gain` and
 `long_term_gain`. With `period` (`1m` to `all`) each account, each line and
 each summed security also carries `performance` (an account's covers its cash
 too, as the breakdown by account does): its gain over the period, its return
-with what the shares paid out to cash, what was added (`added`: for an
+with the dividends the shares paid, what was added (`added`: for an
 account the money added less withdrawals, for a holding what was put into it
 less taken out, trades included), its basis (the starting value plus the money added) and the points against `benchmark` (the first configured
 one by default; empty or `none` for no comparison), and the answer's `benchmark` says which one it is, its newest
@@ -881,7 +883,7 @@ draws **Price**, **Growth %** (the security's own total return beside each
 benchmark's) or **My value** over the period, with a ring on each day you
 bought or sold, and shows the security's return, the benchmark's and how far
 ahead or behind the security is, your gain on it (after what you put in;
-point at it for what it paid out to cash) and your return since you first
+point at it for **Dividends paid**) and your return since you first
 held it. The page also lists the holding's lots (for a holding from the
 feed, once its lots are imported), each with its unrealized gain, its total return and the benchmark's over the same days,
 and, with equity awards, its vest schedule.
@@ -897,8 +899,8 @@ screen. **New set…** in that menu starts a set with the columns on screen;
 - Give the set a name and tick two to eight columns: **Shares**, **Price**,
   **Price date**, **Value**, **Cost basis**, **Total gain**, **Total gain %**,
   **Weight**, **Short-term**, **Long-term**, **Lots**, and for the period
-  chosen above the table **You added**, **Gain**, **Paid out**, **Your
-  return** and the comparison with the benchmark. **Value** is in every set:
+  chosen above the table **You added**, **Gain**, **Dividends paid**,
+  **Your return** and the comparison with the benchmark. **Value** is in every set:
   the cash rows and the account rows show their figure there.
 - The arrows beside a ticked column move it left or right in the table;
   the line under the list says where it went ("Shares moved to 2 of 5").

@@ -204,19 +204,19 @@ async def _events(
             await asyncio.gather(inbound, pending_notice, return_exceptions=True)
 
 
-def _require_live(token: ApiToken | None, *, browser: bool) -> ApiToken:
+def _require_live(session: Session, token: ApiToken | None, *, browser: bool) -> ApiToken:
     if (
         token is None
         or (token.kind == "session") != browser
         or not security.can_read(token.scopes)
-        or not service.token_is_live(token, datetime.now(UTC))
+        or not service.token_is_live(session, token, datetime.now(UTC))
     ):
         raise SocketEnd(4401)
     return token
 
 
 def _agent_token(session: Session, owner: live_presence.Owner) -> ApiToken:
-    token = _require_live(session.get(ApiToken, owner.token_id), browser=False)
+    token = _require_live(session, session.get(ApiToken, owner.token_id), browser=False)
     if not live_presence.owns_socket(session, owner):
         raise SocketEnd(1000, "Agent reconnected")
     return token

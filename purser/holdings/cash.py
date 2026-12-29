@@ -738,7 +738,7 @@ def _require_live(session: Session, tx: Transaction) -> None:
     if tx.status != core.Status.POSTED.value:
         state = f"is {tx.status}"
         if tx.superseded_by is not None:
-            state += f", merged into {tx.superseded_by}"
+            state += f", replaced by {tx.superseded_by}"
     elif tx.superseded_by is not None:
         state = f"was superseded by {tx.superseded_by}"
     elif corrected is not None:

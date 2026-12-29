@@ -19,9 +19,6 @@ Lots and awards are a sub-ledger:
   every lot. It is never an average.
 - Unvested award units are never counted in net worth, balances or holdings.
 
-The design and every rule are in
-[DESIGN.md section 8](https://github.com/mlamoure/purser/blob/main/DESIGN.md).
-
 ## Load a broker's lot list
 
 A **capture** is one observation of the broker's lots as of a day. Send every
@@ -341,7 +338,7 @@ lot the broker's list already holds:
 
 - **The capture came first.** Pass `"link_lot": "<lot id or reference>"`
   (MCP `lot`). No second lot opens, and the cash moves exactly as for any
-  buy (`funded_from: "cash"`, or `transaction_id` to link the broker's row).
+  buy (`funded_from: "cash"`, or `transaction_id` to link the broker's transaction).
   The lot must be adopted from a capture, acquired on the buy's date (or the
   `acquired_on` you give in `lot`), hold the bought shares (fewer if some
   were sold before the capture), and be linked to no other buy and no vest.

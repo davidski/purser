@@ -72,7 +72,7 @@ def resolve_purge_account(session: Session, ref: str) -> Account:
     if account.is_virtual:
         raise RepairRefused(f"{account.path} is a category, not a real account")
     if account.closed_at is not None:
-        raise RepairRefused(f"{account.path} is closed; reopen it before purging feed rows")
+        raise RepairRefused(f"{account.path} is closed; reopen it before purging bank transactions")
     return account
 
 
@@ -304,9 +304,9 @@ def _earlier_feeds_refusal(
         else "a replay re-imports only the bank account that feeds it now"
     )
     return RepairRefused(
-        f"{account.path}: {len(earlier)} feed row(s) dated {span[0]} to {span[1]} came from a "
-        f"bank account that no longer feeds this account ({now}), so a replay cannot rebuild "
-        "them; the archive keeps them. Pass --keep-earlier-feeds to purge only the rows a "
+        f"{account.path}: {len(earlier)} bank transaction(s) dated {span[0]} to {span[1]} came "
+        f"from a bank account that no longer feeds this account ({now}), so a replay cannot "
+        "rebuild them; the archive keeps them. Pass --keep-earlier-feeds to purge only the rows a "
         "replay rebuilds, --include-earlier-feeds to delete them anyway, or narrow the purge "
         f"with --since: {_sample(earlier)}"
     )
@@ -462,11 +462,11 @@ def _trade_links(session: Session, doomed: list[uuid.UUID]) -> list[str]:
             else None
         )
         if trade is None:
-            described.append(f"feed row {tx_id} is a securities trade's cash")
+            described.append(f"bank transaction {tx_id} is a securities trade's cash")
             continue
         event, position = trade
         described.append(
-            f"feed row {tx_id} is the cash of the {position.symbol} {event.kind} of "
+            f"bank transaction {tx_id} is the cash of the {position.symbol} {event.kind} of "
             f"{format(event.quantity.normalize(), 'f')} on {event.occurred_on.isoformat()} "
             f"(position event {event.id})"
         )
@@ -566,13 +566,13 @@ def execute_purge(
     elsewhere = _chains_elsewhere(chains, account.id)
     if elsewhere:
         raise RepairRefused(
-            f"{account.path}: {len(elsewhere)} corrected feed row(s) were converted to a "
+            f"{account.path}: {len(elsewhere)} corrected bank transaction(s) were converted to a "
             "transfer, so their correction posts to another real account; convert them back "
             f"to a category first: {_sample(elsewhere)}"
         )
     if chains and not include_corrections:
         raise RepairRefused(
-            f"{account.path}: {len(chains)} feed row(s) were corrected after import (a "
+            f"{account.path}: {len(chains)} bank transaction(s) were corrected after import (a "
             "recategorization, a rule, a trade's link); purging the original alone leaves its "
             "correction standing beside the row the replay re-lands, counted twice. Pass "
             "--include-corrections to purge each whole correction chain (a person's "
@@ -766,22 +766,23 @@ def run_purge(
                 "include": "deleted with the rest: a replay does not bring them back",
             }[earlier_feeds]
             typer.echo(
-                f"  feed rows an earlier feed delivered (a replay cannot rebuild them): "
+                f"  bank transactions an earlier feed delivered (a replay cannot rebuild them): "
                 f"{plan['earlier_feed_rows']}, dated {first} to {last} ({verb})"
             )
             typer.echo("    e.g. " + ", ".join(plan["earlier_feed_sample"]))
-        typer.echo(f"  merge-transfers to unlink first: {plan['merge_transfers']}")
+        typer.echo(f"  linked transfers to unlink first: {plan['merge_transfers']}")
         typer.echo(f"  matches to delete: {plan['matches']}")
         if plan["trade_links"]:
             typer.echo(
-                f"  feed rows a securities trade holds as its cash: {plan['trade_links']} "
+                f"  bank transactions a securities trade holds as its cash: {plan['trade_links']} "
                 "(the purge refuses them; --yes names each trade and the steps)"
             )
         if plan["corrected"]:
             verb = "purged with them" if include_corrections else "refused without"
             typer.echo(
-                f"  feed rows corrected after import: {plan['corrected']}, their correction "
-                f"chains {plan['correction_rows']} more rows ({verb} --include-corrections)"
+                f"  bank transactions corrected after import: {plan['corrected']}, their "
+                f"correction chains {plan['correction_rows']} more rows ({verb} "
+                "--include-corrections)"
             )
             if plan["person_corrected"]:
                 typer.echo(
@@ -826,7 +827,7 @@ def run_purge(
             f"{summary['postings_deleted']} postings, {summary['matches_deleted']} matches "
             f"({summary['transfers_unlinked']} transfers unlinked first; "
             f"{summary['correction_rows_purged']} correction rows of "
-            f"{summary['corrected_purged']} corrected feed rows; "
+            f"{summary['corrected_purged']} corrected bank transactions; "
             f"{summary['voids_kept']} voids kept for the replay). "
             "Replay the archive to re-derive them."
         )

@@ -55,13 +55,13 @@ automatic passes take each with SKIP LOCKED and never wait for a person.
 import itertools
 import uuid
 from collections import defaultdict
-from collections.abc import Callable, Collection
+from collections.abc import Collection
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import and_, exists, func, or_, select, text
+from sqlalchemy import and_, exists, func, or_, select
 from sqlalchemy.orm import Session, aliased, selectinload
 
 from purser import audit, balances, clock, events, matching, voids
@@ -70,6 +70,7 @@ from purser import lineage as bank_lineage
 from purser.core import ledger as core
 from purser.db import id_in
 from purser.ledger import LedgerError
+from purser.ledger.errors import closed_account
 from purser.logging import get_logger
 from purser.models import (
     Account,
@@ -147,9 +148,8 @@ class Entry:
     memo: str | None
     merge_id: uuid.UUID | None = None
     merge_kind: str | None = None
-    # Settled the old way (decision 118: bank rows voided into the split): a
-    # line the last pass (decision 221) has not converted yet, or marked
-    # Kept: settled, never waiting or matchable.
+    # Settled the old way (decision 118: bank rows voided into the split), with
+    # a kept merge beside it or none: settled, never waiting or matchable.
     legacy: bool = False
 
     @property
@@ -935,14 +935,14 @@ def _resolve_entries(
             )
         if entry.legacy:
             raise MergeError(
-                f"line {entry.line} of split {head.id} was matched the old way: its bank rows "
-                "were folded into the split before merges, and the upgrade kept it as it is. "
-                "To merge it instead, save the split without those rows (or remove the split): "
+                f"line {entry.line} of split {head.id} was matched the old way: its bank "
+                "transactions were folded into the split, and it stays as it is. "
+                "To match it the current way, save the split without them (or remove the split): "
                 "they come back as they were, and the line then waits for them"
             )
         if entry.settled:
             raise MergeError(
-                f"line {entry.line} of split {head.id} is already in a merge; unmerge it first"
+                f"line {entry.line} of split {head.id} is already matched; undo that match first"
             )
         if entry.key in seen:
             raise MergeError(f"line {entry.line} of split {head.id} is named twice")
@@ -964,21 +964,24 @@ def row_refusal(session: Session, row: Transaction, account: Account) -> str | N
     if voids.voided_refusal(session, row) is not None:
         return "is voided"
     if row.split_account_id is not None:
-        return "is a split; a merge takes single bank rows"
+        return "is a split; a match takes single bank transactions"
     real = [p for p in row.postings if not p.account.is_virtual]
     virtual = [p for p in row.postings if p.account.is_virtual]
     if len(real) != 1 or len(virtual) != 1:
-        return "is not a single bank row (one account leg, one category)"
+        return "is not a single bank transaction (one account leg, one category)"
     if real[0].account_id != account.id:
         return f"is on {real[0].account.path}, not on {account.path}"
     if ledger_service.has_clearing_leg(row.postings):
-        return "is already the record of a merge"
+        return "is already matched to split entries"
     if ledger_service.has_system_leg(row.postings):
         return "moves with a securities trade or an asset's value"
     if core.quantize(Decimal(real[0].amount)) == 0:
         return "is zero"
     if not matching.bank_line_ids(session, [row]):
-        return "is not a bank row: a merge takes rows the bank (or an import) delivered"
+        return (
+            "is not a bank transaction: a match takes transactions the bank (or an import) "
+            "delivered"
+        )
     if matching.rows_holding_a_match(session, [row]):
         return "has a match with a scheduled transaction; unmatch it first"
     return None
@@ -1041,6 +1044,7 @@ def _repoint_split(
             )
         )
     if head.status == core.Status.POSTED.value:
+        folded = splits.current_backers(session, head)
         new = ledger_service.reverse_and_replace_with_specs(
             session,
             tx=head,
@@ -1053,6 +1057,7 @@ def _repoint_split(
         )
         if head.entered_on is not None:
             new.entered_on = head.entered_on
+        splits.carry_folded(session, folded, new)
         return new
     return splits._rewrite_in_place(
         session,
@@ -1187,26 +1192,29 @@ def _plan(
     skip_locked: bool,
 ) -> _Plan:
     if not refs:
-        raise MergeError("a merge names at least one split entry")
+        raise MergeError("a match names at least one split entry")
     if len(refs) > MAX_ENTRIES:
-        raise MergeError(f"a merge names at most {MAX_ENTRIES} split entries, not {len(refs)}")
+        raise MergeError(f"a match names at most {MAX_ENTRIES} split entries, not {len(refs)}")
     if len(row_ids) > MAX_ROWS:
-        raise MergeError(f"a merge names at most {MAX_ROWS} rows, not {len(row_ids)}")
+        raise MergeError(f"a match names at most {MAX_ROWS} bank transactions, not {len(row_ids)}")
     if kind == KIND_FEED_ROWS and not row_ids:
         raise MergeError(
-            "a merge needs the destination's bank rows; to keep entries as they are, use keep"
+            "a match needs the destination's bank transactions; "
+            "to keep entries as they are, use keep"
         )
     if kind == KIND_KEPT and row_ids:
-        raise MergeError("keep names split entries only, no rows")
+        raise MergeError("keep names split entries only, no bank transactions")
     if len(set(row_ids)) != len(row_ids):
-        raise MergeError("a row is named twice")
+        raise MergeError("a bank transaction is named twice")
     # The account first (A10), from the request, else the rows, else the
     # one account the entries name.
     current_rows = bank_lineage.current_rows(session, row_ids) if row_ids else {}
     rows = _load(session, set(current_rows.values()))
     if len(rows) != len(set(current_rows.values())):
         missing = set(current_rows.values()) - {r.id for r in rows}
-        raise MergeError(f"row not found: {', '.join(str(i) for i in sorted(missing))}")
+        raise MergeError(
+            f"bank transaction not found: {', '.join(str(i) for i in sorted(missing))}"
+        )
     account_id: uuid.UUID | None = None
     if account_ref:
         account_id = ledger_service.resolve_account(session, account_ref).id
@@ -1241,7 +1249,7 @@ def _plan(
     if account.closed_at is not None and account.id not in session.info.get(
         "historical_accounts", ()
     ):
-        raise MergeError(f"{account.path} is closed; reopen it to merge on it")
+        raise MergeError(closed_account(account.path))
     # Then the splits by id, then the rows by id.
     head_ids = sorted(
         set(bank_lineage.current_rows(session, [r.transaction_id for r in refs]).values())
@@ -1253,7 +1261,7 @@ def _plan(
     for row in rows:
         why = row_refusal(session, row, account)
         if why is not None:
-            raise MergeError(f"row {row.id} {why}")
+            raise MergeError(f"transaction {row.id} {why}")
     if kind == KIND_KEPT:
         for e in entries:
             if e.kept:
@@ -1262,12 +1270,13 @@ def _plan(
     total_rows = core.quantize(sum((_leg_on(r, account.id) for r in rows), Decimal(0)))
     if kind == KIND_FEED_ROWS and total_entries != total_rows:
         raise MergeError(
-            f"the entries book {total_entries} on {account.path} and the rows sum to "
-            f"{total_rows}: a merge's entries and rows sum exactly the same (a rounding "
+            f"the entries book {total_entries} on {account.path} and the "
+            f"bank transactions sum to {total_rows}: a match's entries and bank transactions "
+            "sum exactly the same (a rounding "
             "difference stays an explicit line on the split)"
         )
     if kind == KIND_FEED_ROWS and total_entries == 0:
-        raise MergeError("a merge moves a nonzero amount")
+        raise MergeError("a match moves a nonzero amount")
     plan = _Plan(account=account, entries=entries, rows=rows)
     plan.out = {
         "kind": kind,
@@ -1319,11 +1328,13 @@ def merge(
     ``equity.split_clearing``, so the rows become the record on the bank's
     dates and the money counts once. The entries and the rows sum exactly
     the same. ``dry_run`` checks everything and writes nothing.
-    ``token=None`` is Purser itself (the automatic one-to-one match, the
-    upgrade's conversion). ``signal`` (``rule:<id>``) names the
-    transfer_link rule that settled it on its own (decision 241), recorded on
-    the audit row. The caller owns the commit."""
-    _require_write(token, "a merge")
+    ``token=None`` is Purser itself (the automatic one-to-one match).
+    ``converted`` marks a merge an earlier release made of a line settled the
+    old way; undoing a historical edit makes it again, with no event.
+    ``signal`` (``rule:<id>``) names the transfer_link rule that settled it on
+    its own (decision 241), recorded on the audit row. The caller owns the
+    commit."""
+    _require_write(token, "a match")
     plan = _plan(
         session,
         refs=entries,
@@ -1485,9 +1496,7 @@ def _write_merge(
             **({"signal": signal} if signal is not None else {}),
         },
     )
-    # The upgrade's conversion of historic lines (NIT 6 of the review) emits
-    # nothing per line: no burst to admin webhooks; its audit rows and the
-    # one ``merges.convert`` audit row of the run record it.
+    # A converted merge was made with no event, and is made again with none.
     if not converted:
         events.emit(
             session,
@@ -1507,87 +1516,10 @@ def _write_merge(
                 "row_ids": [str(r.id) for r in records],
             },
         )
-    if len(plan.entries) == 1 and not converted:
-        _emit_backing_alias(
-            session,
-            added=True,
-            head=heads[0],
-            entry=plan.entries[0],
-            rows=records,
-            account=account,
-            automatic=automatic,
-            suggestion_id=suggestion_id,
-            reason=None,
-        )
     _follow_starting_figures(
         session, {account.id, *(h.split_account_id for h in heads if h.split_account_id)}
     )
     return out
-
-
-def _emit_backing_alias(
-    session: Session,
-    *,
-    added: bool,
-    head: Transaction,
-    entry: Any,
-    rows: list[Transaction],
-    account: Account,
-    automatic: bool,
-    suggestion_id: uuid.UUID | None,
-    reason: str | None,
-) -> None:
-    """Decision 180's ``transaction.split_backing_added`` / ``_removed`` for
-    a one-to-one settlement, beside ``merge.created`` / ``merge.removed``,
-    for one release (A11): an admin webhook subscribed to them keeps
-    hearing of the line its row settles."""
-    from purser import splits
-
-    amount = core.quantize(Decimal(entry.amount))
-    line_amount = -amount if isinstance(entry, MergeEntry) else amount
-    for row in rows:
-        payload: dict[str, Any] = {
-            "seq": splits._next_seq(session, head.id),
-            "transaction_id": str(head.id),
-            "line": f"[{account.path}]",
-            "line_amount": str(line_amount),
-        }
-        if added:
-            payload.update(
-                {
-                    "to_id": str(row.id),
-                    "to_status": row.status,
-                    "date": row.date.isoformat(),
-                    "amount": str(_leg_on(row, account.id)),
-                    "automatic": automatic,
-                    **({"suggestion_id": str(suggestion_id)} if suggestion_id else {}),
-                }
-            )
-        else:
-            payload.update(
-                {
-                    "from_id": str(row.id),
-                    "restored_id": str(row.id),
-                    "status": row.status,
-                    "reason": reason,
-                }
-            )
-        if added:
-            events.emit(
-                session,
-                type_=splits.EVENT_BACKING_ADDED,
-                entity_type="transaction",
-                entity_id=head.id,
-                payload=payload,
-            )
-        else:
-            events.emit(
-                session,
-                type_=splits.EVENT_BACKING_REMOVED,
-                entity_type="transaction",
-                entity_id=head.id,
-                payload=payload,
-            )
 
 
 def keep(
@@ -1671,7 +1603,7 @@ def keep(
 def get_merge(session: Session, merge_id: uuid.UUID) -> Merge:
     found = session.get(Merge, merge_id)
     if found is None:
-        raise ledger_service.NotFoundError(f"merge {merge_id} not found")
+        raise ledger_service.NotFoundError(f"match {merge_id} not found")
     return found
 
 
@@ -1692,10 +1624,10 @@ def unmerge(
     wait again. A kept record simply ends. The merge stays on file,
     ``unmerged_at`` set. ``remember`` records a one-to-one pair as rejected,
     so the automatic match never settles it again."""
-    _require_write(token, "an unmerge")
+    _require_write(token, "undoing a match")
     record = get_merge(session, merge_id)
     if record.unmerged_at is not None:
-        raise MergeError("this merge was already undone")
+        raise MergeError("this match was already undone")
     account = _lock_account(session, record.account_id, skip_locked=skip_locked)
     roots = [e.split_root for e in record.entries]
     current = bank_lineage.current_rows(session, roots)
@@ -1710,13 +1642,13 @@ def unmerge(
         rows = _load(session, [r.id for r in rows])
     session.refresh(record)
     if record.unmerged_at is not None:
-        raise MergeError("this merge was undone meanwhile")
+        raise MergeError("this match was undone meanwhile")
     heads_by_id = {h.id: h for h in heads}
     for root in {e.split_root for e in record.entries}:
         head = heads_by_id.get(current[root])
         if not _is_live_head(session, head):
             raise MergeError(
-                f"the split this merge covers ({current[root]}) is no longer live; read it again"
+                f"the split this match covers ({current[root]}) is no longer live; read it again"
             )
     out = describe(session, record)
     if dry_run:
@@ -1822,18 +1754,6 @@ def unmerge(
         },
     )
     if record.kind == KIND_FEED_ROWS:
-        if len(record.entries) == 1 and restored_heads:
-            _emit_backing_alias(
-                session,
-                added=False,
-                head=restored_heads[0],
-                entry=record.entries[0],
-                rows=back,
-                account=account,
-                automatic=record.automatic,
-                suggestion_id=record.suggestion_id,
-                reason=reason,
-            )
         _follow_starting_figures(
             session,
             {account.id, *(h.split_account_id for h in heads if h.split_account_id is not None)},
@@ -1854,7 +1774,9 @@ def _withdraw_pair_cards(session: Session, rows: list[Transaction], token: ApiTo
 # Lifecycle guards (A8)
 # ---------------------------------------------------------------------------
 
-UNMERGE_REMEDY = "unmerge it first (DELETE /merges/{merge_id}, or unmerge with merge_id {merge_id})"
+UNMERGE_REMEDY = (
+    "undo the match first (DELETE /merges/{merge_id}, or unmerge with merge_id {merge_id})"
+)
 
 
 def merges_of_split(session: Session, tx: Transaction) -> list[Merge]:
@@ -1880,14 +1802,14 @@ def refusal_for(session: Session, tx: Transaction, what: str) -> str | None:
     if held:
         merge_id = held[0].id
         return (
-            f"a line of this split is in a merge ({merge_id}), so {what} is refused: "
+            f"a line of this split is matched ({merge_id}), so {what} is refused: "
             + UNMERGE_REMEDY.format(merge_id=merge_id)
         )
     if tx.split_account_id is None and ledger_service.has_clearing_leg(tx.postings):
         found = merge_of_rows(session, [tx.id]).get(tx.id)
         record_id = str(found.id) if found is not None else "?"
         return (
-            f"this row is the record of a merge ({record_id}) of split entries, so {what} is "
+            f"this bank transaction is matched to split entries ({record_id}), so {what} is "
             "refused: " + UNMERGE_REMEDY.format(merge_id=record_id)
         )
     return None
@@ -2453,219 +2375,12 @@ def attention_count(session: Session, *, account_id: uuid.UUID | None = None) ->
     return len(attention_items(session, account_id=account_id))
 
 
-# ---------------------------------------------------------------------------
-# The upgrade: split backing (decisions 118/180) becomes merges (A9)
-# ---------------------------------------------------------------------------
-
-
-@dataclass
-class ConversionReport:
-    """What the conversion did, or (``dry_run``) would do."""
-
-    lines: int = 0
-    converted: int = 0
-    rows: int = 0
-    # Lines it could not convert, marked Kept (decision 221), with why.
-    kept: list[dict[str, Any]] = field(default_factory=list)
-
-    def as_dict(self) -> dict[str, Any]:
-        return {
-            "backed_lines": self.lines,
-            "converted": self.converted,
-            "rows": self.rows,
-            "kept": self.kept,
-        }
-
-
-def _legacy_heads() -> Any:
-    """The live split heads with a bank row still voided into them the old
-    way (``splits.current_backers``' test: a match's settled expected is not
-    one). A converted row's original points at its clone instead."""
-    from purser import transfers
-
-    return (
-        select(Transaction.superseded_by)
-        .where(
-            Transaction.status == core.Status.VOID.value,
-            Transaction.superseded_by.in_(select(Transaction.id).where(_live_split_heads())),
-            transfers.linked_original_clause(),
-        )
-        .distinct()
-    )
-
-
-def legacy_lines_exist(session: Session) -> bool:
-    """Whether any split line is still settled the old way: one query."""
-    return bool(session.execute(select(exists(_legacy_heads().limit(1)))).scalar())
-
-
-def legacy_backed(session: Session) -> list[tuple[Transaction, dict[str, Any], list[Transaction]]]:
-    """Every backed ``[Account]`` line of a live split head in the old model
-    (decision 118: bank rows voided into the split, ``superseded_by`` it):
-    (split head, its line, its backing rows)."""
-    from purser import splits
-
-    heads = _load(session, session.execute(_legacy_heads()).scalars())
-    out = []
-    for head in heads:
-        backers = {b.id: b for b in splits.current_backers(session, head)}
-        if not backers:
-            continue
-        for line in splits.describe_lines(session, head):
-            ids = [i for i in line.get("legacy_backing_ids", []) if i in backers]
-            # A line the last pass marked Kept is held by its kept merge.
-            if line["kind"] == "account" and ids and line.get("merge_id") is None:
-                out.append((head, line, [backers[i] for i in ids]))
-    return out
-
-
-def _conversion_refusal(
-    session: Session, head: Transaction, line: dict[str, Any], rows: list[Transaction]
-) -> str | None:
-    account = session.get(Account, uuid.UUID(str(line["account_id"])))
-    if account is None:
-        return "the line's account is gone"
-    if account.closed_at is not None:
-        return "closed_account"
-    own = session.get(Account, head.split_account_id) if head.split_account_id else None
-    if own is not None and own.closed_at is not None:
-        return "closed_account"
-    for row in rows:
-        if row.status != core.Status.VOID.value or row.superseded_by != head.id:
-            return "backing_changed"
-    return None
-
-
-def convert_backing(session: Session, *, dry_run: bool = False) -> ConversionReport:
-    """A9, and the last pass of decision 221: every backed line becomes a
-    merge with the same balances and the same income and spending; only the
-    destination's daily history moves to the bank's dates (a line whose
-    dates straddle a reconciliation converts too: nothing about a
-    reconciliation is protected). Per line: the backing rows come back
-    exactly (``splits.detach_rows``' own restore, with their prior status
-    and hash), then the line merges with them. A line it cannot convert —
-    its account or the split's closed, its rows no longer what backs it, an
-    error — is marked Kept (decision 185's Keep: no ledger change, balances
-    exact) and reported with why, so no line is left in the old shape.
-    Never raises: each line in its own savepoint."""
-    report = ConversionReport()
-    found = legacy_backed(session)
-    report.lines = len(found)
-    if dry_run:
-        _convert_lines(session, found, report, dry_run=True)
-        return report
-    # One running-balance recompute for the batch, not one per line's
-    # savepoint (the review's SHOULD 3b: per-line recomputes from the
-    # earliest line's date made the conversion quadratic).
-    with balances.defer_recompute(session):
-        _convert_lines(session, found, report, dry_run=False)
-    return report
-
-
-def _convert_lines(
-    session: Session,
-    found: list[tuple[Transaction, dict[str, Any], list[Transaction]]],
-    report: ConversionReport,
-    *,
-    dry_run: bool,
-) -> None:
-    from purser import split_backing, splits
-
-    for head, line, rows in found:
-        why = _conversion_refusal(session, head, line, rows)
-        if why is not None:
-            _keep_left(session, head, line, why, report, dry_run=dry_run)
-            continue
-        if dry_run:
-            report.converted += 1
-            report.rows += len(rows)
-            continue
-        try:
-            with session.begin_nested():
-                current = session.get(Transaction, head.id)
-                assert current is not None
-                clones = splits.detach_rows(
-                    session,
-                    head=current,
-                    rows=rows,
-                    token=None,
-                    reason="upgrade",
-                    emit=False,
-                )
-                live = _load(session, [current.id])[0]
-                entry = next(
-                    (
-                        e
-                        for e in split_entries(session, live)
-                        if e.account.id == uuid.UUID(str(line["account_id"]))
-                        and _same(e.amount, line["amount"])
-                        and not e.settled
-                    ),
-                    None,
-                )
-                if entry is None:
-                    raise MergeError("the line is gone")
-                made = merge(
-                    session,
-                    entries=[EntryRef(transaction_id=live.id, line=entry.line)],
-                    row_ids=[c.id for c in clones],
-                    token=None,
-                    account_ref=str(entry.account.id),
-                    converted=True,
-                    automatic=split_backing.was_automatic(session, live, line, rows),
-                )
-                split_backing.convert_card(session, live, line, rows, uuid.UUID(made["merge_id"]))
-        except Exception as exc:
-            log.warning("backed line not converted", split_id=str(head.id), error=str(exc))
-            _keep_left(session, head, line, f"error: {exc}", report, dry_run=False)
-            continue
-        report.converted += 1
-        report.rows += len(rows)
-
-
-def _keep_left(
-    session: Session,
-    head: Transaction,
-    line: dict[str, Any],
-    why: str,
-    report: ConversionReport,
-    *,
-    dry_run: bool,
-) -> None:
-    """Mark a backed line the last pass cannot convert Kept (decision 221):
-    a kept merge of its split entry, written as the conversion writes, by
-    the system and with no event. The ledger does not change: its bank rows
-    stay voided into the split and the line counts where it always did. A
-    closed account takes this record (it writes no posting)."""
-    found = {"split_id": str(head.id), "line": line["target"], "reason": why}
-    if dry_run:
-        report.kept.append(found)
-        return
-    with session.begin_nested():
-        current = _load(session, [head.id])[0]
-        entry = next(
-            (
-                e
-                for e in split_entries(session, current)
-                # The backed line itself, not an equal unbacked one beside it.
-                if e.legacy
-                and e.account.id == uuid.UUID(str(line["account_id"]))
-                and _same(e.amount, line["amount"])
-                and e.merge_id is None
-            ),
-            None,
-        )
-        if entry is None:
-            log.warning("backed split line to keep not found; left as it is", **found)
-            return
-        report.kept.append(found)
-        record_legacy_keep(session, entry, actor_token_id=None, reason=f"upgrade: {why}")
-
-
 def record_legacy_keep(
     session: Session, entry: Entry, *, actor_token_id: uuid.UUID | None, reason: str
 ) -> None:
-    """Record an existing legacy settlement kept during conversion or restored by undo."""
+    """Record a line settled the old way (``Entry.legacy``) as Kept: undoing a
+    historical edit gives such a line its Keep back. No ledger change and no
+    event."""
     record = Merge(kind=KIND_KEPT, account_id=entry.account.id, created_by=actor_token_id)
     session.add(record)
     session.flush()
@@ -2692,116 +2407,3 @@ def record_legacy_keep(
             "reason": reason,
         },
     )
-
-
-# Serializes the conversion across processes (serve and worker start
-# together in the split topology): the second one skips it.
-CONVERT_LOCK_KEY = 0x7075727365720002  # ASCII "purser", then 0x0002
-
-
-def convert_pending() -> ConversionReport | None:
-    """The upgrade's conversion (A9) as the last pass of decision 221, run at
-    every start after the migrations (``purser serve`` / ``purser worker``):
-    it converts every backed line it can and marks the rest Kept, so after
-    one start no line is left in the old shape. Migration 0089 only adds the schema
-    (the review's SHOULD 3a: a migration that ran the live models would
-    break once a later migration changes a table they map), so the backed
-    lines convert here, with the models the running code has. Idempotent:
-    a database without lines in the old model costs one query; one with
-    kept lines (whose rows stay folded) reads and describes their splits at
-    each start and finds nothing to do. A line that does not convert is
-    marked Kept and logged; a failure of the whole pass
-    rolls back and leaves every line as it was (settled, never waiting) for
-    the next start. Returns the report, or None when nothing ran."""
-    from purser.db import get_sessionmaker
-
-    try:
-        with get_sessionmaker()() as session:
-            if not legacy_lines_exist(session):
-                return None
-            locked = session.execute(
-                text("SELECT pg_try_advisory_xact_lock(:key)"), {"key": CONVERT_LOCK_KEY}
-            ).scalar_one()
-            if not locked:
-                return None
-            report = convert_backing(session)
-            if report.converted or report.kept:
-                audit.record(
-                    session,
-                    actor_token_id=None,
-                    action="merges.convert",
-                    entity_type="merge",
-                    after={
-                        "converted": report.converted,
-                        "rows": report.rows,
-                        "kept": len(report.kept),
-                    },
-                )
-            session.commit()
-    except Exception:
-        log.exception("split backing conversion failed; every line stays settled the old way")
-        return None
-    if report.converted:
-        log.info("split backing converted to merges", **report.as_dict())
-    for line in report.kept:
-        log.warning("backed split line kept as it is (not convertible)", **line)
-    return report
-
-
-def preflight(session: Session, *, upgrade: Callable[[Any], None] | None = None) -> dict[str, Any]:
-    """What the upgrade's conversion does to this database's backed split
-    lines, or (already upgraded) what it left. Run with the new image on a
-    database not yet upgraded, ``upgrade`` (the CLI's: every migration to
-    head inside this session's transaction) brings the schema up, the
-    conversion runs for real and the caller rolls everything back, so the
-    report is exactly what the first start will do; on an upgraded database
-    it reports (and converts, rolled back) the lines still in the old
-    model. Never commits."""
-    from purser.models import Suggestion
-
-    version = session.execute(select(func.max(_alembic_version()))).scalar()
-    upgraded = version is not None and str(version) >= "0089"
-    cards = dict(
-        session.execute(
-            select(Suggestion.status, func.count())
-            .where(Suggestion.kind == "split_backing")
-            .group_by(Suggestion.status)
-        ).all()
-    )
-    automatic = session.execute(
-        select(func.count()).where(
-            Suggestion.kind == "split_backing",
-            Suggestion.source == "automatic",
-            Suggestion.status == "accepted",
-        )
-    ).scalar_one()
-    pending = session.execute(
-        select(func.count())
-        .select_from(Transaction)
-        .where(
-            Transaction.status == core.Status.VOID.value,
-            Transaction.superseded_by.in_(select(Transaction.id).where(_live_split_heads())),
-            Transaction.content_hash.is_not(None),
-            Transaction.origin == core.Origin.IMPORT.value,
-        )
-    ).scalar_one()
-    if not upgraded:
-        if upgrade is None:
-            raise MergeError("the database is not upgraded; run the preflight from the CLI")
-        upgrade(session.connection())
-        session.expire_all()
-    report = convert_backing(session)
-    return {
-        "database_version": str(version) if version is not None else None,
-        "upgraded": upgraded,
-        "split_backing_cards": {str(k): int(v) for k, v in cards.items()},
-        "automatic_attaches": int(automatic),
-        "bank_rows_merged_into_splits": int(pending),
-        **report.as_dict(),
-    }
-
-
-def _alembic_version() -> Any:
-    from sqlalchemy import column, table
-
-    return table("alembic_version", column("version_num")).c.version_num

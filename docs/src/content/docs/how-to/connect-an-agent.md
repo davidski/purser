@@ -9,7 +9,9 @@ in through your browser. The API token described here is for an AI agent.
 Any MCP client that speaks
 streamable HTTP and runs on the Purser machine or on your home network
 connects the same way: Claude Code, Claude Desktop, Codex, Gemini CLI, an
-OpenClaw agent or a custom runtime.
+OpenClaw agent or a custom runtime. Meta Muse runs in Meta's cloud and
+connects over your own Tailscale network instead: see
+[Connect Meta Muse](../connect-muse/).
 
 ## Endpoint and auth
 
@@ -18,6 +20,8 @@ OpenClaw agent or a custom runtime.
   from another machine on your home network it is the address in
   `PURSER_PUBLIC_URL` plus `/mcp`, for example `http://192.168.1.20:8000/mcp`
   (see [Another machine on your home network](../docker-compose/#another-machine-on-your-home-network)).
+  On a device in your own Tailscale network it is Purser's `https://` address
+  there plus `/mcp` (see [Use Purser over Tailscale](../tailscale/)).
 - Auth: the header `Authorization: Bearer` followed by an API token, the same
   scoped tokens REST uses.
 
@@ -48,6 +52,7 @@ cannot create tokens or grant itself more access. Token creation requires
 | Codex (CLI, desktop app, IDE extension) | Yes | [`~/.codex/config.toml`](#codex) |
 | Gemini CLI and Code Assist | Yes | [One command](#gemini-cli-and-code-assist) |
 | OpenClaw | Yes | [One command](#openclaw) |
+| Meta Muse | Yes | [Connect Meta Muse](../connect-muse/) |
 | Any other MCP client with streamable HTTP or stdio | Yes | [Generic config](#any-other-mcp-client) |
 | claude.ai (web and mobile), and the Connectors dialog in Claude Desktop | No | They connect from Anthropic's servers, which cannot reach your machine or home network. |
 | The ChatGPT app | No | It connects from OpenAI's servers, and accepts only OAuth or no authentication. Use Codex. |
@@ -130,7 +135,7 @@ scopes decide what a call may do.
 
 ## Connect from your client
 
-Every client below wants the same two facts: the endpoint and the token. The
+Every client wants the same two facts: the endpoint and the token. The
 examples use `http://localhost:8000/mcp`; substitute your home-network address
 when the client runs on another machine. Most clients load a new server only
 in a new session, so restart the client afterwards.
@@ -270,6 +275,12 @@ project only. The command writes this to `settings.json`:
 Gemini CLI loads MCP servers only in folders you have marked as trusted: in an
 untrusted folder `gemini mcp list` shows Purser as `Disabled`. Check with
 `gemini mcp list`, which should show it as `Connected`.
+
+### Meta Muse
+
+Muse runs in Meta's cloud, so it joins your Tailscale network to reach Purser.
+You then send it one message, and it asks for the token in a prompt of its
+own. [Connect Meta Muse](../connect-muse/) has every step.
 
 ### Any other MCP client
 

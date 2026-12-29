@@ -41,11 +41,11 @@ add up to it. A category line books its share to the category; an account
 line books it as a leg on that account. The row still sums to zero, and it is
 never a transfer, whatever its legs look like. An account line is a **split
 entry**: it counts on that account at once, until the account's own
-downloaded row matches it. Then the row is the record there, on the bank's
+bank transaction matches it. Then the row is the record there, on the bank's
 date, and the line's leg moves to a system clearing account that holds the
 money only between the two dates (net worth counts it, so history never
 dips), so the money is counted once. One row may match several lines (a
-paycheck and a bonus check paid the same day) when you merge them. The flat view shows a split with no single
+paycheck and a bonus check paid the same day) when you match them. The flat view shows a split with no single
 `category_path`, a `split_lines` count and `split_account_path`; the detail
 lists its lines. See [Split a transaction](../../how-to/split-transactions/).
 
@@ -58,22 +58,23 @@ Every transaction moves through `expected -> pending -> posted -> void`:
   The matcher and forecaster can see them.
 - **pending** — due [manual transactions](../../explanation/matching/#manual-transactions),
   due scheduled occurrences (bills, paychecks, transfers and split schedules,
-  when the schedule enters on its due date) and rows a bank reports as pending. These entries
+  when the schedule enters on its due date) and transactions a bank reports as pending. These entries
   have balanced postings and count in the register and reports. A
   manual pending transaction can be posted (**Post**) or voided (**Void…**)
-  from its **More actions** menu in the register, whoever entered it; a
-  bank's pending row posts when the bank posts it.
+  from its **More actions** menu in the register, whoever entered it (on a
+  loan or property with a bank feed it stays pending and is not posted by
+  hand); a bank's pending transaction posts when the bank posts it.
 - **posted** — **immutable**. Any change, including recategorization,
   executes as an atomic reversal + replacement pair linked via
   `reverses_id`. The flat view collapses the chain; the ledger keeps the
   forensic history. The database allows exactly one mutation of a posted
   row: voiding it with a lineage link in the same statement.
-- **void** — dead rows kept for lineage: superseded expecteds, merged
+- **void** — dead rows kept for lineage: superseded expecteds, linked
   transfer halves, vanished pendings, and pendings you voided.
 
 The last arrow is not where a posted row normally ends. A posted row is
 corrected by a reversal and a replacement and stays posted; it becomes void
-only when a match, a merge or an unlink puts another row in its place.
+only when a match, a link or an unlink puts another row in its place.
 
 A posted row that should not count at all (a duplicate the bank delivered
 twice, an information-only row) is never deleted or bare-voided. Voiding it is
@@ -94,6 +95,34 @@ previous category and **Undo**, and Undo puts the previous category back the onl
 one more reversal + replacement. Both corrections stay in the ledger and the
 audit log.
 
+## Closed and reopened accounts
+
+Closing an account (**Account options → Close…** on its page) ends new
+transactions on it: its balance is brought to zero, its bank feed is
+disconnected, and its history stays. From then on a new transaction, or another
+change that needs the account open, is refused:
+
+> account assets.old_savings is closed, so it cannot take this change. Reopen
+> it first: Account options in the app, the reopen_account tool over MCP, or
+> POST /accounts/{id}/reopen over REST.
+
+You can still correct a posted transaction on a closed account without
+reopening it. For anything else, reopen the account:
+
+- in the app, choose **Account options → Reopen** on its page;
+- ask your agent, which calls `reopen_account(account)` with a `write` token
+  (`list_accounts` marks closed accounts with `closed: true`);
+- over REST, call `POST /accounts/{id}/reopen`.
+
+All three do the same thing, and each is recorded in the audit log and sends an
+`account.reopened` event. Reopening adds no transaction: the entry that brought
+the balance to zero stays, the account's holdings count in net worth again from
+the day it was closed, and its bank feed stays disconnected until you
+[map it again](../../how-to/simplefin/). To close it again,
+use the app or `POST /accounts/{id}/close`. No MCP tool does that, with one
+exception: `dispose_asset` closes a
+[hand-valued asset](../../how-to/hand-valued-assets/) when it is sold or written off.
+
 ## The raw feed underneath
 
 Every payload a bank connection returns is archived verbatim, append-only,
@@ -110,6 +139,4 @@ contain those decisions.
 
 These rules are enforced structurally — app-layer checks with database
 triggers as backstop, and property-based tests over the invariants
-(zero-sum postings, immutability, idempotent import). The authoritative
-specification is [`DESIGN.md`](https://github.com/mlamoure/purser/blob/main/DESIGN.md)
-in the repository — these pages explain the behavior; that document defines it.
+(zero-sum postings, immutability, idempotent import).

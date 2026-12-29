@@ -243,6 +243,7 @@ RESET_TABLES = (
     "ignored_feed_accounts",
     # Keyed by stable_id, no foreign key (#1487).
     "transaction_memos",
+    "category_choices",
 )
 
 

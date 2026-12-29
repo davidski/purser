@@ -23,12 +23,10 @@ stated, like any row. The Sandbox could not produce a cancellation (DESIGN
 """
 
 import hashlib
-import uuid
 from datetime import date, datetime
 from decimal import ROUND_HALF_EVEN, Decimal
 from typing import Any
 
-from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
@@ -129,24 +127,3 @@ def cash_identity(provider_id: str) -> str:
     from purser.feed import envelope
 
     return envelope.stated_identity(f"{SOURCE}|{provider_id}")
-
-
-def cash_row_id(session: Session, movement: ShareMovement) -> uuid.UUID | None:
-    """The row that carries ``movement``'s cash now: the live head of the
-    bank line Plaid's id gives (followed through corrections, a void's
-    successor and a purge and replay, which re-land the line under the same
-    identity), or None when no cash row was imported (none carried cash, it
-    waits) or the line is voided. Nothing outside the tests
-    reads it."""
-    from purser import lineage, voids
-    from purser.models import Transaction
-
-    original = session.execute(
-        select(Transaction.id).where(Transaction.content_hash == movement.cash_identity)
-    ).scalar_one_or_none()
-    if original is None:
-        return None
-    head = lineage.current_rows(session, {original})[original]
-    if voids.voided_ids(session, [head]):
-        return None
-    return head

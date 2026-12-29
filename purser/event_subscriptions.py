@@ -1653,7 +1653,7 @@ def _token_reason(session: Session, sub: EventSubscription, now: datetime) -> st
     the subscription was made with (a native grant's refresh replaces it in
     place, #1330)."""
     token = session.get(ApiToken, sub.token_id)
-    if token is None or not admin_service.token_is_live(token, now):
+    if token is None or not admin_service.token_is_live(session, token, now):
         return "revoked"
     if token.token_hash != sub.token_hash:
         return "token_rotated"

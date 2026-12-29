@@ -310,10 +310,15 @@ TOOLS: dict[str, ToolMeta] = {
     # (posted rows by reversal and replacement). Not idempotent: a repeat is
     # refused (the entries are settled).
     "merge_split_entries": write(
-        "Merge split entries with bank rows", destructive=True, idempotent=False, open_world=False
+        "Match split entries",
+        destructive=True,
+        idempotent=False,
+        open_world=False,
     ),
     # destructive: the merge's record goes; the rows get their categories back.
-    "unmerge": write("Undo a merge", destructive=True, idempotent=True, open_world=False),
+    "unmerge": write(
+        "Undo a split entry's match", destructive=True, idempotent=True, open_world=False
+    ),
     # no ledger change; a repeat is refused (the entries are kept).
     "keep_split_entries": write(
         "Keep split entries", destructive=False, idempotent=True, open_world=False
@@ -363,6 +368,11 @@ TOOLS: dict[str, ToolMeta] = {
     # idempotent: the same fields again change nothing.
     "update_account": write(
         "Update an account", destructive=True, idempotent=True, open_world=False
+    ),
+    # destructive: clears the account's close. idempotent: a repeat is refused
+    # (only a closed account reopens).
+    "reopen_account": write(
+        "Reopen an account", destructive=True, idempotent=True, open_world=False
     ),
     # Not idempotent: a repeat of the same date and figure posts nothing, but
     # it records the reconciliation and emits account.reconciled again

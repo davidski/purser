@@ -15,11 +15,13 @@ from sqlalchemy import func, select
 
 from purser import crypto, db
 from purser.feed import proposals
+from purser.ledger.errors import closed_account
 from purser.models import Account, IgnoredFeedAccount, Transaction
 from tests import test_feed, test_mcp
 from tests.test_feed import FeedHarness, _old_tx, account_of
 from tests.test_feed_inventory import _only
 from tests.test_feed_v2 import CONN, as_v2
+from tests.test_transaction_history import _without_ids
 
 feed_env = test_feed.feed_env
 harness = test_feed.harness
@@ -256,7 +258,7 @@ class TestPlan:
 
     def test_the_bank_ids_digits_and_balances_never_appear(self, harness: FeedHarness) -> None:
         _ready(harness)
-        dumped = json.dumps(_plan(_agent(harness)))
+        dumped = _without_ids(_plan(_agent(harness)))
 
         for secret in ("ACT-", "1111", "2222", "3333", "5000.00", "1200.00", "-400.00", "77.00"):
             assert secret not in dumped, secret
@@ -494,6 +496,34 @@ class TestApply:
         )
         assert system.status_code == 422
         assert _counts() == (0, 0, 0)
+
+    def test_a_closed_account_and_a_category_are_refused_in_their_own_words(
+        self, harness: FeedHarness
+    ) -> None:
+        """#1714: a closed target says how to reopen it."""
+        _ready(harness)
+        agent = _agent(harness)
+        made = agent.post(
+            "/accounts", json={"name": "Old Savings", "type": "savings", "path": "assets.old"}
+        ).json()
+        assert agent.post(f"/accounts/{made['id']}/close", json={}).status_code == 200
+        agent.post(
+            "/categories",
+            json={"name": "Dining", "type": "category_expense", "path": "expenses.dining"},
+        )
+        lines = _by_bank_name(_plan(agent))
+        resp = agent.post(
+            "/connections/map-accounts",
+            json={
+                "accounts": [
+                    {"ref": lines["Everyday Checking"]["ref"], "account": "assets.old"},
+                    {"ref": lines["Rainy Day Savings"]["ref"], "account": "expenses.dining"},
+                ]
+            },
+        )
+        assert resp.status_code == 422
+        assert f"accounts[0]: {closed_account('assets.old')}" in resp.json()["detail"]
+        assert "accounts[1]: expenses.dining is a category" in resp.json()["detail"]
 
     def test_it_needs_write_scope(self, harness: FeedHarness) -> None:
         _ready(harness)

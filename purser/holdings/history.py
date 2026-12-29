@@ -37,6 +37,7 @@ from purser import audit, events
 from purser.core import holdings as core
 from purser.decimals import plain
 from purser.holdings import projection, service
+from purser.ledger.errors import closed_account
 from purser.models import Account, ApiToken, Position, PositionEvent
 
 # Simulated events sort after every stored one of their day.
@@ -226,7 +227,7 @@ def plan(
         out.conflict = f"{symbol}: {exc}"
     if out.writes and account is not None and account.closed_at is not None:
         out.writes = []
-        out.conflict = f"{account.path} is closed; reopen it to change {symbol}'s history"
+        out.conflict = closed_account(account.path)
     return out
 
 

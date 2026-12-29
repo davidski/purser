@@ -18,15 +18,17 @@ from starlette.websockets import WebSocketDisconnect
 from purser import audit
 from purser.agent_ui.live_listener import publish
 from purser.api.app import create_app
+from purser.db import get_sessionmaker
 from purser.live import hub as live_hub
 from purser.live import routes as live_routes
 from purser.live.topics import CLOCK, OPENAPI_KEY
-from purser.models import ApiToken, AuditLog
+from purser.models import Account, ApiToken, AuditLog, Connection
 from tests import test_lots_api, test_prices
 from tests.conftest import today
 from tests.people import add_person
 from tests.test_agent_requests import create_request
 from tests.test_agent_ui_live import _bearer, _browser, _token
+from tests.test_retire_import_scale import _snapshot
 
 broker = test_lots_api.broker
 
@@ -1016,3 +1018,53 @@ def test_unauthenticated_sockets_are_counted_by_address() -> None:
     assert live_hub.client_address("2001:db8:1:2:3:4:5:6") == "2001:db8:1:2::/64"
     assert live_hub.client_address("2001:db8:1:2:ffff::1") == "2001:db8:1:2::/64"
     assert live_hub.client_address("testclient") == "testclient"
+
+
+@pytest.mark.parametrize("fed", [False, True])
+@pytest.mark.usefixtures("no_clock_tick")
+def test_a_reconcile_dry_run_writes_nothing_and_re_runs_no_subscription(
+    admin_client: TestClient, live_client: TestClient, db_session: Session, fed: bool
+) -> None:
+    """The dialog asks for one on every tick, with the list on screen (#1665)."""
+    token = _token(admin_client, "Reconcile dialog", ["read", "write"])
+    seeded = _seed(admin_client)
+    if fed:
+        connection = Connection()
+        db_session.add(connection)
+        db_session.flush()
+        account = db_session.get_one(Account, UUID(seeded["account"]))
+        account.connection_id, account.external_id = connection.id, "SAMPLE-1"
+        db_session.commit()
+    path = f"/accounts/{seeded['account']}"
+    hub: live_hub.Hub = live_client.app.state.live_hub  # type: ignore[attr-defined]
+
+    def stored() -> dict[str, list[str]]:
+        with get_sessionmaker()() as session:
+            # Every call is logged, a read too; this is about the ledger.
+            assert not session.scalar(
+                select(func.count()).where(AuditLog.kind == "change", AuditLog.id.not_in(before))
+            )
+        tables = _snapshot()
+        return {name: rows for name, rows in tables.items() if name != "api_tokens"}
+
+    before = set(db_session.scalars(select(AuditLog.id)))
+    with live_client.websocket_connect("/live", headers=_bearer(token)) as socket:
+        _ready(socket)
+        listed = _subscribe(socket, "list", f"{path}/not-cleared")
+        assert [i["transaction_id"] for i in listed["items"]] == [seeded["transaction"]]
+        _settle(hub, db_session)
+        runs, ledger_before = hub.runs, stored()
+        for included in ([seeded["transaction"]], [], None):
+            body: dict[str, Any] = {
+                "as_of": today().isoformat(),
+                "statement_balance": "-14.00",
+                "dry_run": True,
+            }
+            if included is not None:
+                body["included_ids"] = included
+            answer = admin_client.post(f"{path}/reconcile", json=body, headers=_bearer(token))
+            assert answer.status_code == 200, answer.text
+            assert answer.json()["dry_run"] is True
+        _settle(hub, db_session)
+        assert hub.runs == runs
+        assert stored() == ledger_before

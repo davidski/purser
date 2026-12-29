@@ -292,7 +292,7 @@ export function RecommendedTransferBody({
         <span className="text-xs leading-4 text-muted-foreground">{transferSubject(side)}</span>
       </div>
       <div className="flex flex-col gap-1 rounded-md bg-muted/50 p-2">
-        {side.date && <Row label="Its row">{formatDate(side.date)}</Row>}
+        {side.date && <Row label="Its date">{formatDate(side.date)}</Row>}
         {side.text && <Row label="Bank text">{side.text}</Row>}
         <Row label="Its amount">{signed(side.amount, currency)}</Row>
       </div>
@@ -308,7 +308,7 @@ function transferSubject(side: TransferSide): string {
 export function transferWords(side: TransferSide, currency?: string | null): string {
   return [
     transferSubject(side),
-    side.date ? `its row ${formatDate(side.date)}` : null,
+    side.date ? `its date ${formatDate(side.date)}` : null,
     side.text ? `bank text ${side.text}` : null,
     signed(side.amount, currency),
   ]

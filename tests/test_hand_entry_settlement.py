@@ -286,9 +286,9 @@ def _bank_payee(path: str) -> str:
 
 class TestOneSidedTransferRefused:
     REFUSAL = (
-        "Only Checking's bank sends a row for this transfer, so this can't wait for the bank. "
-        "Record it as pending: it counts on both accounts now, and the bank's row on Checking "
-        "joins it when it arrives."
+        "Only Checking's bank sends a transaction for this transfer, so this can't wait for "
+        "the bank. Record it as pending: it counts on both accounts now, and the bank's "
+        "transaction on Checking joins it when it arrives."
     )
 
     def _transfer(
@@ -331,9 +331,9 @@ class TestOneSidedTransferRefused:
             },
         )
         assert resp.status_code == 422, resp.text
-        assert resp.json()["detail"].startswith("Only Savings's bank sends a row")
+        assert resp.json()["detail"].startswith("Only Savings's bank sends a transaction")
         assert "Record it as pending" in resp.json()["detail"]
-        assert "the bank's row on Savings joins it" in resp.json()["detail"]
+        assert "the bank's transaction on Savings joins it" in resp.json()["detail"]
 
     @pytest.mark.parametrize("fed", [(), (CHECKING, SAVINGS)])
     def test_create_takes_both_sides_fed_or_neither(
@@ -1018,6 +1018,7 @@ class TestTheUndoneMatchsCopyKeepsItsAge:
         from purser import clock
         from purser.models import Transaction
 
+        _connect(CHECKING)
         entry = self._entered_five_days_ago(client)
         assert self._late(client, entry) is True
         bank = _feed(days_ago=2)
@@ -1049,6 +1050,7 @@ class TestTheUndoneMatchsCopyKeepsItsAge:
         from purser import hand_entries
         from purser.models import Transaction
 
+        _connect(CHECKING)
         entry = _entry(client, days=3)
         with _session() as session:
             session.execute(
@@ -1370,16 +1372,21 @@ class TestASettledBankRowVoidedAndRestored:
         ).json()["items"]
         assert [r["id"] for r in hidden] == [copy]
 
-        # Restore: the row counts again with the category it had, and the
-        # copy settles against it, giving it the entry's category again —
-        # one bill on the whole chain.
+        # Restore: the row counts again with the category it had. The undo
+        # rejected the pair (decision 472), so no pass makes it again; the
+        # person can, giving the row the entry's category again — one bill on
+        # the whole chain.
         resp = client.post(f"/transactions/{zero}/restore")
         assert resp.status_code == 200, resp.text
         assert _balances(client)[CHECKING] == Decimal("-84.00")
         stats = client.post("/matching/run").json()
-        assert stats["auto_matched"] == 1, stats
+        assert stats["auto_matched"] == 0 and stats["proposed"] == 0, stats
         with _session() as session:
             root = uuid.UUID(bank)
+            live = str(lineage.current_rows(session, [root])[root])
+        resp = client.post("/matching/match", json={"expected_id": copy, "posted_id": live})
+        assert resp.status_code == 200, resp.text
+        with _session() as session:
             live = str(lineage.current_rows(session, [root])[root])
         assert _detail(client, live)["category_path"] == UTILITIES
         chain = self._chain(bank)

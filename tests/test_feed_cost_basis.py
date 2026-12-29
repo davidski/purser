@@ -404,12 +404,12 @@ class TestRederive:
         runner = CliRunner()
         dry = runner.invoke(app, ["admin", "rederive-feed-basis", PATH])
         assert dry.exit_code == 0, dry.output
-        assert "assets.brokerage: 6 feed rows, 2 to change" in dry.output
+        assert "assets.brokerage: 6 bank transactions, 2 to change" in dry.output
         assert "Dry run" in dry.output
         assert _rows(migrated_engine, account_id)["PSPP"] == Decimal("12.5000")
         done = runner.invoke(app, ["admin", "rederive-feed-basis", "--yes"])
         assert done.exit_code == 0, done.output
-        assert "Changed 2 of 6 feed rows" in done.output
+        assert "Changed 2 of 6 bank transactions" in done.output
         assert _rows(migrated_engine, account_id)["PSPP"] == Decimal("500.0000")
         refused = runner.invoke(app, ["admin", "rederive-feed-basis", "assets.nowhere"])
         assert refused.exit_code == 1

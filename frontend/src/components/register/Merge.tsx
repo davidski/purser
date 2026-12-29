@@ -38,20 +38,20 @@ type EntryIn = components["schemas"]["EntryIn"];
  * (`TransactionOut.split_entry`): a short label and why. */
 export const SPLIT_ENTRY_STATES: Record<string, { label: string; why: string }> = {
   waiting: {
-    label: "waiting for its bank row",
-    why: "This split's line counts on this account now. When this account's own bank row arrives, Purser matches it to the entry when certain, or you merge the two.",
+    label: "waiting for its bank transaction",
+    why: "This split's line counts on this account now. When this account's own bank transaction arrives, Purser matches it to the entry when certain, or you match the two.",
   },
   kept: {
     label: "kept",
-    why: "Kept as it is: the bank feed will not send a row for it. Unmerge in the split editor takes it back.",
+    why: "Kept as it is: the bank feed will not send a transaction for it. Undo Keep in the split editor takes it back.",
   },
   covered_by_starting_balance: {
     label: "covered by the starting balance",
-    why: "Dated before the account's starting balance, which already counts it: no bank row will match it.",
+    why: "Dated before the account's starting balance, which already counts it: no bank transaction will match it.",
   },
   before_feed: {
     label: "before the bank feed",
-    why: "Dated before this account's bank feed began: no bank row will come for it, and the balance true-up corrects the account.",
+    why: "Dated before this account's bank feed began: no bank transaction will come for it, and the balance true-up corrects the account.",
   },
   no_feed: {
     label: "no bank feed",
@@ -59,11 +59,11 @@ export const SPLIT_ENTRY_STATES: Record<string, { label: string; why: string }> 
   },
   follows_balance: {
     label: "follows the balance",
-    why: "This account follows the balance its bank feed reports: the line counts here and each sync keeps the account on that balance. A bank row of exactly this amount still matches it.",
+    why: "This account follows the balance its bank feed reports: the line counts here and each sync keeps the account on that balance. A bank transaction of exactly this amount still matches it.",
   },
   imported: {
     label: "imported",
-    why: "Imported with the account's history, not entered by a person: no bank row is waited for.",
+    why: "Imported with the account's history, not entered by a person: no bank transaction is waited for.",
   },
 };
 
@@ -116,8 +116,8 @@ function MergeResult({ result, currency }: { result: MergeOut; currency?: string
   return (
     <div className="space-y-1 text-xs">
       <p>
-        {result.dry_run ? "Merging makes " : "Merged: "}
-        {rows.length === 1 ? "the bank row" : `the ${rows.length} bank rows`} the record on this account
+        {result.dry_run ? "Matching makes " : "Matched: "}
+        {rows.length === 1 ? "the bank transaction" : `the ${rows.length} bank transactions`} the record on this account
         {result.date ? `, ${formatDate(result.date)}` : ""}, {formatMoney(result.amount, { currency })},
         covering {plural(result.entries.length, "split entry", "split entries")}.
         {result.dry_run ? " The entries leave this register and are listed on the record." : ""}
@@ -213,12 +213,12 @@ export function MergePanel({
   return (
     <section aria-labelledby={headingId} className="min-w-0 rounded-lg border border-border bg-card p-3 text-sm">
       <h3 id={headingId} className="font-medium">
-        Merge split entries{group ? ` on ${group.account_name}` : ""}
+        Match split entries{group ? ` on ${group.account_name}` : ""}
       </h3>
       <p className="mt-1 text-xs text-muted-foreground">
-        Tick the split entries and the bank rows that match them; both sides add up to the same
-        amount. The bank rows become the record on this account, on the bank&apos;s dates, and list
-        the entries they cover. Unmerge undoes it.
+        Tick the split entries and the bank transactions that match them; both sides add up to the same
+        amount. The bank transactions become the record on this account, on the bank&apos;s dates, and list
+        the entries they cover. You can undo the match later.
       </p>
       {read.isPending && (
         <p role="status" className="mt-2 text-xs">
@@ -228,14 +228,14 @@ export function MergePanel({
       {read.error && <ErrorText>{`Could not load the split entries: ${read.error.message}`}</ErrorText>}
       {read.isSuccess && (!group || (!group.entries.length && !group.rows.length)) && (
         <p role="status" className="mt-2 text-xs text-muted-foreground">
-          No split entry is waiting for a bank row on this account.
+          No split entry is waiting for a bank transaction on this account.
         </p>
       )}
       {group && (group.entries.length > 0 || group.rows.length > 0) && (
         <>
           <div className="mt-2 grid gap-3 md:grid-cols-2">
             <fieldset className="min-w-0 rounded-md border border-border p-2 text-xs">
-              <legend className="px-1 text-muted-foreground">Split entries waiting for a bank row</legend>
+              <legend className="px-1 text-muted-foreground">Split entries waiting for a bank transaction</legend>
               {!group.entries.length && <p className="text-muted-foreground">None.</p>}
               <ul className="space-y-1">
                 {group.entries.map((e) => (
@@ -257,7 +257,7 @@ export function MergePanel({
               </ul>
             </fieldset>
             <fieldset className="min-w-0 rounded-md border border-border p-2 text-xs">
-              <legend className="px-1 text-muted-foreground">Bank rows on this account</legend>
+              <legend className="px-1 text-muted-foreground">Bank transactions on this account</legend>
               {!group.rows.length && <p className="text-muted-foreground">None yet.</p>}
               <ul className="space-y-1">
                 {group.rows.map((r) => (
@@ -279,7 +279,7 @@ export function MergePanel({
             </fieldset>
           </div>
           <p role="status" className={cn("mt-2 text-xs", ready && (agree ? "text-success" : "text-warning"))}>
-            Split entries {formatMoney(entriesTotal, { currency })} · Bank rows{" "}
+            Split entries {formatMoney(entriesTotal, { currency })} · Bank transactions{" "}
             {formatMoney(rowsTotal, { currency })}
             {/* The rows' total less the entries', as each box is ticked. */}
             {anyTicked && ` · Difference ${formatMoney(difference, { currency })}`}
@@ -295,7 +295,7 @@ export function MergePanel({
               {/* Several entries or rows: never settled on their own (decision
                   185), so no rule is offered. */}
               <Button size="sm" disabled={merge.isPending} onClick={() => merge.mutate(NO_RULE)}>
-                Merge
+                Match
               </Button>
             </div>
           )}
@@ -305,7 +305,7 @@ export function MergePanel({
               <LinkRuleOptions
                 key={selectionKey}
                 ids={[...new Set(chosenEntries.map((e) => e.transaction_id!)), ...chosenRows.map((r) => r.transaction_id)]}
-                label="Merge"
+                label="Match"
                 busy={merge.isPending}
                 onLink={async (flags) => (await merge.mutateAsync(flags)).link_rule?.rule_id}
               />
@@ -320,7 +320,7 @@ export function MergePanel({
               size="sm"
               variant={previewed ? "outline" : "default"}
               disabled={!ready || check.isPending}
-              disabledReason={ready ? null : "Tick at least one split entry and one bank row"}
+              disabledReason={ready ? null : "Tick at least one split entry and one bank transaction"}
               onClick={() => check.mutate()}
             >
               Preview
@@ -337,12 +337,12 @@ export function MergePanel({
   );
 }
 
-/** "2 days before the row", "the same day as the row": a split entry's
+/** "2 days before the bank transaction", "the same day as the bank transaction": a split entry's
  * date against its combination's bank row (`days_from_row`, the entry's
  * date less the row's). */
 export function daysFromRow(days: number): string {
-  if (days === 0) return "the same day as the row";
-  return `${plural(Math.abs(days), "day", "days")} ${days < 0 ? "before" : "after"} the row`;
+  if (days === 0) return "the same day as the bank transaction";
+  return `${plural(Math.abs(days), "day", "days")} ${days < 0 ? "before" : "after"} the bank transaction`;
 }
 
 /** One supported combination (#1186, decision 227) with its evidence: the
@@ -357,7 +357,7 @@ function CombinationItem({ group, combination: c }: { group: SplitEntries; combi
     <li className="min-w-0 space-y-2 rounded-md border border-border p-2">
       <div className="grid gap-3 text-xs md:grid-cols-2">
         <div className="min-w-0">
-          <p className="font-medium text-muted-foreground">Bank row</p>
+          <p className="font-medium text-muted-foreground">Bank transaction</p>
           <p className="mt-1 flex flex-wrap items-center gap-x-2">
             <span>{formatDate(c.row.date)}</span>
             <span className="break-words">{c.row.description ?? ""}</span>
@@ -381,7 +381,7 @@ function CombinationItem({ group, combination: c }: { group: SplitEntries; combi
       </div>
       <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
         <span>
-          Entries total {formatMoney(c.total)} · Difference from the row {formatMoney(c.difference)}
+          Entries total {formatMoney(c.total)} · Difference from the bank transaction {formatMoney(c.difference)}
         </span>
         {c.same_payee && <Badge>same payee</Badge>}
       </p>
@@ -404,7 +404,7 @@ function CombinationItem({ group, combination: c }: { group: SplitEntries; combi
           onClose={() => setReviewing(false)}
           onDone={(result) => {
             setReviewing(false);
-            setDone(`Merged ${plural(result.entries.length, "split entry", "split entries")}.`);
+            setDone(`Matched ${plural(result.entries.length, "split entry", "split entries")}.`);
           }}
         />
       )}
@@ -432,10 +432,10 @@ function SplitEntriesItem({ group, focused }: { group: SplitEntries; focused: bo
       <p className="font-medium">{group.account_name}</p>
       {undone > 0 && (
         <p className="text-xs text-muted-foreground">
-          The bank changed a pending row, which undid {plural(undone, "merge", "merges")} this week: the split
-          entries wait again. When the posted row arrives,{" "}
+          The bank changed a pending transaction, which undid {plural(undone, "match", "matches")} this week: the split
+          entries wait again. When the posted transaction arrives,{" "}
           <Link className="text-primary underline" to={`/accounts/${group.account_id}?status=unmatched`}>
-            merge them in the account&apos;s register
+            match them in the account&apos;s register
           </Link>
           .
         </p>
@@ -499,8 +499,8 @@ export function AccountReconciliation({ group, currency }: { group: SplitEntries
       {entries.length > 0 && (
         <>
           <p className="text-xs text-muted-foreground">
-            These are older split entries no bank row fits. Keep leaves an entry as recorded and stops
-            waiting for a row; Unmerge in the split editor takes a Keep back.
+            These are older split entries no bank transaction fits. Keep leaves an entry as recorded and stops
+            waiting for one; Undo Keep in the split editor takes a Keep back.
           </p>
           <ul className="space-y-1 text-xs">
             {entries.map((e) => (
@@ -573,31 +573,31 @@ export function MergeRecordCell({
       <span className="flex flex-wrap items-center gap-2 text-sm">
         <Explainer
           focusable
-          name="Merged"
+          name="Matched"
           body={
             record.automatic
-              ? "Purser matched this bank row to its split entry when it arrived (a certain one-to-one match)."
-              : "This bank row matches the split entries it covers: they left this register and the row is their record."
+              ? "Purser matched this bank transaction to its split entry when it arrived (a certain one-to-one match)."
+              : "This bank transaction matches the split entries it covers: they left this register and it is their record."
           }
         >
-          <Badge>Merged</Badge>
+          <Badge>Matched</Badge>
         </Explainer>
-        {record.automatic && <span className="text-xs text-muted-foreground">matched automatically</span>}
+        {record.automatic && <span className="text-xs text-muted-foreground">automatically</span>}
         <button
           type="button"
           className="text-xs font-medium text-primary hover:underline disabled:opacity-50"
           disabled={unmerge.isPending}
-          aria-label={`Unmerge ${name}`}
+          aria-label={`Undo match ${name}`}
           onClick={() => {
             if (
               window.confirm(
-                "Unmerge? The bank row gets its category back and each split entry it covers is back on this account, waiting again.",
+                "Undo match? The bank transaction gets its category back and each split entry it covers is back on this account, waiting again.",
               )
             )
               unmerge.mutate();
           }}
         >
-          Unmerge
+          Undo match
         </button>
       </span>
       {record.covers.length > 0 && (

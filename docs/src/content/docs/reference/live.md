@@ -8,9 +8,7 @@ subscribe to on `/live`. A subscription is exactly a `GET` operation from
 `openapi.json`; Purser answers it with the same handler, the same response
 body and the same permission checks as the REST call, and sends the answer
 again whenever a change affects it. The Purser UI reads everything this way
-while the socket is open. For the design behind it, see
-[DESIGN.md](https://github.com/mlamoure/purser/blob/main/DESIGN.md) (section 10,
-"Live reads").
+while the socket is open.
 
 ## Connecting
 

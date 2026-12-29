@@ -15,6 +15,7 @@ import {
   type ChartRanges,
   type ForecastRange,
   type HistoryRange,
+  rememberForecast,
 } from "../lib/accountChart";
 import { dayNumber, isLiabilityType } from "../lib/balanceChart";
 import { formatDate } from "../lib/dates";
@@ -378,7 +379,10 @@ export function BalanceCard({
                     label="Forecast"
                     options={FORECAST_OPTIONS}
                     value={ranges.forecast}
-                    onChange={(next) => onRangesChange({ ...ranges, forecast: next })}
+                    onChange={(next) => {
+                      rememberForecast(account, next);
+                      onRangesChange({ ...ranges, forecast: next });
+                    }}
                   />
                 </div>
               )}

@@ -2,8 +2,8 @@
 // The hero's four rows: where the server runs, what runs it, the agent clients
 // and, last, the native apps (#1528, #1570). The agent clients are the ones
 // how-to/connect-an-agent.md lists as working: change them together. An app
-// that is available links to its repository; one that is coming soon is shown
-// faded, without a link, and has an open issue behind it.
+// that is available, in beta or not, links to its repository; one that is
+// coming soon is shown faded, without a link, and has an open issue behind it.
 import Logo from './Logo.astro';
 import logos from './logos.json';
 
@@ -38,6 +38,7 @@ const rows: { label: string; items: Item[] }[] = [
 			{ logo: 'claude', text: 'Claude Code and Desktop' },
 			{ logo: 'openai', text: 'Codex' },
 			{ logo: 'gemini', text: 'Gemini CLI' },
+			{ logo: 'meta', text: 'Meta Muse' },
 			{ text: 'any MCP client · REST', plain: true },
 		],
 	},
@@ -49,8 +50,13 @@ const rows: { label: string; items: Item[] }[] = [
 				text: 'Linux',
 				href: 'https://github.com/mlamoure/purser-desktop-linux',
 			},
-			{ logo: 'apple', text: 'Mac, coming soon', soon: true },
+			{
+				logo: 'apple',
+				text: 'Mac, in beta',
+				href: 'https://github.com/mlamoure/purser-desktop-mac',
+			},
 			{ logo: 'windows', text: 'Windows, coming soon', soon: true },
+			{ logo: 'apple', text: 'iPhone and iPad, coming soon', soon: true },
 		],
 	},
 ];

@@ -568,6 +568,138 @@ class TestSuggestedCutoff:
         assert account["counts"]["skipped_cutoff"] == 1
 
 
+# A bank's own export: it names no account. The feed below starts on the 10th,
+# so its two last rows are rows the feed has brought.
+BANK_CSV = """Date,Payee,Amount
+2024-03-01,Synthetic Rent,-250.00
+2024-03-10,Synthetic Coffee,-9.00
+2024-03-12,Synthetic Grocer,-31.00
+"""
+BANK_QIF = (
+    "!Type:Bank\nD03/01/2024\nT-250.00\nPSynthetic Rent\n^\n"
+    "D03/10/2024\nT-9.00\nPSynthetic Coffee\n^\n"
+    "D03/12/2024\nT-31.00\nPSynthetic Grocer\n^\n"
+)
+# A card's export with spending as positive.
+REVERSED_CSV = """Date,Payee,Amount
+2024-03-01,Synthetic Station,30.00
+2024-03-04,Synthetic Cafe,12.00
+2024-03-09,Synthetic Payment,-20.00
+"""
+REVERSED_QIF = (
+    "!Type:Bank\nD03/01/2024\nT30.00\nPSynthetic Station\n^\n"
+    "D03/04/2024\nT12.00\nPSynthetic Cafe\n^\n"
+    "D03/09/2024\nT-20.00\nPSynthetic Payment\n^\n"
+)
+
+
+@pytest.mark.parametrize("fmt", ["csv", "qif"])
+class TestTargetPickedByHand:
+    """A file that names no account gets its suggestions once the person has
+    picked the target: the next preview's `suggested_request` carries them
+    (#1700). The server suggests; it applies nothing the request leaves out."""
+
+    def _feed(self, path: str) -> None:
+        from tests.test_qif import _seed_feed_flat
+
+        for day, amount in ((10, "-9.00"), (12, "-31.00")):
+            _seed_feed_flat(
+                account_path=path,
+                when=date(2024, 3, day),
+                tag=f"s1700-{path}-{day}",
+                amount=amount,
+            )
+
+    def test_a_target_with_a_feed_gets_its_cutoff_suggested(
+        self, admin_client: TestClient, fmt: str
+    ) -> None:
+        content = BANK_CSV if fmt == "csv" else BANK_QIF
+        _create(admin_client, "Everyday", "checking", "assets.everyday")
+        self._feed("assets.everyday")
+
+        first = ok(admin_client.post(f"/import/{fmt}/preview", json={"content": content}))
+        assert first["suggested_request"]["account_map"] == {}
+        assert first["suggested_request"]["account_options"] == {}
+
+        body = {"content": content, "account_map": {"__default__": "assets.everyday"}}
+        picked = ok(admin_client.post(f"/import/{fmt}/preview", json=body))
+        account = _account(picked, "__default__")
+        assert account["default_cutoff"] == "2024-03-07"
+        option = picked["suggested_request"]["account_options"]["__default__"]
+        assert (option["cutoff"], option["invert"]) == ("2024-03-07", False)
+        # Only a suggestion: as sent, the feed's two rows would book again.
+        assert account["counts"]["would_import"] == 3
+
+        suggested = {"content": content, **_request(picked["suggested_request"])}
+        assert ok(admin_client.post(f"/import/{fmt}", json=suggested))["imported"] == 1
+        assert balances(admin_client)["assets.everyday"] == Decimal("-290.00")
+
+        # Without it, the feed's rows are booked beside the feed's own.
+        assert ok(admin_client.post(f"/import/{fmt}", json=body))["imported"] == 2
+        assert balances(admin_client)["assets.everyday"] == Decimal("-330.00")
+
+    def test_a_card_whose_signs_look_reversed_gets_invert_suggested(
+        self, admin_client: TestClient, fmt: str
+    ) -> None:
+        content = REVERSED_CSV if fmt == "csv" else REVERSED_QIF
+        _create(admin_client, "Example Card", "credit_card", "liabilities.example_card")
+
+        first = ok(admin_client.post(f"/import/{fmt}/preview", json={"content": content}))
+        assert _account(first, "__default__")["sign"]["suspect"] is False
+
+        body = {"content": content, "account_map": {"__default__": "liabilities.example_card"}}
+        picked = ok(admin_client.post(f"/import/{fmt}/preview", json=body))
+        assert _account(picked, "__default__")["sign"]["suspect"] is True
+        assert picked["suggested_request"]["account_options"]["__default__"]["invert"] is True
+
+    def test_a_create_that_finds_an_earlier_imports_account_gets_that_accounts_suggestions(
+        self, admin_client: TestClient, fmt: str
+    ) -> None:
+        """The account an earlier import created has a feed now: the same
+        `create` goes into it, so it is suggested what the account itself is."""
+        content = REVERSED_CSV if fmt == "csv" else REVERSED_QIF
+        body: dict[str, Any] = {
+            "content": content,
+            "account_map": {"__default__": {"create": {"name": "Card", "type": "credit_card"}}},
+            "account_options": {"__default__": {"invert": True}},
+        }
+        ok(admin_client.post(f"/import/{fmt}", json=body))
+        self._feed("liabilities.card")
+
+        del body["account_options"]
+        again = ok(admin_client.post(f"/import/{fmt}/preview", json=body))
+        assert _account(again, "__default__")["found_created"] == "liabilities.card"
+        option = again["suggested_request"]["account_options"]["__default__"]
+        assert (option["cutoff"], option["invert"]) == ("2024-03-07", True)
+        # What the request says of the account stays the request's.
+        body["account_options"] = {"__default__": {"cutoff": None, "invert": True}}
+        kept = ok(admin_client.post(f"/import/{fmt}/preview", json=body))
+        assert kept["suggested_request"]["account_options"]["__default__"]["cutoff"] is None
+
+    def test_a_create_that_finds_a_closed_account_gets_no_suggestion(
+        self, admin_client: TestClient, fmt: str
+    ) -> None:
+        """As for a closed account the request maps (`TestRoundThree`): the
+        match was judged on the plan without a cutoff or `invert`."""
+        content = REVERSED_CSV if fmt == "csv" else REVERSED_QIF
+        body = {
+            "content": content,
+            "account_map": {"__default__": {"create": {"name": "Card", "type": "credit_card"}}},
+        }
+        ok(admin_client.post(f"/import/{fmt}", json=body))
+        self._feed("liabilities.card")
+        account_id = next(
+            a["id"] for a in admin_client.get("/accounts").json() if a["path"] == "liabilities.card"
+        )
+        closed = admin_client.post(
+            f"/accounts/{account_id}/close", json={"adjustment_category": "expenses.feed_seed"}
+        )
+        assert closed.status_code == 200, closed.text
+        again = ok(admin_client.post(f"/import/{fmt}/preview", json=body))
+        assert _account(again, "__default__")["found_created"] == "liabilities.card"
+        assert again["suggested_request"]["account_options"] == {}
+
+
 class TestNoCategoryCreatesNothing:
     def test_the_placeholder_is_never_a_created_category_in_preview_or_commit(
         self, admin_client: TestClient

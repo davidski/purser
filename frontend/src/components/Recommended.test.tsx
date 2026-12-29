@@ -28,7 +28,7 @@ describe("Recommended previews in words (#1486)", () => {
   it("reads a transfer's other side with its own amount", () => {
     expect(
       transferWords({ direction: "to", account: "Savings", date: "2026-12-19", text: "DEPOSIT REF 8812", amount: "300.00" }),
-    ).toBe("A transfer to Savings, its row Dec 19, 2026, bank text DEPOSIT REF 8812, +$300.00");
+    ).toBe("A transfer to Savings, its date Dec 19, 2026, bank text DEPOSIT REF 8812, +$300.00");
   });
 });
 

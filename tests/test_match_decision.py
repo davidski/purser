@@ -916,11 +916,9 @@ def test_a_vanished_pending_undoes_nothing(clean_db: None) -> None:
 # --------------------------------------------------------------------------
 
 
-def test_a_manual_transactions_card_is_not_withdrawn_by_the_criteria(
-    admin_client: TestClient,
-) -> None:
-    """The withdrawal is for a schedule's occurrences: a card on a manual
-    transaction stays until a person answers it."""
+def test_a_manual_transactions_card_goes_by_its_own_rule(admin_client: TestClient) -> None:
+    """No criteria, and the same end: a card on a row of another amount is
+    no suggestion the rule would make, and is taken back (decision 472)."""
     from tests.test_entry_matching import _entry, _feed, _run, _seed
     from tests.test_entry_matching import _live as _entry_card
 
@@ -929,5 +927,4 @@ def test_a_manual_transactions_card_is_not_withdrawn_by_the_criteria(
     row = _feed(amount="-55.00", payee="CORNER MARKET")
     _card(uuid.UUID(entry), uuid.UUID(row))
     _run(admin_client)
-    card = _entry_card(entry)
-    assert card is not None and card["posted_id"] == row
+    assert _entry_card(entry) is None

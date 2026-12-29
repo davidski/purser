@@ -57,7 +57,7 @@ def status(token: ReadToken, session: DbSession) -> CategorizeStatus:
 @router.post("/run")
 def run(token: WriteToken, session: DbSession) -> dict[str, int]:
     """Categorize uncategorized transactions: rules and deterministic
-    payee-memory first, the configured model only for misses. Bank rows held
+    payee-memory first, the configured model only for misses. Bank transactions held
     for a scheduled transfer are skipped. The model can answer transfer,
     leaving the row uncategorized for Purser's transfer matching. Pending rows
     are edited in place; posted rows become reversal+replacement corrections.

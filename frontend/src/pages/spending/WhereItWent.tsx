@@ -8,9 +8,7 @@ import { formatMoney } from "../../lib/money";
 import type { DayRange } from "./periods";
 import {
   EXPENSES,
-  changeText,
   changeWords,
-  shareOf,
   sharePercent,
   useFilteredSpendingSummary,
   useSpendingChart,
@@ -99,16 +97,6 @@ function GroupRow({
       {link ? <ViewTransactions to={link} what={name} /> : <span className="w-[8.5rem] shrink-0" />}
     </div>
   );
-}
-
-/** The previous period's total for a group: its row there, zero when the
- * previous list was complete and the group was not in it, unknown (null)
- * when that list was cut short. */
-function previousTotal(previous: SpendingSummary | undefined, key: string): string | null {
-  if (!previous) return null;
-  const hit = previous.groups.find((g) => g.key === key);
-  if (hit) return hit.total;
-  return previous.truncated ? null : "0";
 }
 
 /** A category's sub-categories, opened in place: the same call with the
@@ -256,6 +244,8 @@ function Categories({ range, previous, previousName }: { range: DayRange; previo
   );
 }
 
+/** By payee: the summary read; each payee's share and change are the
+ * server's, as a category's are. */
 function Payees({ range, previous, previousName }: { range: DayRange; previous: DayRange; previousName: string }) {
   const transactionsLink = useSpendingTransactionsLink();
   const summary = useFilteredSpendingSummary({
@@ -263,10 +253,9 @@ function Payees({ range, previous, previousName }: { range: DayRange; previous: 
     start: range.start,
     end: range.end,
     limit: PAYEE_LIMIT,
+    previous_start: previous.start,
+    previous_end: previous.end,
   });
-  // The previous period's list is asked for at the route's largest limit, so
-  // most listed payees find their earlier total.
-  const before = useFilteredSpendingSummary({ group_by: "payee", start: previous.start, end: previous.end, limit: 200 });
   return (
     <QueryState
       query={summary}
@@ -282,14 +271,13 @@ function Payees({ range, previous, previousName }: { range: DayRange; previous: 
               {data.groups.map((g) => {
                 const none = g.key === NO_PAYEE;
                 const name = none ? "No payee" : g.name;
-                const earlier = previousTotal(before.data, g.key);
                 return (
                   <li key={g.key} className="border-t border-border">
                     <GroupRow
                       name={name}
                       total={g.total}
-                      share={shareOf(g.total, data.grand_total)}
-                      change={earlier === null ? null : changeText(g.total, earlier, previousName)}
+                      share={sharePercent(g.share_pct, g.total)}
+                      change={g.change == null ? null : changeWords(g.change, previousName)}
                       link={none ? null : transactionsLink({ payee: g.key, start: range.start, end: range.end })}
                     />
                   </li>

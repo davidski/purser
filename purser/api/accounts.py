@@ -10,7 +10,17 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from purser import assets, balances, clock, ledger, networth, reconciliation, starting_balance
+from purser import (
+    assets,
+    balances,
+    clearing,
+    clearing_open,
+    clock,
+    ledger,
+    networth,
+    reconciliation,
+    starting_balance,
+)
 from purser.admin import security
 from purser.admin.auth import ReadToken, WriteToken, require_admin
 from purser.api.disclosure import NOTHING, Emits, disclose
@@ -461,7 +471,7 @@ class AccountUpdate(BaseModel):
         "otherwise): after each sync, Purser compares the balance the broker reported with "
         "the account's cash plus the holdings from the same fetch and, when they differ by a "
         "cent or more, posts one labelled 'Balance adjustment' against Securities trade "
-        "(equity.securities) for the difference, so a buy row the broker never sent cannot "
+        "(equity.securities) for the difference, so a buy the broker never sent cannot "
         "leave the account overstated. On by default; false stops future adjustments (past "
         "ones stay). Absent leaves it unchanged. Write scope.",
     )
@@ -751,12 +761,13 @@ def get_account(account_id: uuid.UUID, token: ReadToken, session: DbSession) -> 
     except ledger.LedgerError as exc:
         raise _handle(exc) from exc
     snapshot = account_snapshot(session, account, today=today)
-    # The manual-card band uses the same cutoff as the synced register.
+    # The band of a card no bank feeds uses the same cutoff as the synced
+    # register's. Its register breakdown is for the Not cleared count.
     today_balance = (
         networth.account_balance_at(session, account, today)[0]
         if account.credit_limit is not None
         and snapshot.comparison is None
-        and snapshot.register_balance is None
+        and (snapshot.register_balance is None or clearing.kept_by_hand(account))
         else None
     )
     return AccountDetailOut(
@@ -1301,7 +1312,17 @@ class ReconcileRequest(BaseModel):
         default="posted",
         description="Which balance the statement reports: `posted` (cleared rows only, "
         "the usual statement balance) or `pending_inclusive` (posted plus pending, the "
-        "'current balance' many banks show).",
+        "'current balance' many banks show). With `included_ids` the list says which pending "
+        "transactions count, and an account no bank feeds is compared with its whole balance: "
+        "this then changes no figure and is only recorded.",
+    )
+    included_ids: list[uuid.UUID] | None = Field(
+        default=None,
+        description="The account's not cleared transactions that the statement figure includes "
+        "(ids from `GET /accounts/{id}/not-cleared`), posted or pending. The figure is then "
+        "compared with the account's cleared balance plus these, and committing marks these "
+        "cleared, except one the bank still lists as pending. An empty list includes none of "
+        "them. Omitted: the figure is compared with the whole balance in `basis`.",
     )
     dry_run: bool = Field(
         default=False,
@@ -1327,28 +1348,53 @@ class ReconcileResult(BaseModel):
     component: Literal["balance", "cash"]
     statement_balance: PlainDecimal
     target_balance: PlainDecimal
-    ledger_balance: PlainDecimal  # the balance on as_of in this basis before the adjustment
+    ledger_balance: PlainDecimal = Field(
+        description="The balance on as_of the figure is compared with, before the adjustment: "
+        "the one in `basis` (the whole balance on an account no bank feeds), or with "
+        "`included_ids` cleared_balance plus included_total."
+    )
     adjustment: PlainDecimal  # target_balance - ledger_balance; 0 = already in balance
     adjustment_tx_id: uuid.UUID | None  # null when nothing was (or would be) posted
     category: str | None  # where the adjustment posts; null when it is 0
     balance_today: PlainDecimal = Field(
         description="The account's balance today in the chosen `basis` (posted by default, so "
         "it can differ from the pending-inclusive balance the account shows), with the "
-        "adjustment: an earlier date reconciled after a later one moves today too. Ledger sign."
+        "adjustment: an earlier date reconciled after a later one moves today too. With "
+        "`included_ids`, today's cleared balance with the included transactions. Ledger sign."
     )
     last_reconciled_on: date = Field(
         description="The account's last reconciled date once this commits (information only)."
     )
     rows_cleared: int = Field(
-        description="Posted rows dated on or before as_of that no bank row backs, which the "
-        "reconcile marks cleared (or, with dry_run, would mark)."
+        description="Transactions the reconcile marks cleared (or, with dry_run, would mark): "
+        "the posted rows dated on or before as_of that no bank transaction backs (on an account no "
+        "bank feeds the pending ones too), or with `included_ids` the included ones less those the "
+        "bank lists as pending."
+    )
+    cleared_balance: PlainDecimal | None = Field(
+        default=None,
+        description="With `included_ids`: the account's cleared balance on as_of, before the "
+        "included transactions. Ledger sign; null without a list.",
+    )
+    included_total: PlainDecimal | None = Field(
+        default=None,
+        description="With `included_ids`: the sum of the included transactions on this account. "
+        "Ledger sign; null without a list.",
+    )
+    included_count: int | None = Field(
+        default=None,
+        description="With `included_ids`: how many transactions are included; null without a list.",
     )
     dry_run: bool
 
 
 @router.post("/{account_id}/reconcile")
 def reconcile_account(
-    account_id: uuid.UUID, body: ReconcileRequest, token: WriteToken, session: DbSession
+    account_id: uuid.UUID,
+    body: ReconcileRequest,
+    token: WriteToken,
+    session: DbSession,
+    background_tasks: BackgroundTasks,
 ) -> ReconcileResult:
     """Reconcile a checking, savings, cash or credit-card account to a statement
     balance, or explicitly reconcile only a manual brokerage account's cash
@@ -1367,8 +1413,24 @@ def reconcile_account(
     person sees it. When the register already matches, nothing is posted and
     the reconcile is still recorded. Either way an ``account.reconciled``
     event is emitted. Every posted row on the account dated on or before
-    ``as_of`` that no bank row backs is marked cleared (``rows_cleared``);
-    unmark one with ``PUT /transactions/{tx_id}/cleared``.
+    ``as_of`` that no bank transaction backs is marked cleared (``rows_cleared``);
+    unmark one with ``PUT /transactions/{tx_id}/cleared``. On a checking,
+    savings, cash or credit-card account no bank feeds, the figure is compared
+    with the whole balance whatever ``basis`` says, and pending rows are
+    marked too (decision 461).
+
+    With ``included_ids`` the caller chooses instead: the figure is compared
+    with the account's cleared balance plus the transactions named, and only
+    those are marked cleared (one the bank lists as pending counts and is not
+    marked: it clears when the bank posts it). A dry run answers
+    ``cleared_balance``, ``included_total``, ``included_count`` and the
+    difference (``adjustment``) and takes no lock. An id that is not one of
+    the account's not cleared transactions dated on or before ``as_of`` is a
+    422 that names it, with the reason ``PUT /transactions/{id}/cleared``
+    gives when it cannot be marked at all. A loan, a property or an
+    investment account has no such transactions: its whole balance is
+    cleared, and an empty list is the only one it takes. Naming a row still
+    ``expected`` enters it, or posts one a file left uncleared.
 
     Any date, any number of times: the same date again posts whatever
     difference remains, so a retry of the same figure posts nothing. An
@@ -1376,6 +1438,8 @@ def reconcile_account(
     ``balance_today`` shows the effect. To undo one, void its adjustment (a
     property's or a loan's value change: reverse it). Refused (422) only for
     bad input, a future date or a closed account."""
+    if body.dry_run:
+        consistent_read(session)
     try:
         outcome = reconciliation.reconcile(
             session,
@@ -1384,6 +1448,7 @@ def reconcile_account(
             statement_balance=body.statement_balance,
             component=body.component,
             basis=body.basis,
+            included_ids=body.included_ids,
             dry_run=body.dry_run,
             token=token,
             note=body.note,
@@ -1392,6 +1457,11 @@ def reconcile_account(
         raise _handle(exc) from exc
     if not outcome.dry_run:
         session.commit()
+        if outcome.cleared:
+            # What it marked leaves the open sides now, not tonight: a first
+            # reconcile can mark an account's whole history.
+            background_tasks.add_task(clearing_open.settle)
+    included = outcome.included
     return ReconcileResult(
         reconciliation_id=outcome.reconciliation_id,
         account_id=outcome.account_id,
@@ -1407,7 +1477,135 @@ def reconcile_account(
         balance_today=outcome.balance_today,
         last_reconciled_on=outcome.last_reconciled_on,
         rows_cleared=len(outcome.cleared),
+        cleared_balance=included.cleared_balance if included else None,
+        included_total=included.total if included else None,
+        included_count=len(included.items) if included else None,
         dry_run=outcome.dry_run,
+    )
+
+
+class OnlineBalanceOut(BaseModel):
+    """The bank's latest balance for the account, ready to reconcile to."""
+
+    balance: PlainDecimal = Field(description="In ledger sign: a card is negative when owed.")
+    statement_balance: PlainDecimal = Field(
+        description="The same figure as a statement shows it (a card: the amount owed): what "
+        "`statement_balance` of `POST /accounts/{id}/reconcile` takes."
+    )
+    balance_date: date = Field(
+        description="The ledger day of the balance, today at the latest: the `as_of` to use."
+    )
+    includes_pending: bool = Field(
+        description="Whether the bank's balance counts its pending transactions, by the "
+        "account's setting or, without one, its sync history."
+    )
+
+
+class NotClearedItemOut(BaseModel):
+    transaction_id: uuid.UUID
+    date: date
+    amount: PlainDecimal = Field(description="The movement on this account, in ledger sign.")
+    kind: Literal[
+        "pending_at_bank", "transfer", "split", "scheduled", "manual_transaction", "transaction"
+    ]
+    kind_label: str = Field(
+        description="The kind in words: Pending at the bank, Transfer, Split, Scheduled "
+        "transaction, Manual transaction or Transaction."
+    )
+    payee: str | None
+    transfer_account: str | None = Field(
+        description="A transfer's other account, by name; null for anything else."
+    )
+    memo: str | None = Field(description="The person's own note.")
+    description: str | None = Field(description="The bank's text.")
+
+
+class NotClearedOut(BaseModel):
+    """An account's not cleared transactions, for a reconcile that chooses
+    among them. Amounts are in ledger sign."""
+
+    account_id: uuid.UUID
+    currency: str
+    as_of: date
+    cleared_balance: PlainDecimal = Field(
+        description="The account's balance on as_of without the transactions listed."
+    )
+    online_balance: OnlineBalanceOut | None = Field(
+        description="Null when the account has no bank feed or its latest sync has no usable "
+        "balance; reconcile to a statement then."
+    )
+    items: list[NotClearedItemOut] = Field(description="Newest first, all of them.")
+
+
+@router.get(
+    "/{account_id}/not-cleared",
+    dependencies=[
+        disclose(
+            Emits(
+                payee=True,
+                description=("items[].memo", "items[].description"),
+                amount=("items[].amount",),
+            )
+        )
+    ],
+)
+@live(*FINANCE, FEEDS)
+def not_cleared(
+    account_id: uuid.UUID,
+    token: ReadToken,
+    session: DbSession,
+    as_of: Annotated[
+        date | None,
+        Query(
+            description="only transactions dated on or before this day; defaults to the online "
+            "balance's date, or to today without one; a future day is refused"
+        ),
+    ] = None,
+) -> NotClearedOut:
+    """What a reconcile can include (decision 457): the account's not cleared
+    transactions dated on or before ``as_of``, the cleared balance without
+    them, and the bank's latest balance. The transactions are the register's
+    Not cleared view and every transaction the bank lists as pending, whether
+    or not its balance counts pendings. On a checking, savings, cash or
+    credit-card account no bank feeds they are all that nobody has marked
+    cleared, and the rows a file left uncleared (decision 461). A loan, a
+    property or an investment account lists none. Pass the ids the bank's
+    figure includes to ``POST /accounts/{id}/reconcile`` as ``included_ids``.
+    An account never reconciled has a null ``last_reconciled_on``
+    (``GET /accounts/{id}``)."""
+    consistent_read(session)
+    try:
+        found = reconciliation.not_cleared(session, account_id, as_of)
+    except ledger.LedgerError as exc:
+        raise _handle(exc) from exc
+    online = found.online
+    return NotClearedOut(
+        account_id=found.account.id,
+        currency=found.account.currency.strip(),
+        as_of=found.as_of,
+        cleared_balance=found.cleared_balance,
+        online_balance=OnlineBalanceOut(
+            balance=online.balance,
+            statement_balance=reconciliation.to_statement_sign(found.account.type, online.balance),
+            balance_date=online.on,
+            includes_pending=online.includes_pending,
+        )
+        if online is not None
+        else None,
+        items=[
+            NotClearedItemOut(
+                transaction_id=item.row.stable_id,
+                date=item.row.date,
+                amount=item.amount,
+                kind=item.kind,
+                kind_label=reconciliation.KIND_LABELS[item.kind],
+                payee=item.row.payee.name if item.row.payee else None,
+                transfer_account=item.transfer_account,
+                memo=item.memo,
+                description=item.row.description,
+            )
+            for item in found.items
+        ],
     )
 
 

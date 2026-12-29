@@ -60,9 +60,9 @@ installments, net of a fee, or in another amount than promised: filter
 loosely, compare after the lookup, and tell the user what actually arrived.
 
 An expected transaction for the payment (a schedule's occurrence, or one
-entered with `status="expected"`) is matched to the bank's row when that
-row arrives, but the match itself is not an event you can watch. Watch the
-bank row (`transaction.posted`) as above; `get_transaction` on it shows the
+entered with `status="expected"`) is matched to the bank's transaction when
+that arrives, but the match itself is not an event you can watch. Watch the
+bank transaction (`transaction.posted`) as above; `get_transaction` on it shows the
 match.
 
 ## 3. How the event reaches you

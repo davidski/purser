@@ -210,7 +210,12 @@ function GeneralRow({ section }: { section: SettingsSection }) {
 
 function UsersRow({ section }: { section: SettingsSection }) {
   const users = useQuery(usersQuery);
-  return <Row section={section} state={users.data ? { text: plural(users.data.length, "user"), tone: "quiet" } : null} />;
+  let state: State | null = null;
+  if (users.data) {
+    const disabled = users.data.filter((u) => u.disabled_at).length;
+    state = { text: `${plural(users.data.length, "user")}${disabled ? ` · ${disabled} disabled` : ""}`, tone: "quiet" };
+  }
+  return <Row section={section} state={state} />;
 }
 
 /** Security: how people sign in (password always works; single sign-on

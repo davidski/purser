@@ -17,10 +17,11 @@ import httpx
 from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
-from purser import appsettings, audit, clock, crypto, inert, lineage
+from purser import appsettings, audit, clearing, clock, crypto, inert, lineage
 from purser import ledger as ledger_service
 from purser.feed import drift, envelope, health, importer, providers, reconcile, simplefin
 from purser.feed.providers import simplefin as simplefin_provider
+from purser.ledger.errors import closed_account
 from purser.logging import get_logger
 from purser.models import (
     Account,
@@ -905,12 +906,14 @@ def after_sync(matching_window: ExitStack | None = None) -> None:
     (DESIGN §11: rules, payee memory, then the configured model for misses,
     posted rows included, as the system actor), then in the same session the
     transfer cards again (decision 401), then the net-worth watermark
-    (backdated feed rows dirty ``net_worth_daily``). Each in its own session.
+    (backdated feed rows dirty ``net_worth_daily``). Card payments sized from
+    what is owed so far follow the new rows before the watermark (#1675). Each
+    in its own session.
     Matching can take a minute on a large ledger and the model longer, so a
     caller with an answer to give runs this after the answer. Never raises:
     a failing pass never stops the next. Last, the new rows' clearing is
     settled (``clearing_open``, #1432)."""
-    from purser import categorize, clearing_open, networth, transfers
+    from purser import categorize, clearing_open, networth, schedules, transfers
     from purser.db import get_sessionmaker
     from purser.matching import run_matching_job
 
@@ -933,6 +936,13 @@ def after_sync(matching_window: ExitStack | None = None) -> None:
         except Exception:
             session.rollback()
             log.exception("post-sync transfer card sync failed")
+        try:
+            # Card payments that follow what the card owes so far (#1675).
+            schedules.refresh_owed_so_far(session)
+            session.commit()
+        except Exception:
+            session.rollback()
+            log.exception("post-sync card payment refresh failed")
     networth.consume_watermark()
     clearing_open.settle()
 
@@ -1293,8 +1303,7 @@ def remove_connection(
     ).scalars():
         holdings_service.end_period_unmapped(session, account, actor_token_id=actor_token_id)
         before = {"external_id": account.external_id, "connection_id": str(connection.id)}
-        account.external_id = None
-        account.connection_id = None
+        marked = clearing.leave_feed(session, account, clock.ledger_today())
         audit.record(
             session,
             actor_token_id=actor_token_id,
@@ -1302,7 +1311,12 @@ def remove_connection(
             entity_type="account",
             entity_id=account.id,
             before=before,
-            after={"external_id": None, "connection_id": None, "reason": reason},
+            after={
+                "external_id": None,
+                "connection_id": None,
+                "reason": reason,
+                "marked_cleared": [str(stable_id) for stable_id in marked],
+            },
         )
         unmapped.append(account.path)
     connection.credential_enc = None
@@ -1398,7 +1412,7 @@ def map_account(
     if account.is_virtual:
         raise FeedError("cannot map a feed onto a category")
     if account.closed_at is not None:
-        raise FeedError(f"{account.path} is closed; reopen it first before mapping a feed onto it")
+        raise FeedError(closed_account(account.path))
     # Account before watermark (decision 88): the connection's accounts and
     # this one are locked in id order before the re-import below marks it.
     from purser.holdings import projection
@@ -1435,8 +1449,7 @@ def map_account(
     )
     for holder in holders:
         holdings_service.end_period_unmapped(session, holder, actor_token_id=actor_token_id)
-        holder.external_id = None
-        holder.connection_id = None
+        marked = clearing.leave_feed(session, holder, clock.ledger_today())
         audit.record(
             session,
             actor_token_id=actor_token_id,
@@ -1448,6 +1461,7 @@ def map_account(
                 "external_id": None,
                 "connection_id": None,
                 "moved_to_account_id": str(account.id),
+                "marked_cleared": [str(stable_id) for stable_id in marked],
             },
         )
     session.flush()  # release the old mapping before claiming it below

@@ -261,6 +261,14 @@ def mark_dirty(session: Session, from_date: date_type, *, networth_only: bool = 
     session.info["balances_dirty"] = True
 
 
+def hold_still(session: Session) -> None:
+    """Take the watermark without marking anything. Every write that changes a
+    balance takes it before it commits, so from here to the end of the
+    transaction the caller's reads all see one ledger. The LOCK ORDER's last
+    lock (``locks``, DESIGN §5.19)."""
+    session.execute(text("SELECT id FROM balance_watermark FOR UPDATE"))
+
+
 def recompute_running(session: Session) -> None:
     """Consume ``running_dirty_from``: delete + re-derive stored balances for
     ``date >= cursor``, anchored per account on the last surviving row. Runs

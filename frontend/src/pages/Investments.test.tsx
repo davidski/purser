@@ -550,7 +550,7 @@ describe("Investments, a column set saved in this browser (#1347)", () => {
     window.localStorage.setItem(HOLDINGS_VIEW_KEY, JSON.stringify({ columns: "set-1" }));
     routes();
     renderWithProviders(<Investments />, { route: "/investments" });
-    expect(await screen.findByRole("columnheader", { name: "Paid out" })).toBeInTheDocument();
+    expect(await screen.findByRole("columnheader", { name: "Dividends paid" })).toBeInTheDocument();
     expect(within(screen.getByRole("group", { name: "Columns" })).getByRole("button", { name: "Simple" }))
       .toHaveAttribute("aria-pressed", "false");
     // The saved set is chosen from the menu beside the built-ins.

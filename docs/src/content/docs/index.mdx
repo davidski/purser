@@ -75,7 +75,7 @@ Purser sits between your banks and your agent, on hardware you own. The agent ta
 
 <Block kind="diagram">
 
-<Shot src="architecture.svg" ratio="960 / 408" alt="How Purser works. Purser runs on your own computer or server: your records are encrypted, you set what each agent may see and change, and every agent call is logged. The Purser apps reach it with your sign-in: the web app in any browser and Purser for Linux, with Mac and Windows apps coming soon. Your AI agent, such as OpenClaw, Claude or OpenAI Codex, reaches it over MCP or REST with a token you create. Your banks are connected to Purser only, never to an AI provider. Bank sync is optional but recommended and runs through SimpleFIN, with Plaid coming soon." />
+<Shot src="architecture.svg" ratio="960 / 408" alt="How Purser works. Purser runs on your own computer or server: your records are encrypted, you set what each agent may see and change, and every agent call that reads or changes your finances is logged. The Purser apps reach it with your sign-in: the web app in any browser, Purser for Linux and Purser for Mac, which is in beta, with apps for Windows, iPhone and iPad coming soon. Your AI agent, such as OpenClaw, Claude, OpenAI Codex or Meta Muse, reaches it over MCP or REST with a token you create. Your banks are connected to Purser only, never to an AI provider. Bank sync is optional but recommended and runs through SimpleFIN, with Plaid coming soon." />
 
 </Block>
 
@@ -109,7 +109,7 @@ Rows your agent changed glow with their old values. Corrections keep the origina
 
 ### A full audit log
 
-Every call is recorded with what the agent was given and what it changed, marked **Privacy used** or **Identifiable**.
+Every agent call that reads or changes your finances is recorded, with what the agent was given and what it changed, and marked **Privacy used** or **Identifiable**.
 
 </Block>
 
@@ -137,7 +137,7 @@ Ask in plain language
 
 ## Questions you used to need a spreadsheet for.
 
-Connect the agent you already use: Claude Code, Claude Desktop, Codex, Gemini CLI, OpenClaw or any client that speaks MCP or REST. Ask from your agent, or from inside Purser about whatever is on screen.
+Connect the agent you already use: Claude Code, Claude Desktop, Codex, Gemini CLI, OpenClaw, [Meta Muse](./how-to/connect-muse/) or any client that speaks MCP or REST. Ask from your agent, or from inside Purser about whatever is on screen.
 
 <Block kind="asks">
 
@@ -272,7 +272,7 @@ Is it for you?
 ### Know before you install
 
 - There is no hosted version. You run the server.
-- There is no mobile app yet. Use the web app from a browser on your home network, or from anywhere over Tailscale.
+- On a phone, use Purser in the web browser. Mobile apps are coming soon.
 - Bank sync is optional and runs through a supported provider: SimpleFIN Bridge today, with Plaid coming soon. These are separate services with their own fees and bank coverage. [Bank sync providers](./how-to/bank-sync-providers/)
 - The licence covers personal and household use, not commercial use.
 
@@ -292,7 +292,7 @@ Get started
 
 ## Running in a few minutes.
 
-Pick the way you like to install things. All three end at the same setup page, where you create your account and save your encryption key.
+Pick the way you like to install things. All three end at the same setup page in your browser, where you create your account and save your encryption key.
 
 <Block kind="cards cards-3">
 
@@ -318,13 +318,13 @@ Set up Purser for me by following https://mlamoure.github.io/purser/tutorials/ai
 
 <Block kind="eyebrow">
 
-By hand
+Self-hosting
 
 </Block>
 
 ### Docker Compose
 
-For Linux (amd64 or arm64) and Apple Silicon Macs. Download one file and start it.
+For self-hosters on Linux (amd64 or arm64) or an Apple Silicon Mac. Download one file and start it.
 
 [Quickstart](./tutorials/quickstart/)
 
@@ -350,12 +350,43 @@ A chart tested on every release alongside Docker Compose.
 
 <Block kind="apps">
 
-**Then open it in**
+### Native apps
 
-- **Any browser** · included, every feature
-- **[Purser for Linux](./how-to/clients/)** · [source](https://github.com/mlamoure/purser-desktop-linux)
-- *Purser for Mac · coming soon*
-- *Purser for Windows · coming soon*
+<Block kind="apps-list">
+
+<Block kind="app" logo="linux">
+
+**[Purser for Linux](./how-to/clients/#install-purser-for-linux)**
+
+[Download](https://github.com/mlamoure/purser-desktop-linux/releases) · [Source](https://github.com/mlamoure/purser-desktop-linux)
+
+</Block>
+
+<Block kind="app" logo="apple">
+
+**[Purser for Mac](./how-to/clients/#install-the-purser-for-mac-beta)**
+
+In beta · [Download](https://github.com/mlamoure/purser-desktop-mac/releases)
+
+</Block>
+
+<Block kind="app soon" logo="windows">
+
+**Purser for Windows**
+
+Coming soon
+
+</Block>
+
+<Block kind="app soon" logo="apple">
+
+**Purser for iPhone and iPad**
+
+Coming soon
+
+</Block>
+
+</Block>
 
 </Block>
 
@@ -363,13 +394,7 @@ A chart tested on every release alongside Docker Compose.
 
 <Section kind="docs">
 
-<Block kind="eyebrow">
-
-Documentation
-
-</Block>
-
-## Find your way in.
+## Documentation
 
 <Block kind="cards cards-3 cards-link">
 

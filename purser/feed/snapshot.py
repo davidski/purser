@@ -101,7 +101,8 @@ class BankSnapshot(BaseModel):
     freshness: Literal["fresh", "stale", "unknown", "future"] = "unknown"
     age_days: int | None = None
     comparison: BankComparison | None = None
-    # The same breakdown when a synced account has no usable online balance.
+    # The same breakdown when the account has no usable online balance, or no
+    # bank feed (checking, savings, cash and credit-card accounts).
     register_balance: RegisterBalance | None = None
     comparison_unavailable: (
         Literal[
@@ -376,22 +377,26 @@ def account_snapshot(
 
     today = today if today is not None else clock.ledger_today()
     result, holdings = _report(session, account, today)
-    synced = clearing.synced_account(account)
-    if not synced and account.type not in drift.COMPARED_TYPES:
+    marking = clearing.keeps_marks(account)
+    if not marking and account.type not in drift.COMPARED_TYPES:
         return result
 
     # One read of the not-cleared set serves the comparison and the
     # breakdown below (#1432).
-    sides = clearing.balance_sides(session, [account], today) if synced else {}
+    sides = clearing.balance_sides(session, [account], today) if marking else {}
     found = _live_comparison(session, account, result, holdings, today, sides)
-    if found is None and not synced:
+    if found is None and not marking:
         # A loan or an investment account has no register breakdown of its
         # own (its feed moves it, decisions 119 and 190): the band shows only
         # a comparison.
         return result
     comp, held = found if found is not None else (None, None)
     if comp is None:
-        basis = _basis_without_report(session, account)
+        basis = (
+            drift.PENDING_INCLUSIVE
+            if clearing.kept_by_hand(account)
+            else _basis_without_report(session, account)
+        )
         _, purser_balance, _ = drift._ledger_sums(session, [account.id], through=today).get(
             account.id, (Decimal(0), Decimal(0), None)
         )

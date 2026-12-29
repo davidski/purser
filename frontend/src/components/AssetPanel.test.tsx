@@ -219,7 +219,7 @@ describe("AssetPanel on a loan (#815)", () => {
 
   it("says a feed-mapped loan follows its lender", () => {
     mockApi({ ...CLOCK });
-    renderWithProviders(<AssetPanel account={{ ...carLoan, connection_id: "conn-1" }} />);
+    renderWithProviders(<AssetPanel account={{ ...carLoan, feed_provider: "simplefin" }} />);
     expect(screen.getByText(/follows its lender/)).toBeInTheDocument();
   });
 

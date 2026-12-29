@@ -318,8 +318,12 @@ price_change_confirm_after
 PURSER_PRICE_CHANGE_
 kind='price_change'
 If the amount changes
-purser merges convert
-transaction.split_backing_posted
+purser merges (convert|preflight)
+transaction\.split_backing_(posted|added)
+
+# The true-up's older names for the split entries it holds back (#1597).
+held_for_split_cards
+`split_cards`
 
 # Void reasons (decision 427, #1574): a void takes only an optional note.
 information_only
@@ -415,3 +419,19 @@ hand[- ]entered
 # (#1569, #1575, decision 425). A trade's settlement date, settled cash and a
 # pending charge settling are ordinary finance and stay.
 settl(e|es|ed|ing) (a|an|the|such an|several|one) ([a-z-]+ )?(bills?|entr(y|ies)|account line|occurrence|instance|expectation)
+
+# A schedule's single bank text and its preview, replaced by the list
+# payee_match_texts and POST /schedules/match-preview (#1641).
+# add_payee_match_text, which adds one text to the list, stays.
+\bpayee_match_text\b
+payee-match-preview
+
+# One word for one thing (#1632, decision 474): what the bank sent is a bank
+# transaction, and a split entry is matched with it, never merged. The API and
+# tool names (/merges, merge_id, unmerge, merge_split_entries) stay, so these
+# patterns name the words as an app would show them.
+\bbank('s)?( own)? rows?\b
+\bfeed rows?\b
+split entries to merge
+\*\*(undo )?(un)?merged?(…|\.\.\.)?\*\*
+\b(un)?merg(e|es|ed|ing) (a |the |your |these |those )?(split )?entr(y|ies)\b

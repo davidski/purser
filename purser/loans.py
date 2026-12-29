@@ -62,7 +62,7 @@ def _locked_loan(session: Session, account_id: UUID) -> Account:
         raise ledger.NotFoundError(f"account {account_id} not found")
     require_loan(account)
     if account.closed_at is not None:
-        raise ledger.LedgerError(f"account {account.path} is closed (read-only)")
+        raise ledger.AccountClosedError(account.path)
     return account
 
 

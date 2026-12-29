@@ -17,7 +17,14 @@ from purser import audit, events, locks
 from purser.core import ledger as core
 from purser.core.lots import SELECTION_METHODS
 from purser.feed import drift
-from purser.ledger.errors import LedgerError, NotFoundError, PathConflictError, RowBusy, check_path
+from purser.ledger.errors import (
+    AccountClosedError,
+    LedgerError,
+    NotFoundError,
+    PathConflictError,
+    RowBusy,
+    check_path,
+)
 from purser.models import (
     Account,
     Budget,
@@ -543,7 +550,7 @@ def refuse_system_account(account: Account) -> None:
         elif account.path == OPENING_PATH:
             what = "an account's starting balance books to it (set_starting_balance)"
         elif account.path == SPLIT_CLEARING_PATH:
-            what = "a matched split entry's money waits in it for the date of its bank row"
+            what = "a matched split entry's money waits in it for the date of its bank transaction"
         else:
             what = "securities trades book their cash to it"
         raise LedgerError(
@@ -606,9 +613,10 @@ def split_clearing_account(session: Session) -> Account:
         name="Split entries in transit",
         description=(
             "System account: a split entry's money between the split's date and the date of "
-            "the bank row that settled it. Zero once both dates have passed. Not a category."
+            "the bank transaction that settled it. Zero once both dates have passed. Not a "
+            "category."
         ),
-        needed_for="a merge needs that path for the system split-clearing account",
+        needed_for="matching a split entry needs that path for the system split-clearing account",
     )
 
 
@@ -1433,7 +1441,7 @@ def _assert_accounts_open(session: Session, account_ids: set[uuid.UUID]) -> None
     account_ids = account_ids - session.info.get("historical_accounts", frozenset())
     closed = closed_account_path(session, account_ids)
     if closed is not None:
-        raise LedgerError(f"account {closed} is closed (read-only)")
+        raise AccountClosedError(closed)
 
 
 def delete_category(

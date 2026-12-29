@@ -37,7 +37,7 @@ export function mainSplitLine(
 
 /** What a screen reader hears of an account line still waiting for its bank
  * row; the card shows it under the line. */
-const WAITING = "waiting for its bank row";
+const WAITING = "waiting for its bank transaction";
 
 /** The cell's text and its full description. `label` is "Main line +n";
  * `lines` lists every line with its amount (an account line still waiting

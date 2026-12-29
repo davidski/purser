@@ -37,6 +37,14 @@ class IdentityError(Exception):
     pass
 
 
+class CallerSignedOut(Exception):
+    """The administrator's own sign-in ended while their request was under way
+    (``lock_people``). Every route answers it with the 401 of a dead token."""
+
+    def __init__(self) -> None:
+        super().__init__("invalid or expired credentials")
+
+
 def user_count(session: Session) -> int:
     return session.execute(select(func.count()).select_from(User)).scalar_one()
 
@@ -217,22 +225,37 @@ def authenticate_token(session: Session, raw: str, *, touch: bool = True) -> Api
     if token is None:
         return None
     now = datetime.now(UTC)
-    if not token_is_live(token, now):
+    if not token_is_live(session, token, now):
         return None
     if touch and (token.last_used_at is None or token.last_used_at <= now - TOUCH_EVERY):
         token.last_used_at = now
     return token
 
 
-def token_is_live(token: ApiToken, now: datetime) -> bool:
+def token_is_live(session: Session, token: ApiToken, now: datetime) -> bool:
     """The liveness rule every use of a token applies: not past its absolute
-    expiry, and a session not idle for longer than the inactivity window
+    expiry, a session not idle for longer than the inactivity window
     (sliding: an authenticated request refreshes ``last_used_at`` when it is
-    more than ``TOUCH_EVERY`` old). The
-    MCP Events delivery job applies it before each delivery too (#740)."""
+    more than ``TOUCH_EVERY`` old), and its person not disabled (#1711). The
+    MCP Events delivery job applies it before each delivery too (#740).
+
+    Whatever acts as a person from a token row asks this, so nothing of a
+    disabled person's works even where it was not revoked
+    (``tests/test_disable_user.py`` pins every place that loads one)."""
     if token.expires_at is not None and token.expires_at <= now:
         return False
-    return not (token.kind == "session" and _last_seen(token) <= now - session_idle())
+    if token.kind == "session" and _last_seen(token) <= now - session_idle():
+        return False
+    return not is_disabled(session, token.user_id)
+
+
+def is_disabled(session: Session, user_id: uuid.UUID) -> bool:
+    """Whether the person is disabled now (#1711). Reads the column, so a
+    ``User`` this database session loaded earlier cannot answer for it."""
+    disabled_at = session.execute(
+        select(User.disabled_at).where(User.id == user_id)
+    ).scalar_one_or_none()
+    return disabled_at is not None
 
 
 def login_with_password(
@@ -254,23 +277,26 @@ def login_with_password(
         return None
     # Verified without a lock, so sign-ins to one account never queue behind
     # each other's argon2. Before the session exists, the password must still
-    # be the one verified (#870): see ``lock_password_hash``. A sign-in whose
-    # password was changed or reset meanwhile is refused like a wrong one.
-    locked = lock_password_hash(session, user.id, for_write=False)
-    if locked is None or locked.password_hash != verified:
+    # be the one verified (#870): see ``lock_user``. A sign-in whose
+    # password was changed or reset meanwhile is refused like a wrong one, and
+    # so is a disabled person's (#1711).
+    locked = lock_user(session, user.id, for_write=False)
+    if locked is None or locked.disabled_at is not None or locked.password_hash != verified:
         return None
     return user, _mint_session(session, user, "password", device_name=device_name)
 
 
-def lock_password_hash(
+def lock_user(
     session: Session, user_id: uuid.UUID, *, for_write: bool
-) -> Row[str | None] | None:
-    """Lock a user's row and return its password hash as committed now
-    (``None`` for no such user). The lock lasts until the transaction ends.
+) -> Row[str | None, datetime | None] | None:
+    """Lock a user's row and return its ``password_hash`` and ``disabled_at``
+    as committed now (``None`` for no such user). The lock lasts until the
+    transaction ends.
 
-    Every path that creates a session from a password or writes a password
-    hash takes it (#870, decision 164), always before any other row of the
-    user's, so the paths cannot deadlock:
+    Every path that creates a session from a password, writes a password
+    hash, or disables or enables a person takes it (#870, #1711, decision
+    164), always before any other row of the user's, so the paths cannot
+    deadlock:
 
     - **Sign-in** (``for_write=False``) takes ``FOR SHARE`` after argon2 has
       verified the password and compares the hash it verified with this one.
@@ -279,7 +305,9 @@ def lock_password_hash(
       write the hash and end the sessions. They take ``FOR NO KEY UPDATE``,
       the lock an ``UPDATE users`` takes anyway, before either; a change
       checks under it that its own session is live and the hash is the one
-      it verified.
+      it verified. Disabling and enabling (``purser.admin.disabling``) take
+      it too, on the caller's row and the person's, in id order, and so does
+      every administrator's action on access (``lock_people``).
 
     The two conflict, so a sign-in either commits its session before a
     change or reset locks the row, and that change's ``end_sessions`` (a
@@ -289,7 +317,7 @@ def lock_password_hash(
     which does not conflict with an update of the hash: that gap is what
     this lock closes. No lock is ever held across an argon2 verification;
     the writers hash the new password before they lock."""
-    stmt = select(User.password_hash).where(User.id == user_id)
+    stmt = select(User.password_hash, User.disabled_at).where(User.id == user_id)
     # Writers: FOR NO KEY UPDATE (key_share alone). Sign-in: FOR SHARE (read alone).
     return session.execute(stmt.with_for_update(read=not for_write, key_share=for_write)).first()
 
@@ -301,8 +329,10 @@ def record_refused_login(
     ip: str | None,
     retry_after: int | None = None,
     limited_by: list[str] | None = None,
+    sso_disabled: bool = False,
 ) -> None:
-    """Audit a refused password sign-in (issue #212, decision 59).
+    """Audit a refused password sign-in (issue #212, decision 59), or a
+    disabled person's single sign-on (``sso_disabled``, #1711).
 
     No principal resolved, so the row is unattributed (it groups under System).
     It carries the email as entered and the client address — never the
@@ -315,6 +345,8 @@ def record_refused_login(
         action = "auth.login_throttled"
         after["retry_after"] = retry_after
         after["limited_by"] = limited_by or []
+    if sso_disabled:
+        after |= {"method": "oidc", "reason": "disabled"}
     audit.record(session, actor_token_id=None, action=action, entity_type="user", after=after)
 
 
@@ -333,6 +365,12 @@ class OidcLoginError(Exception):
     """The OP authenticated the subject, but Purser refuses the login (#211)."""
 
 
+class OidcAccountDisabled(OidcLoginError):
+    """The identity is a disabled person's (#1711). It may say so: the
+    provider has vouched for them, unlike whoever types a password."""
+
+
+ACCOUNT_DISABLED = "this account is disabled; ask an administrator to enable it"
 LINKED_ELSEWHERE = (
     "this account is linked to a different SSO identity; ask an administrator to unlink it"
 )
@@ -369,6 +407,9 @@ def login_with_oidc(
     4. Otherwise provision a member, only when the admin enabled
        ``oidc_auto_provision`` (default off) and the email is verified.
 
+    A disabled person (#1711) is refused in each of the first three, before
+    anything is linked or recorded (``OidcAccountDisabled``).
+
     A refusal raises ``OidcLoginError``; it may leave an audit row that the
     caller commits."""
     issuer = oidc.issuer_key(issuer)
@@ -376,12 +417,14 @@ def login_with_oidc(
         select(User).where(User.oidc_issuer == issuer, User.oidc_subject == subject)
     ).scalar_one_or_none()
     if user is not None:
+        _refuse_disabled(session, user)
         return user, _mint_session(session, user, "oidc", device_name=device_name)
 
     legacy = session.execute(
         select(User).where(User.oidc_issuer.is_(None), User.oidc_subject == subject)
     ).scalar_one_or_none()
     if legacy is not None:
+        _refuse_disabled(session, legacy)
         legacy.oidc_issuer = issuer
         audit.record(
             session,
@@ -401,6 +444,7 @@ def login_with_oidc(
                 "the identity provider did not assert email_verified;"
                 " refusing to link this email to an existing account"
             )
+        _refuse_disabled(session, existing)
         previous = existing.oidc_issuer
         if existing.oidc_subject is not None and previous in (issuer, None):
             audit.record(
@@ -449,10 +493,40 @@ def login_with_oidc(
     return user, _mint_session(session, user, "oidc", device_name=device_name)
 
 
-def unlink_oidc(session: Session, *, user: User, actor_token_id: uuid.UUID | None) -> None:
+def _refuse_disabled(session: Session, user: User) -> None:
+    if is_disabled(session, user.id):
+        raise OidcAccountDisabled(ACCOUNT_DISABLED)
+
+
+def lock_people(session: Session, *user_ids: uuid.UUID, caller: ApiToken | None) -> None:
+    """Lock the rows of the people an administrator's action is about, and the
+    caller's own, in id order; then look at the caller again and refuse
+    (``CallerSignedOut``) when their sign-in or token has ended (#1711).
+
+    Every action that gives or changes someone's access to Purser or its data
+    calls this before it writes: a request already past its sign-in check when
+    its administrator was disabled would otherwise finish, and could hand them
+    a code for somebody else's account. Disabling takes the same lock, so an
+    action commits before the disabling or is refused, never after it.
+
+    Call it after anything slow (a password hash, a download), since the locks
+    last until the transaction ends. ``caller`` is ``None`` for the host."""
+    ids = {*user_ids, caller.user_id} if caller is not None else set(user_ids)
+    for user_id in sorted(ids):
+        lock_user(session, user_id, for_write=True)
+    if caller is None:
+        return
+    session.refresh(caller)  # a fresh read, after the lock
+    if not token_is_live(session, caller, datetime.now(UTC)):
+        raise CallerSignedOut
+
+
+def unlink_oidc(session: Session, *, user: User, caller: ApiToken) -> None:
     """Remove a user's SSO link (admin only; #429, D2). The account keeps its
     password, if any; its next SSO sign-in with a verified email links again,
     from whichever provider is configured then."""
+    lock_people(session, user.id, caller=caller)
+    session.refresh(user)
     if user.oidc_subject is None:
         raise IdentityError("user has no SSO link")
     before = {"oidc_issuer": user.oidc_issuer}
@@ -460,7 +534,7 @@ def unlink_oidc(session: Session, *, user: User, actor_token_id: uuid.UUID | Non
     user.oidc_subject = None
     audit.record(
         session,
-        actor_token_id=actor_token_id,
+        actor_token_id=caller.id,
         action="user.unlink_oidc",
         entity_type="user",
         entity_id=user.id,

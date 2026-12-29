@@ -24,7 +24,7 @@ import tempfile
 import threading
 import uuid
 from collections.abc import Callable
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal
 from fractions import Fraction
 from pathlib import Path
@@ -36,13 +36,15 @@ from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 from sqlalchemy import Engine, func, select
 
-from purser import db, ledger, networth, quicken_investments
+from purser import crypto, db, ledger, lineage, networth, quicken_investments, transfers
 from purser.core import holdings as holdings_core
 from purser.core import ledger as core_ledger
 from purser.core import quicken_mac_investments as quicken
+from purser.feed import trueup
 from purser.holdings import prices, projection
 from purser.holdings import service as holdings_service
 from purser.ledger import LedgerError
+from purser.ledger.errors import closed_account
 from purser.models import (
     Account,
     AuditLog,
@@ -58,6 +60,8 @@ from purser.models import (
 )
 from tests import quicken_investment_store as store
 from tests.conftest import today
+from tests.test_transfers import Harness, two_account_payload
+from tests.test_transfers import harness as harness
 
 D = Decimal
 PREVIEW = "/import/quicken/investments/preview"
@@ -575,6 +579,32 @@ class TestHistory:
             assert _cash("assets.old_plan", day) == 0
             assert _value(admin_client, "assets.old_plan", day) == 0
 
+    def test_a_closed_account_is_refused_in_words_that_say_how_to_reopen(
+        self, admin_client: TestClient, history: History
+    ) -> None:
+        """#1714: a closed account that never held positions entered in Purser
+        is refused; one that did reports each security it cannot change."""
+        _brokerage(admin_client, "Brokerage One", "assets.brokerage_one")
+        plan_id = _brokerage(admin_client, "Old Plan", "assets.old_plan")
+        said = closed_account("assets.old_plan")
+
+        def plan() -> dict[str, Any]:
+            resp = _post(admin_client, PREVIEW, history.path, history.request(again=True))
+            assert resp.status_code == 200, resp.text
+            (found,) = [
+                a["plan"] for a in resp.json()["accounts"] if a["file_account"] == "Old Plan"
+            ]
+            return dict(found)
+
+        assert admin_client.post(f"/accounts/{plan_id}/close", json={}).status_code == 200
+        found = plan()
+        assert found["refusal"] is None
+        assert said in [c["detail"] for c in found["conflicts"]]
+
+        with db.get_sessionmaker().begin() as session:
+            session.get_one(Account, uuid.UUID(plan_id)).holdings_source = "feed"
+        assert plan()["refusal"] == said
+
     def test_the_same_import_again_changes_nothing(
         self, admin_client: TestClient, history: History, imported: dict[str, Any]
     ) -> None:
@@ -1008,7 +1038,11 @@ class TestFeedAccounts:
         assert resp.status_code == 403, resp.text
         detail = resp.json()["detail"]
         assert detail["code"] == "browser_sign_in_required"
-        assert "assets.brokerage_one" in detail["message"]
+        assert detail["message"] == (
+            "This device signed in to Purser for Linux without your account's permissions. "
+            "Sign in again on this device and choose Allow. This import would create or switch "
+            "these accounts with holdings entered in Purser: assets.brokerage_one."
+        )
         assert _counts() == before
         assert _post(admin_client, IMPORT, history.path, request).status_code == 200
 
@@ -1560,6 +1594,150 @@ class TestSharesWithoutCash:
             (date(y, 3, 1), "transfer_out", D(60)),
             (date(y, 3, 1), "set_quantity", D(0)),
         ]
+        before = _counts()
+        assert _post(admin_client, IMPORT, path, request).status_code == 200
+        assert _counts() == before
+
+    @staticmethod
+    def _split_day(folder: Path, ratio: tuple[str, str], rows: list[str]) -> tuple[Path, date]:
+        """100 shares at 10, then a day with ``rows`` in file order: "split",
+        or the shares added (+) or removed (-)."""
+        y = _year()
+        day = date(y, 3, 1)
+        file = store.InvestmentStore(folder)
+        account = file.add_account("Brokerage One")
+        fund = file.add_security(FUND, "EXA")
+        file.add_action(account, fund, date(y, 2, 1), store.BUY, units="100", amount="-1000")
+        for row in rows:
+            if row == "split":
+                file.add_action(account, fund, day, 0, ratio=ratio)
+            else:
+                action = store.REMOVE_SHARES if row.startswith("-") else store.ADD_SHARES
+                file.add_action(account, fund, day, action, units=row)
+        file.add_quote(fund, date(y, 2, 1), "10")
+        file.add_quote(fund, day, "5")
+        return file.close(), day
+
+    @pytest.mark.parametrize(
+        ("ratio", "rows", "event"),
+        [
+            (("2", "1"), ["split", "-60"], ("transfer_out", D(60))),
+            (("2", "1"), ["split", "-150"], ("transfer_out", D(150))),
+            (("2", "1"), ["split", "-200"], ("transfer_out", D(200))),
+            # More than the file held (its count goes below zero): what was held.
+            (("2", "1"), ["split", "-250"], ("transfer_out", D(200))),
+            (("1", "2"), ["split", "-60"], ("transfer_out", D(50))),
+            (("2", "1"), ["split", "10"], ("buy", D(10))),
+            # Listed before the split: counted in shares from before it.
+            (("2", "1"), ["-60", "split"], ("transfer_out", D(120))),
+            (("2", "1"), ["-100", "split"], ("transfer_out", D(200))),
+            (("1", "2"), ["-60", "split"], ("transfer_out", D(30))),
+            (("2", "1"), ["10", "split"], ("buy", D(20))),
+        ],
+    )
+    def test_on_a_split_day_they_are_shares_after_the_split(
+        self,
+        admin_client: TestClient,
+        tmp_path: Path,
+        ratio: tuple[str, str],
+        rows: list[str],
+        event: tuple[str, Decimal],
+    ) -> None:
+        """A split applies before the day's other events (#624), so what came
+        or went that day is in shares after it, and a removal may take more
+        than the day began with (#1705). It gives the day's count by itself."""
+        path, day = self._split_day(tmp_path / "data", ratio, rows)
+        _brokerage(admin_client, "Brokerage One", "assets.brokerage_one")
+        request = {"account_map": {"Brokerage One": "assets.brokerage_one"}}
+        result = _post(admin_client, IMPORT, path, request).json()
+        assert result["conflicts"] == []
+        assert self._standing() == [
+            (day.replace(month=2), "set_quantity", D(100)),
+            (day, "split", D(0)),
+            (day, *event),
+        ]
+        before = _counts()
+        assert _post(admin_client, IMPORT, path, request).status_code == 200
+        assert _counts() == before
+
+    @staticmethod
+    def _performance(client: TestClient, account_id: str, day: date) -> tuple[Decimal, Decimal]:
+        """Money added and market gain from the purchase to the end of
+        ``day``'s month."""
+        resp = client.get(
+            "/investments/performance",
+            params={
+                "account": account_id,
+                "start": day.replace(month=2, day=2).isoformat(),
+                "end": day.replace(day=31).isoformat(),
+            },
+        )
+        assert resp.status_code == 200, resp.text
+        figures = resp.json()["figures"]
+        return D(figures["money_added"]), D(figures["market_gain"])
+
+    @pytest.mark.parametrize(
+        ("rows", "event", "count", "money_added"),
+        [
+            # No split event comes first, so more than the 100 held the day
+            # before would go below zero; the day's count gives the rest.
+            (["split", "-150"], ("transfer_out", D(100)), "50.00001", "-500"),
+            # Listed before the split: still in shares after it, because the
+            # day's price (5) is one. 60 shares at 10 were 600, not 300.
+            (["-60", "split"], ("transfer_out", D(100)), "80.000004", "-500"),
+            (["10", "split"], ("buy", D("20.000001")), "220.000011", "100.0000"),
+        ],
+    )
+    def test_on_a_day_whose_split_is_folded(
+        self,
+        admin_client: TestClient,
+        tmp_path: Path,
+        rows: list[str],
+        event: tuple[str, Decimal],
+        count: str,
+        money_added: str,
+    ) -> None:
+        path, day = self._split_day(tmp_path / "data", ("2.0000001", "1"), rows)
+        account_id = _brokerage(admin_client, "Brokerage One", "assets.brokerage_one")
+        request = {"account_map": {"Brokerage One": "assets.brokerage_one"}}
+        result = _post(admin_client, IMPORT, path, request).json()
+        assert result["conflicts"] == []
+        assert result["accounts"][0]["plan"]["splits_folded"] == 1
+        assert self._standing() == [
+            (day.replace(month=2), "set_quantity", D(100)),
+            (day, *event),
+            (day, "set_quantity", D(count)),
+        ]
+        assert self._performance(admin_client, account_id, day)[0] == D(money_added)
+        before = _counts()
+        assert _post(admin_client, IMPORT, path, request).status_code == 200
+        assert _counts() == before
+
+    def test_a_reimport_corrects_a_removal_recorded_too_small_on_a_split_day(
+        self, admin_client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """What an import recorded when it took at most the count from before
+        the split (#1705): the same file again replaces the removal and takes
+        the recount out, so no loss stands for the rest of the shares."""
+        path, day = self._split_day(tmp_path / "data", ("2", "1"), ["split", "-150"])
+        account_id = _brokerage(admin_client, "Brokerage One", "assets.brokerage_one")
+        request = {"account_map": {"Brokerage One": "assets.brokerage_one"}}
+
+        with monkeypatch.context() as patched:
+            patched.setattr(quicken.FilePosition, "in_kind", lambda self: {day: D(-100)})
+            assert _post(admin_client, IMPORT, path, request).status_code == 200
+        bought = (day.replace(month=2), "set_quantity", D(100))
+        assert self._standing() == [
+            bought,
+            (day, "split", D(0)),
+            (day, "transfer_out", D(100)),
+            (day, "set_quantity", D(50)),
+        ]
+        assert self._performance(admin_client, account_id, day) == (D(-500), D(-250))
+        result = _post(admin_client, IMPORT, path, request).json()
+        assert result["conflicts"] == []
+        assert self._standing() == [bought, (day, "split", D(0)), (day, "transfer_out", D(150))]
+        assert self._performance(admin_client, account_id, day) == (D(-750), D(0))
         before = _counts()
         assert _post(admin_client, IMPORT, path, request).status_code == 200
         assert _counts() == before
@@ -2924,6 +3102,515 @@ class TestTheHandover:
         assert D(cash["handover"]) == -history.cash_on(history.brokerage_cash, eve)
         assert _cash("assets.brokerage_one", eve) == history.cash_on(history.brokerage_cash, eve)
         assert _cash("assets.brokerage_one", first_feed) == 0
+
+
+class TestAFileRowLinkedAsATransfer:
+    """#1220: linking a file's cash row with its other side voids the row and
+    writes a transfer. The row's cash is still the file's, so the same request
+    again plans and books nothing; a row counts once, whatever was done to it."""
+
+    BROKERAGE = "assets.brokerage_one"
+    CHECKING = "assets.everyday"
+
+    def _account(self, first_feed: date) -> None:
+        with db.get_sessionmaker()() as session:
+            made = ledger.create_account(
+                session,
+                name="Brokerage One",
+                type_="brokerage",
+                path=self.BROKERAGE,
+                actor_token_id=None,
+            )
+            session.add(
+                HoldingsSnapshot(
+                    account_id=made.id,
+                    as_of=first_feed,
+                    symbol="EXA",
+                    quantity=D("1"),
+                    market_value=D("10.00"),
+                )
+            )
+            session.commit()
+
+    def _file(self, tmp_path: Path, day: date, amount: str = "12.35") -> Path:
+        file = store.InvestmentStore(tmp_path / f"linked-{uuid.uuid4().hex}")
+        brokerage = file.add_account("Brokerage One", "BROKERAGENORMAL")
+        deposit = file.add_category("Deposit", store.INCOME)
+        file.add_cash(brokerage, day, amount, category=deposit, payee="Example Sweep")
+        return file.close()
+
+    def _setup(
+        self, client: TestClient, tmp_path: Path, amount: str = "12.35"
+    ) -> tuple[Path, dict[str, Any], date]:
+        """The feed account, a checking account, the file and its request;
+        the file's row is dated ten days before the cutoff."""
+        first_feed = date(_year() + 1, 1, 15)
+        self._account(first_feed)
+        made = client.post(
+            "/accounts", json={"name": "Everyday", "type": "checking", "path": self.CHECKING}
+        )
+        assert made.status_code == 201, made.text
+        day = first_feed - timedelta(days=10)
+        return self._file(tmp_path, day, amount), self._request(first_feed), day
+
+    def _request(self, first_feed: date) -> dict[str, Any]:
+        return {
+            "account_map": {"Brokerage One": self.BROKERAGE},
+            "account_options": {"Brokerage One": {"cutoff": first_feed.isoformat()}},
+        }
+
+    def _other_side(self, day: date, amount: str) -> str:
+        """The checking row of the move, from another file import."""
+        with db.get_sessionmaker()() as session:
+            category = ledger.ensure_category_path(
+                session,
+                "expenses.uncategorized" if D(amount) < 0 else "income.uncategorized",
+                actor_token_id=None,
+            )
+            row = ledger.create_flat_transaction(
+                session,
+                account_ref=self.CHECKING,
+                category_ref=str(category.id),
+                amount=D(amount),
+                date=day,
+                description="Transfer to Brokerage One",
+                requested_status=core_ledger.Status.POSTED,
+                origin=core_ledger.Origin.IMPORT,
+                token=None,
+                content_hash=f"other-file-{uuid.uuid4().hex}",
+            )
+            session.commit()
+            return str(row.id)
+
+    def _row(self, path: str) -> str:
+        """The one row on ``path`` before the cutoff that stands now."""
+        with db.get_sessionmaker()() as session:
+            (row_id,) = session.execute(
+                select(Transaction.id)
+                .join(Posting, Posting.transaction_id == Transaction.id)
+                .join(Account, Account.id == Posting.account_id)
+                .where(
+                    Account.path == path,
+                    Transaction.status.in_(["pending", "posted"]),
+                    Transaction.date < date(_year() + 1, 1, 15),
+                    lineage.chain_head_clause(),
+                )
+            ).scalars()
+            return str(row_id)
+
+    def _nightly(self) -> None:
+        with db.get_sessionmaker()() as session:
+            transfers.auto_link_pass(session)
+            session.commit()
+
+    def _again(self, client: TestClient, path: Path, request: dict[str, Any]) -> Decimal:
+        """The same request again: what it booked as "Cash before the feed",
+        which is what its preview planned; a run after it books nothing."""
+        cash = _plan_of(_post(client, PREVIEW, path, request).json(), "Brokerage One")["cash"]
+        planned = D(cash["handover"] or 0)
+        before = _handover_rows(self.BROKERAGE)
+        balance = _cash(self.BROKERAGE, today())
+        result = _post(client, IMPORT, path, request)
+        assert result.status_code == 200, result.text
+        after = _handover_rows(self.BROKERAGE)
+        booked = sum((a for _, a in after), D(0)) - sum((a for _, a in before), D(0))
+        recorded = result.json()
+        # Only ever the handover, never a row of the file's own.
+        assert recorded["cash_rows_recorded"] == recorded["handovers_recorded"]
+        assert recorded["handovers_recorded"] == len(after) - len(before)
+        assert booked == planned
+        assert _cash(self.BROKERAGE, today()) == balance + booked
+        third = _post(client, IMPORT, path, request).json()
+        assert third["handovers_recorded"] == third["cash_rows_recorded"] == 0
+        return booked
+
+    @pytest.mark.parametrize("amount", ["12.35", "-12.35"])
+    @pytest.mark.parametrize("by_hand", [False, True])
+    def test_a_row_linked_with_another_imports_row(
+        self, admin_client: TestClient, tmp_path: Path, by_hand: bool, amount: str
+    ) -> None:
+        path, request, day = self._setup(admin_client, tmp_path, amount)
+        assert _post(admin_client, IMPORT, path, request).status_code == 200
+        assert _cash(self.BROKERAGE, today()) == 0
+        file_row = self._row(self.BROKERAGE)
+        other = self._other_side(day, str(-D(amount)))
+        if by_hand:
+            out, into = (other, file_row) if D(amount) > 0 else (file_row, other)
+            linked = admin_client.post(
+                "/matching/confirm-transfer", json={"outgoing_id": out, "incoming_id": into}
+            )
+            assert linked.status_code == 200, linked.text
+        else:
+            self._nightly()
+        assert self._row(self.BROKERAGE) == self._row(self.CHECKING)  # one transfer
+        assert self._again(admin_client, path, request) == 0
+        assert _cash(self.BROKERAGE, day) == D(amount)
+        assert _cash(self.BROKERAGE, today()) == 0
+
+    @pytest.mark.parametrize("whole", [False, True])
+    def test_one_file_that_holds_both_sides(
+        self, admin_client: TestClient, tmp_path: Path, whole: bool
+    ) -> None:
+        """Both rows in one file, not linked in Quicken, joined by the
+        nightly pass: from one request for both halves, and from one each."""
+        first_feed = date(_year() + 1, 1, 15)
+        day = first_feed - timedelta(days=10)
+        self._account(first_feed)
+        file = store.InvestmentStore(tmp_path / "both-sides")
+        brokerage = file.add_account("Brokerage One", "BROKERAGENORMAL")
+        checking = file.add_account("Everyday", "CHECKING")
+        file.add_cash(checking, date(_year(), 1, 2), "5000.00", opening=True)
+        file.add_cash(checking, day, "-12.35", payee="Transfer to Brokerage One")
+        file.add_cash(brokerage, day, "12.35", payee="Example Sweep")
+        path = file.close()
+        create = {"create": {"type": "checking", "path": self.CHECKING}}
+        request = self._request(first_feed)
+        if whole:
+            request = {
+                "account_map": {"Everyday": create, "Brokerage One": self.BROKERAGE},
+                "account_options": request["account_options"],
+                "investments": {"account_options": request["account_options"]},
+            }
+            runs = [("/import/quicken", request)]
+        else:
+            register = {"account_map": {"Everyday": create, "Brokerage One": None}}
+            runs = [("/import/quicken", register), (IMPORT, request)]
+        for url, body in runs:
+            resp = _post(admin_client, url, path, body)
+            assert resp.status_code == 200, resp.text
+        self._nightly()
+        assert _cash(self.BROKERAGE, day) == D("12.35")
+        assert _cash(self.BROKERAGE, today()) == 0
+        if not whole:
+            assert self._again(admin_client, path, request) == 0
+            return
+        before = _counts()
+        preview = _post(admin_client, "/import/quicken/preview", path, request).json()
+        cash = _plan_of(preview["investments"], "Brokerage One")["cash"]
+        assert cash["handover"] is None
+        again = _post(admin_client, "/import/quicken", path, request).json()
+        assert again["investments"]["handovers_recorded"] == 0
+        assert _counts() == before
+
+    @pytest.mark.parametrize(
+        ("acts", "left"),
+        [
+            (["correct", "link"], "0"),
+            (["link", "unlink"], "0"),
+            (["link", "unlink", "link"], "0"),
+            (["link", "unlink", "correct", "link"], "0"),
+            # What the person changed stays changed: the import neither adds
+            # the difference back nor takes it out.
+            (["amount"], "7.65"),
+            (["void"], "-12.35"),
+            (["link", "unlink", "amount"], "7.65"),
+            (["link", "unlink", "void"], "-12.35"),
+            (["link", "unlink", "void", "restore"], "0"),
+        ],
+        ids="-".join,
+    )
+    def test_what_a_person_does_to_the_row_books_nothing(
+        self, admin_client: TestClient, tmp_path: Path, acts: list[str], left: str
+    ) -> None:
+        path, request, day = self._setup(admin_client, tmp_path)
+        assert _post(admin_client, IMPORT, path, request).status_code == 200
+        self._other_side(day, "-12.35")
+        for act in acts:
+            row = self._row(self.BROKERAGE)
+            if act == "link":
+                body = {"outgoing_id": self._row(self.CHECKING), "incoming_id": row}
+                resp = admin_client.post("/matching/confirm-transfer", json=body)
+            elif act == "unlink":
+                resp = admin_client.post(f"/transactions/{row}/unlink-transfer")
+            elif act == "correct":
+                resp = admin_client.patch(f"/transactions/{row}", json={"payee": "Example Bank"})
+            elif act == "amount":
+                resp = admin_client.patch(f"/transactions/{row}", json={"amount": "20.00"})
+            else:
+                resp = admin_client.post(f"/transactions/{row}/{act}", json={})
+            assert resp.status_code == 200, (act, resp.text)
+        assert _cash(self.BROKERAGE, today()) == D(left)
+        assert self._again(admin_client, path, request) == 0
+        assert _cash(self.BROKERAGE, today()) == D(left)
+
+    def test_a_linked_row_is_unlinked_before_it_is_voided(
+        self, admin_client: TestClient, tmp_path: Path
+    ) -> None:
+        """So no run ever meets a file row whose transfer a person voided."""
+        path, request, day = self._setup(admin_client, tmp_path)
+        assert _post(admin_client, IMPORT, path, request).status_code == 200
+        self._other_side(day, "-12.35")
+        self._nightly()
+        refused = admin_client.post(f"/transactions/{self._row(self.BROKERAGE)}/void", json={})
+        assert refused.status_code == 422, refused.text
+        assert "unlink" in refused.text
+
+    @pytest.mark.parametrize("corrected", [False, True])
+    @pytest.mark.parametrize("held_by", ["checking row", "other file"])
+    def test_a_row_linked_into_a_transfer_the_account_already_had(
+        self, admin_client: TestClient, tmp_path: Path, held_by: str, corrected: bool
+    ) -> None:
+        """The account had the 12.35 before this file: its checking row was
+        made a transfer to it, or another file's import wrote the transfer.
+        The link voids the file's row as a second record, so the file no
+        longer brings that cash, and the next run gives back what the
+        handover took out for it. The account ends where it was."""
+        path, request, day = self._setup(admin_client, tmp_path)
+        if held_by == "checking row":
+            row = self._other_side(day, "-12.35")
+            made = admin_client.patch(
+                f"/transactions/{row}", json={"category": f"[{self.BROKERAGE}]"}
+            )
+            assert made.status_code == 200, made.text
+        else:
+            with db.get_sessionmaker()() as session:
+                ledger.create_transfer(
+                    session,
+                    from_account_ref=self.CHECKING,
+                    to_account_ref=self.BROKERAGE,
+                    amount=D("12.35"),
+                    date=day,
+                    description="Transfer",
+                    requested_status=core_ledger.Status.POSTED,
+                    origin=core_ledger.Origin.IMPORT,
+                    token=None,
+                    content_hash=f"other-file-{uuid.uuid4().hex}",
+                )
+                session.commit()
+        transfer = self._row(self.BROKERAGE)
+        assert _post(admin_client, IMPORT, path, request).status_code == 200
+        ends_at = _cash(self.BROKERAGE, today())
+        assert ends_at == (D("12.35") if held_by == "checking row" else 0)
+        if corrected:
+            with db.get_sessionmaker()() as session:
+                file_row = session.execute(
+                    select(Transaction)
+                    .join(Posting, Posting.transaction_id == Transaction.id)
+                    .join(Account, Account.id == Posting.account_id)
+                    .where(
+                        Account.path == self.BROKERAGE,
+                        Transaction.date == day,
+                        Transaction.id != uuid.UUID(transfer),
+                    )
+                ).scalar_one()
+                category = ledger.ensure_category_path(
+                    session, "income.example_rule", actor_token_id=None
+                )
+                ledger.recategorize_posted(
+                    session, tx=file_row, category_id=category.id, token=None, provenance={}
+                )
+                session.commit()
+        self._nightly()
+        assert self._row(self.BROKERAGE) == transfer  # the row went into it
+        assert _cash(self.BROKERAGE, today()) == ends_at - D("12.35")
+        assert self._again(admin_client, path, request) == D("12.35")
+        assert _cash(self.BROKERAGE, today()) == ends_at
+
+    @pytest.mark.parametrize(
+        ("by", "corrected"), [("category", False), ("confirm", False), ("confirm", True)]
+    )
+    def test_a_row_the_account_held_linked_into_the_same_transfer(
+        self, admin_client: TestClient, tmp_path: Path, by: str, corrected: bool
+    ) -> None:
+        """The person had entered the deposit by hand. After the import the
+        checking row is linked with that entry, and the nightly pass takes
+        the file's row in as well. The transfer is newer than the file's row,
+        but the cash in it is what the account held before: the file's row
+        was the second record, and the next run gives it back."""
+        path, request, day = self._setup(admin_client, tmp_path)
+        _hand_row(self.BROKERAGE, day, "12.35")
+        held = self._row(self.BROKERAGE)
+        assert _post(admin_client, IMPORT, path, request).status_code == 200
+        assert _cash(self.BROKERAGE, today()) == D("12.35")
+        if corrected:  # the entry's current row is now newer than the file's
+            fixed = admin_client.patch(f"/transactions/{held}", json={"payee": "Example Bank"})
+            assert fixed.status_code == 200, fixed.text
+            held = fixed.json()["id"]
+        other = self._other_side(day, "-12.35")
+        if by == "category":
+            body = {"category": f"[{self.BROKERAGE}]"}
+            linked = admin_client.patch(f"/transactions/{other}", json=body)
+        else:
+            body = {"outgoing_id": other, "incoming_id": held}
+            linked = admin_client.post("/matching/confirm-transfer", json=body)
+        assert linked.status_code == 200, linked.text
+        self._nightly()
+        assert self._row(self.BROKERAGE) == self._row(self.CHECKING)  # one transfer
+        assert _cash(self.BROKERAGE, today()) == 0
+        assert self._again(admin_client, path, request) == D("12.35")
+        assert _cash(self.BROKERAGE, today()) == D("12.35")
+
+    def test_a_row_entered_after_the_import_linked_into_the_same_transfer(
+        self, admin_client: TestClient, tmp_path: Path
+    ) -> None:
+        """The account did not have the cash before the import, so the file
+        brought it: the entry made later was the second record."""
+        path, request, day = self._setup(admin_client, tmp_path)
+        assert _post(admin_client, IMPORT, path, request).status_code == 200
+        file_row = self._row(self.BROKERAGE)
+        _hand_row(self.BROKERAGE, day, "12.35")
+        rows = admin_client.get("/transactions", params={"account": self.BROKERAGE}).json()
+        (entry,) = [
+            r["id"] for r in rows["items"] if r["date"] == day.isoformat() and r["id"] != file_row
+        ]
+        body = {"outgoing_id": self._other_side(day, "-12.35"), "incoming_id": entry}
+        linked = admin_client.post("/matching/confirm-transfer", json=body)
+        assert linked.status_code == 200, linked.text
+        self._nightly()
+        assert self._row(self.BROKERAGE) == self._row(self.CHECKING)
+        assert _cash(self.BROKERAGE, today()) == 0
+        assert self._again(admin_client, path, request) == 0
+        assert _cash(self.BROKERAGE, today()) == 0
+
+    @pytest.mark.parametrize("held", [False, True])
+    def test_a_transfer_whose_pending_side_posts(
+        self,
+        harness: Harness,
+        client: TestClient,
+        tmp_path: Path,
+        held: bool,
+    ) -> None:
+        """The other side is a bank's pending row that posts under another
+        identity. Linked after the import, the transfer is the file's cash.
+        Made a transfer to the brokerage before it (``held``), it is not, and
+        posting it moves the file's row on twice: to a clone, then into the
+        posted row's transfer."""
+        first_feed = today() - timedelta(days=3)
+        day = first_feed - timedelta(days=2)
+        noon = int(datetime.combine(day, time(12), UTC).timestamp())
+
+        def bank(**row: Any) -> None:
+            base = {"amount": "-12.35", "transacted_at": noon}
+            harness.use_payload(two_account_payload([{**base, **row}], []))
+
+        bank(id="p1", description="TRANSFER TO BROKERAGE ONE", posted=0, pending=True)
+        connection = harness.connect_and_map_both()
+        self._account(first_feed)
+        path, request = self._file(tmp_path, day), self._request(first_feed)
+        params = {"account": "assets.checking", "status": "pending"}
+        (pending,) = client.get("/transactions", params=params).json()["items"]
+        if held:
+            made = client.patch(
+                f"/transactions/{pending['id']}", json={"category": f"[{self.BROKERAGE}]"}
+            )
+            assert made.status_code == 200, made.text
+        before = _cash(self.BROKERAGE, today())
+        assert _post(client, IMPORT, path, request).status_code == 200
+        assert _cash(self.BROKERAGE, today()) == before
+        if held:
+            self._nightly()
+        else:
+            with db.get_sessionmaker()() as session:
+                (file_row,) = session.execute(
+                    select(Transaction.id)
+                    .join(Posting, Posting.transaction_id == Transaction.id)
+                    .join(Account, Account.id == Posting.account_id)
+                    .where(Account.path == self.BROKERAGE, Transaction.date == day)
+                ).scalars()
+            linked = client.post(
+                "/matching/confirm-transfer",
+                json={"outgoing_id": pending["id"], "incoming_id": str(file_row)},
+            )
+            assert linked.status_code == 200, linked.text
+        bank(id="z9", description="ACH BROKERAGE ONE 991", posted=noon + 86400)
+        harness.sync(connection)
+        (posted,) = client.get("/transactions", params={"account": "assets.checking"}).json()[
+            "items"
+        ]
+        assert posted["status"] == "posted" and posted["is_transfer"]
+        assert self._again(client, path, request) == (D("12.35") if held else 0)
+        assert _cash(self.BROKERAGE, today()) == before
+
+    def _with_an_earlier_versions_row(
+        self, client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> tuple[Path, dict[str, Any]]:
+        """A second run after the link, as before #1220: 12.35 too much."""
+        path, request, day = self._setup(client, tmp_path)
+        assert _post(client, IMPORT, path, request).status_code == 200
+        self._other_side(day, "-12.35")
+        self._nightly()
+        with monkeypatch.context() as patch:
+            patch.setattr(quicken_investments, "_linked_file_cash", lambda *_: D(0))
+            assert _post(client, IMPORT, path, request).status_code == 200
+        assert _cash(self.BROKERAGE, today()) == D("12.35")
+        return path, request
+
+    def _sync(self, monkeypatch: pytest.MonkeyPatch, days: int, cash: str) -> Decimal | None:
+        """The true-up of a sync ``days`` after the cutoff at which the
+        broker reports ``cash``: what it booked."""
+        day = date(_year() + 1, 1, 15) + timedelta(days=days)
+        target = trueup.Target(
+            balance_date=day, reported=D(cash), holdings_value=D(0), cash=D(cash)
+        )
+        with db.get_sessionmaker()() as session, monkeypatch.context() as patch:
+            patch.setattr(trueup, "target_cash", lambda *_, **__: target)
+            account = session.execute(
+                select(Account).where(Account.path == self.BROKERAGE)
+            ).scalar_one()
+            fetch = RawFetch(
+                content_hash=f"sync-{uuid.uuid4().hex}",
+                payload_enc=crypto.encrypt("{}"),
+                source="quicken",
+            )
+            session.add(fetch)
+            session.flush()
+            out = trueup.true_up(
+                session, account=account, sf_account={}, raw_fetch=fetch, stale_days=4
+            )
+            session.commit()
+            return out.amount
+
+    def _on(self, days: int) -> Decimal:
+        return _cash(self.BROKERAGE, date(_year() + 1, 1, 15) + timedelta(days=days))
+
+    def test_a_run_takes_back_the_row_an_earlier_version_added(
+        self, admin_client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        path, request = self._with_an_earlier_versions_row(admin_client, tmp_path, monkeypatch)
+        assert self._again(admin_client, path, request) == D("-12.35")
+        assert _cash(self.BROKERAGE, today()) == 0
+
+    def test_a_run_takes_it_back_after_a_sync_had_made_up_for_it(
+        self, admin_client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The days before the sync become right; from the sync on the cash
+        is off by the row until the next sync."""
+        path, request = self._with_an_earlier_versions_row(admin_client, tmp_path, monkeypatch)
+        assert self._sync(monkeypatch, 60, "0") == D("-12.35")
+        assert [self._on(n) for n in (0, 59, 60, 90)] == [D("12.35"), D("12.35"), 0, 0]
+        assert self._again(admin_client, path, request) == D("-12.35")
+        assert [self._on(n) for n in (0, 59, 60, 90)] == [0, 0, D("-12.35"), D("-12.35")]
+        assert self._sync(monkeypatch, 90, "0") == D("12.35")
+        assert [self._on(n) for n in (0, 59, 60, 89, 90)] == [0, 0, D("-12.35"), D("-12.35"), 0]
+        assert _cash(self.BROKERAGE, today()) == 0
+
+    def test_a_run_takes_it_back_beside_a_persons_own_offset(
+        self, admin_client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        path, request = self._with_an_earlier_versions_row(admin_client, tmp_path, monkeypatch)
+        _hand_row(self.BROKERAGE, date(_year() + 1, 1, 16), "-12.35")
+        assert _cash(self.BROKERAGE, today()) == 0
+        assert self._again(admin_client, path, request) == D("-12.35")
+        assert _cash(self.BROKERAGE, today()) == D("-12.35")
+
+    def test_a_sync_between_the_link_and_the_run_that_gives_cash_back(
+        self, admin_client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The account had the cash before the import. The sync after the
+        link makes up for what the link took out, and the run gives it back
+        as well: too much until the next sync."""
+        path, request, day = self._setup(admin_client, tmp_path)
+        row = self._other_side(day, "-12.35")
+        made = admin_client.patch(f"/transactions/{row}", json={"category": f"[{self.BROKERAGE}]"})
+        assert made.status_code == 200, made.text
+        assert _post(admin_client, IMPORT, path, request).status_code == 200
+        self._nightly()
+        assert _cash(self.BROKERAGE, today()) == 0
+        assert self._sync(monkeypatch, 60, "12.35") == D("12.35")
+        assert self._again(admin_client, path, request) == D("12.35")
+        assert [self._on(n) for n in (0, 59, 60)] == [D("12.35"), D("12.35"), D("24.70")]
+        assert self._sync(monkeypatch, 90, "12.35") == D("-12.35")
+        assert _cash(self.BROKERAGE, today()) == D("12.35")
 
 
 class TestOverridesReachInvestmentCash:

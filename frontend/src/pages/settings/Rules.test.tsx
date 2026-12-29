@@ -205,7 +205,7 @@ describe("Settings, Rules: grouped, transfer rules as sentences (decision 241)",
     expect(apiMock.POST).toHaveBeenCalledWith("/transactions/{tx_id}/unlink-transfer", {
       params: { path: { tx_id: "t-2" } },
     });
-    await user.click(within(rows[2]).getByRole("button", { name: "Unmerge" }));
+    await user.click(within(rows[2]).getByRole("button", { name: "Undo match" }));
     expect(apiMock.DELETE).toHaveBeenCalledWith("/merges/{merge_id}", { params: { path: { merge_id: "m-1" } } });
   });
 

@@ -1,6 +1,6 @@
 import type { ReactElement } from "react";
-import { render as rtlRender, screen } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { render as rtlRender, screen, waitFor } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { components } from "../../api/schema";
 import { pickedItem } from "../../agent-ui/Pickable";
 import { TooltipProvider } from "../../components/Tooltip";
@@ -16,6 +16,8 @@ const NAMES: Record<string, string> = {
   "expenses.utilities": "Utilities",
   "income.salary": "Salary",
   "expenses.travel": "Travel",
+  "expenses.auto.insurance": "Auto › Insurance",
+  "expenses.home.insurance": "Home › Insurance",
 };
 type StatusLine = ReturnType<typeof statusLine>;
 type Chart = components["schemas"]["BudgetChartOut"];
@@ -81,6 +83,8 @@ const salary = statusLine({
 
 const bar = (category: string) => document.querySelector<SVGGElement>(`[data-testid="budget-bar"][data-category="${category}"]`)!;
 const part = (category: string, which: string) => bar(category).querySelector(`[data-part="${which}"]`);
+
+afterEach(() => vi.unstubAllGlobals());
 
 describe("BudgetChart", () => {
   it("draws one bar per line with a summary for screen readers", () => {
@@ -150,6 +154,28 @@ describe("BudgetChart", () => {
     expect(part("income.salary", "actual")).toHaveAttribute("fill", "var(--color-primary)");
     expect(await hoverTip(bar("income.salary"))).toHaveTextContent("Salary: $5,200.00 received of $5,000.00");
     expect(screen.queryByText("Income")).not.toBeInTheDocument();
+  });
+
+  it("tells two bars whose categories share a name apart, on a narrow screen too (#1703)", async () => {
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        constructor(private readonly changed: (entries: { contentRect: { width: number } }[]) => void) {}
+        observe() {
+          this.changed([{ contentRect: { width: 160 } }]);
+        }
+        unobserve() {}
+        disconnect() {}
+      },
+    );
+    const lines = ["expenses.auto.insurance", "expenses.home.insurance"].map((category) =>
+      statusLine({ category, budget: "120.00", actual: "80.00", expected_to_date: null }),
+    );
+    render(<BudgetChart period="November 2026" chart={chartOf([{ label: "Spending", lines }])} />);
+    // The name is cut from its end, so the parent that tells the bars apart stays.
+    await waitFor(() => expect(bar("expenses.auto.insurance").querySelector("text")).toHaveTextContent("Auto › I…"));
+    expect(bar("expenses.home.insurance").querySelector("text")).toHaveTextContent("Home › I…");
+    expect(await hoverTip(bar("expenses.auto.insurance"))).toHaveTextContent("Auto › Insurance: $80.00 spent of $120.00");
   });
 
   it("draws nothing without lines", () => {

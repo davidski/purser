@@ -97,7 +97,7 @@ def attention_summary(
     cheap enough to read on every page. `counted` adds the problem types
     (late bills, reconciliation adjustments, bank sign changes, bank
     connections, rules to closed accounts) and the decide types (payment
-    variations, possible transfers, split entries to merge — the accounts
+    variations, possible transfers, split entries to match — the accounts
     with a combination the evidence supports, whose items `GET /merges`
     lists — uncategorized transactions dated within the window, a
     suggestion kind added later); recommendations and what was confirmed

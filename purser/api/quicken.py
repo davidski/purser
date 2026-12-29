@@ -149,8 +149,8 @@ class CutoffBlock(BaseModel):
 
 class CutoffChoice(BaseModel):
     """One candidate cutoff: the file's balance before it; `left_out`, the
-    rows from it to the first feed row that neither the import nor the feed
-    books; `overlap`, the rows from the first feed row up to it that the
+    rows from it to the first bank transaction that neither the import nor the feed
+    books; `overlap`, the rows from the first bank transaction up to it that the
     import books beside the feed's own."""
 
     cutoff: str
@@ -163,8 +163,8 @@ class CutoffChoice(BaseModel):
 
 class CutoffCheck(BaseModel):
     """For an account with a feed (#853): the file's balance on the day
-    before the first feed row and the ledger's on that day, before this
-    import. Equal, the first feed row's date (the suggested cutoff) leaves
+    before the first bank transaction and the ledger's on that day, before this
+    import. Equal, the first bank transaction's date (the suggested cutoff) leaves
     nothing out."""
 
     first_feed_date: str

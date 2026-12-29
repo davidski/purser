@@ -9,8 +9,8 @@ own draft type and its own apply:
 - ``schedule`` — a :class:`ScheduleDraft`; accept creates the schedule
   (active, materialized).
 - ``transfer_link`` (#271, decision 67) — retired by decision 241: a link
-  now creates its rule itself (``link_rules``); its rows stay as history,
-  and nothing files or accepts one.
+  now creates its rule itself (``link_rules``). Not in ``KINDS``: nothing
+  files one and no filter names it; its decided rows stay as history.
 - ``match`` (#246, decision 86) — a :class:`MatchDraft` MIRRORING an open
   match proposal (``matches.state = 'proposed'``). The ``matches`` row stays
   the source of truth: the ledger relies on a proposal holding its rows. The
@@ -103,7 +103,7 @@ from purser.models import (
 from purser.privacy import MINUS_SIGN
 
 KIND_SCHEDULE = "schedule"
-KIND_TRANSFER_LINK = "transfer_link"
+KIND_TRANSFER_LINK = "transfer_link"  # decided rows only (decision 241)
 KIND_MATCH = "match"
 KIND_TRANSFER_PAIR = "transfer_pair"
 KIND_SPLIT = "split"
@@ -112,7 +112,6 @@ KIND_SIGN_CHANGE = "sign_change"
 KIND_SPLIT_BACKING = "split_backing"
 KINDS = (
     KIND_SCHEDULE,
-    KIND_TRANSFER_LINK,
     KIND_MATCH,
     KIND_TRANSFER_PAIR,
     KIND_SPLIT,
@@ -276,7 +275,7 @@ class MatchDraft(BaseModel):
     amounts are each row's leg there; ``variance`` is posted - expected.
 
     Nothing is editable: the pair IS the suggestion — picking another bank
-    row is ``match``, not an edit. Versioned like :class:`ScheduleDraft`."""
+    transaction is ``match``, not an edit. Versioned like :class:`ScheduleDraft`."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -1452,24 +1451,24 @@ def record_sign_change(
 
 
 def _match_slot_prefix(expected: Transaction) -> str:
-    """Everything in a match fingerprint but the bank row. A schedule
-    instance is named by its SLOT — schedule and occurrence — because an
-    unmatch clone keeps the slot, so a rejection outlives the clone; any
-    other expected by its id."""
+    """Everything in a match fingerprint but the bank row, in terms the copy
+    of a released match keeps, so a rejection outlives the copy: a schedule
+    instance is named by its SLOT — schedule and occurrence — and any other
+    expected by its public id (``stable_id``, decision 472)."""
     if expected.schedule_id is not None and expected.occurrence_date is not None:
         return f"match:slot:{expected.schedule_id}:{expected.occurrence_date.isoformat()}:"
-    return f"match:tx:{expected.id}:"
+    return f"match:tx:{expected.stable_id}:"
 
 
 def match_fingerprint(expected: Transaction, posted_id: uuid.UUID) -> str:
     """Stable identity of a match card, in plain text (ids and a date): the
-    expected's slot (or id) plus the bank row. The same pair proposed again
+    expected's slot (or public id) plus the bank row. The same pair proposed again
     lands on the same row; the same pair rejected stays rejected."""
     return f"{_match_slot_prefix(expected)}{posted_id}"
 
 
 def rejected_bank_rows(session: Session, expected: Transaction) -> set[uuid.UUID]:
-    """The bank rows a person rejected for this expected's slot (or id): the
+    """The bank rows a person rejected for this expected's slot (or public id): the
     rejection memory the matcher's tiers honour (``matching._best_for_expected``)."""
     prefix = _match_slot_prefix(expected)
     fingerprints = session.execute(
@@ -2364,8 +2363,8 @@ def reject_transfer_pair(
     live = matching.live_transfer_pair(session, outgoing_id, incoming_id)
     if live is None:
         raise SuggestionError(
-            "these rows are not a transfer candidate: both must be live one-sided bank rows "
-            "of exactly opposite amounts on two accounts, at most "
+            "these rows are not a transfer candidate: both must be live one-sided bank "
+            "transactions of exactly opposite amounts on two accounts, at most "
             f"{core_matching.TRANSFER_WINDOW_MAX_DAYS} days apart"
         )
     pair, outgoing, incoming = live
@@ -2598,24 +2597,11 @@ def decide(
                 or line.backing_ids
             ):
                 raise SuggestionError("give one category for the whole transaction amount")
-            result_id = ledger_service.update_transaction(
-                session, tx_id=head, category_ref=line.target, token=token
-            ).id
             # Accepting the category is a person's decision even when the
             # match already assigned the same category.
-            audit.record(
-                session,
-                actor_token_id=token.id,
-                action="transaction.categorize",
-                entity_type="transaction",
-                entity_id=result_id,
-                after={
-                    "category": line.target,
-                    "provenance_only": True,
-                    "source": "person",
-                    "suggestion_id": str(row.id),
-                },
-            )
+            result_id = ledger_service.update_transaction(
+                session, tx_id=head, category_ref=line.target, token=token, via_suggestion=row.id
+            ).id
         else:
             result = splits.split_transaction(
                 session,
@@ -2641,13 +2627,13 @@ def decide(
     elif row.kind == KIND_SPLIT_BACKING and decision != "snooze":
         if decision == "edit_then_accept":
             raise SuggestionError(
-                "a split_backing suggestion has nothing to edit — to back the line with other"
-                " rows, re-split with backing_ids (split_transaction)"
+                "a split_backing suggestion has nothing to edit — to match the line to"
+                " other bank transactions, re-split with backing_ids (split_transaction)"
             )
         if decision == "reject" and reject_scope != "exact":
             raise SuggestionError(
                 "a split_backing suggestion is rejected exactly (reject_scope=exact): it names"
-                " one line and its rows"
+                " one line and its bank transactions"
             )
         if decision == "accept":
             from purser import (
@@ -2748,7 +2734,8 @@ def decide(
     elif row.kind == KIND_MATCH and decision != "snooze":
         if decision == "edit_then_accept":
             raise SuggestionError(
-                "a match suggestion has nothing to edit — use match to pick another row"
+                "a match suggestion has nothing to edit — use match to pick another bank "
+                "transaction"
             )
         if decision == "reject" and reject_scope != "exact":
             raise SuggestionError(
@@ -2776,11 +2763,6 @@ def decide(
             )
             row.status = STATUS_REJECTED
             row.reject_scope = "exact"
-    elif row.kind == KIND_TRANSFER_LINK and decision in ("accept", "edit_then_accept"):
-        raise SuggestionError(
-            "transfer_link suggestions are retired: a rule is made with the link itself "
-            "(create_rule on the link call)"
-        )
     elif decision in ("accept", "edit_then_accept"):
         if row.kind == KIND_TRADE_RULE:
             created, applied = _accept_trade_rule(
@@ -2856,7 +2838,7 @@ def _record_decision(
 # The kinds whose reject is decide's plain branch (status rejected, nothing
 # else touched): the kinds a Recommendations type holds, which reject_all
 # rejects together (#1192, decision 235).
-PLAIN_REJECT_KINDS = frozenset({KIND_SCHEDULE, KIND_SPLIT, KIND_TRANSFER_LINK, KIND_TRADE_RULE})
+PLAIN_REJECT_KINDS = frozenset({KIND_SCHEDULE, KIND_SPLIT, KIND_TRADE_RULE})
 
 
 def reject_all(session: Session, rows: Sequence[Suggestion], *, token: ApiToken) -> None:
@@ -2896,7 +2878,11 @@ def undo_match_decision(
     the matcher leaves it to the person. Refused when the rows moved on — the
     bank row matched elsewhere, the scheduled transaction settled — and for
     any other card or status. Write scope."""
-    from purser import matching, occurrences  # function-local: both import this module
+    from purser import (  # function-local: they import this module
+        matching,
+        occurrences,
+        transaction_identity,
+    )
 
     if not security.can_write(token.scopes):
         raise SuggestionError("undoing a decision requires write scope")
@@ -2922,16 +2908,19 @@ def undo_match_decision(
         expected = session.get(Transaction, draft.expected_id)
         if expected is None or session.get(Transaction, draft.posted_id) is None:
             raise SuggestionError("the transactions behind this card are gone; nothing to undo")
-        if expected.schedule_id is not None and expected.occurrence_date is not None:
-            # An undone match opened its slot again as a new row.
-            expected = (
-                occurrences.slot_holder(session, expected.schedule_id, expected.occurrence_date)
-                or expected
+        # A released match opened the entry again as a new row.
+        expected_id = expected.id
+        if expected.schedule_id is None:
+            expected_id = transaction_identity.resolve(session, expected.id, role="occurrence")
+        elif expected.occurrence_date is not None:
+            holder = occurrences.slot_holder(
+                session, expected.schedule_id, expected.occurrence_date
             )
+            expected_id = holder.id if holder is not None else expected.id
         posted_id = bank_lineage.current_rows(session, [draft.posted_id])[draft.posted_id]
         proposal = matching.propose_pair(
             session,
-            expected=matching._load_tx(session, expected.id),
+            expected=matching._load_tx(session, expected_id),
             posted=matching._load_tx(session, posted_id),
             reason="returned",
             actor_token_id=token.id,
@@ -2939,9 +2928,8 @@ def undo_match_decision(
         )
     else:
         raise SuggestionError(f"suggestion is {row.status}; only a decided card can be undone")
-    # The open card is this one for a schedule occurrence (its fingerprint
-    # names the slot, which the unmatch clone keeps); a one-off expected row
-    # gets a card of its own, since the clone is a new row.
+    # The open card is this one, unless the bank row was corrected since: its
+    # fingerprint names what the reopened entry keeps, and the bank row's id.
     reopened_for = session.get(Transaction, proposal.expected_id)
     assert reopened_for is not None
     open_row = session.execute(
@@ -3250,7 +3238,7 @@ def open_count(
 ) -> int:
     """Open, un-snoozed rows — all kinds (the inbox), or one ``kind``: the
     forecast and the subscription radar count only schedule suggestions,
-    since a transfer-link proposal changes no expected transaction."""
+    since the other kinds change no expected transaction."""
     _check_kind(kind)
     stmt = select(func.count(Suggestion.id)).where(
         Suggestion.status == STATUS_OPEN,
@@ -3330,9 +3318,9 @@ def headline(row: Suggestion, names: AccountNames, *, draft: dict[str, Any] | No
         rows = draft.get("rows") or []
         total = sum((Decimal(str(r.get("amount"))) for r in rows), Decimal(0))
         which = (
-            f"the {total.quantize(Decimal('0.01'))} row of {rows[0].get('date')}"
+            f"the {total.quantize(Decimal('0.01'))} transaction of {rows[0].get('date')}"
             if len(rows) == 1
-            else f"{len(rows)} rows of {rows[0].get('date') if rows else '?'}"
+            else f"{len(rows)} transactions of {rows[0].get('date') if rows else '?'}"
             f" ({total.quantize(Decimal('0.01'))} together)"
         )
         verb = "Matched" if draft.get("automatic") else "Match"
@@ -3349,7 +3337,8 @@ def headline(row: Suggestion, names: AccountNames, *, draft: dict[str, Any] | No
             else "like last time"
         )
         return (
-            f"Split the {row_amount} row of {draft.get('date')} on {names(draft.get('account'))}"
+            f"Split the {row_amount} transaction of {draft.get('date')} on "
+            f"{names(draft.get('account'))}"
             f" {how} ({len(draft.get('lines') or [])} lines)"
         )
     if row.kind == KIND_TRANSFER_PAIR:
@@ -3359,7 +3348,7 @@ def headline(row: Suggestion, names: AccountNames, *, draft: dict[str, Any] | No
             f"Link {moved} from {names(draft.get('from_account'))} ({draft.get('outgoing_date')})"
             f" to {names(draft.get('to_account'))} ({draft.get('incoming_date')}) as one transfer"
             + (
-                "; until it is decided, the recorded transfer and this bank row both count"
+                "; until it is decided, the recorded transfer and this bank transaction both count"
                 if joins
                 else ""
             )

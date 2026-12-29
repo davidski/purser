@@ -39,6 +39,7 @@ AmountBasisLiteral = Literal[
     "override",
     "statement",
     "statement_close",
+    "cycle_to_date",
     "cycle_projection",
     "statement_average",
     "same_cycle_last_year",
@@ -48,14 +49,19 @@ _BASIS_DESCRIPTION = (
     "rolling_avg_12, counterparty_balance = the card's current balance), override (a "
     "pinned instance: the amount is yours), statement (a recorded card statement, decision "
     "80), or a card payment sized from its statement cycle (decision 136): statement_close "
-    "(the statement has closed; what remains of it), cycle_projection (the next statement, "
+    "(the statement has closed; what remains of it), cycle_to_date (what is owed so far, "
+    "less closed statements still to be paid), cycle_projection (the next statement, "
     "projected to its close), statement_average or same_cycle_last_year (later payments)"
 )
-PaymentAmountLiteral = Literal["statement_balance", "minimum_due", "fixed", "current_balance"]
-LaterEstimateLiteral = Literal["statement_average", "same_cycle_last_year", "fixed"]
+PaymentAmountLiteral = Literal[
+    "statement_balance", "cycle_to_date", "minimum_due", "fixed", "current_balance"
+]
+LaterEstimateLiteral = Literal["statement_average", "same_cycle_last_year", "fixed", "none"]
 _PAYMENT_AMOUNT_DESCRIPTION = (
     "a payment to a credit card with a statement closing day (decision 136): how much is "
-    "paid — statement_balance (what the statement showed, less credits since), minimum_due "
+    "paid — statement_balance (what the statement showed, less credits since), "
+    "cycle_to_date (the same, but the next statement is what is owed so far, with no "
+    "projected spending, and nothing is planned while nothing is owed), minimum_due "
     "(a recorded statement's minimum; else the schedule's amount), fixed (the schedule's "
     "amount, never more than the statement) or current_balance (the card's balance now). "
     "Null: the estimate basis sizes every payment"
@@ -63,7 +69,8 @@ _PAYMENT_AMOUNT_DESCRIPTION = (
 _LATER_ESTIMATE_DESCRIPTION = (
     "with payment_amount: how payments after the next are estimated — statement_average "
     "(the average of the last later_window statements), same_cycle_last_year (the "
-    "statement a year earlier, else the average) or fixed (the schedule's amount)"
+    "statement a year earlier, else the average), fixed (the schedule's amount) or none "
+    "(not planned until their statement is the next one)"
 )
 AutopostLiteral = Literal["auto_post", "wait_for_match"]
 AmountMatchLiteral = Literal["exact", "within", "any"]
@@ -73,8 +80,8 @@ _AUTOPOST_DESCRIPTION = (
     "until you enter it or its bank transaction matches it"
 )
 _AMOUNT_MATCH_DESCRIPTION = (
-    "how far a bank row's amount may differ from an occurrence's for the match to be certain "
-    "(decisions 186, 197): exact = the same amount; within = at most within_amount or "
+    "how far a bank transaction's amount may differ from an occurrence's for the match to be "
+    "certain (decisions 186, 197): exact = the same amount; within = at most within_amount or "
     "within_percent of the scheduled amount; any = any amount. The bank's text must agree "
     "too, the dates be within match_days, and nothing else meet the same criteria. A certain "
     "match is automatic unless the household's auto_match is recommend; a differing "
@@ -85,26 +92,22 @@ _AMOUNT_MATCH_DESCRIPTION = (
 
 
 _PAYEE_MATCH_DESCRIPTION = (
-    "how a bank row agrees on who (decision 224): automatic = the schedule's payee as whole "
-    "words, or on a transfer without a payee the other account's name; equals = the one "
-    "text of payee_match_texts is the bank row's payee or its description; contains = any of "
-    "payee_match_texts is in either, as a run of whole words. "
-    "Both sides are compared normalized (case, accents and punctuation ignored). A bank row "
-    "that does not agree never matches on its own; at the scheduled amount and date it is "
-    "suggested. A merged transfer can match through the text of an original bank row"
+    "how a bank transaction agrees on who (decision 224): automatic = the schedule's payee as "
+    "whole words, or on a transfer without a payee the other account's name; equals = the one "
+    "text of payee_match_texts is the bank transaction's payee or its description; contains = any "
+    "of payee_match_texts is in either, as a run of whole words. "
+    "Both sides are compared normalized (case, accents and punctuation ignored). A bank "
+    "transaction that does not agree never matches on its own; at the scheduled amount and date it "
+    "is suggested. A linked transfer can match through the text of an original bank transaction"
 )
 _PAYEE_MATCH_TEXTS_DESCRIPTION = (
     "the bank's texts for payee_match: one for equals, 1 to "
     f"{service.PAYEE_MATCH_TEXTS_MAX} for contains, where any of them is enough; at most "
     f"{service.PAYEE_MATCH_TEXT_MAX} characters each"
 )
-_PAYEE_MATCH_TEXT_DESCRIPTION = (
-    "deprecated: send and read payee_match_texts. Accepted as a list of this one text, and "
-    "returned as the list's first text; not sent together with payee_match_texts"
-)
 
 _ON_DIFFERENCE_DESCRIPTION = (
-    "when a matched bank row's amount differs from the lines' total: line = add the "
+    "when a matched bank transaction's amount differs from the lines' total: line = add the "
     "difference to one line (difference_target, else the largest line in the row's "
     "direction), category = one extra line to the category difference_target names, ask = "
     "split nothing on its own and offer a split card with the difference placed as line would"
@@ -221,17 +224,12 @@ class ScheduleOut(BaseModel):
         default_factory=list,
         description=_PAYEE_MATCH_TEXTS_DESCRIPTION + "; empty for automatic",
     )
-    payee_match_text: str | None = Field(
-        default=None,
-        json_schema_extra={"deprecated": True},
-        description=_PAYEE_MATCH_TEXT_DESCRIPTION,
-    )
     source: str
     status: str
     ended_at: datetime | None
     lines: list[ScheduleLineOut] = Field(
         default_factory=list,
-        description="split lines (#1079): the bank row a matched occurrence is split into; "
+        description="split lines (#1079): the bank transaction a matched occurrence is split into; "
         "empty = none",
     )
     on_difference: Literal["line", "category", "ask"] = Field(
@@ -274,7 +272,6 @@ class ScheduleOut(BaseModel):
             match_days=s.match_days,
             payee_match=s.payee_match,
             payee_match_texts=[BankTextOut(**t) for t in s.payee_match_texts or ()],
-            payee_match_text=s.payee_match_texts[0]["text"] if s.payee_match_texts else None,
             source=s.source,
             status=s.status,
             ended_at=s.ended_at,
@@ -346,7 +343,7 @@ _ENDS_ON_DESCRIPTION = (
 )
 _LINES_DESCRIPTION = (
     "split lines (#1079, decision 189): two or more {category, amount, memo}, as "
-    "split_transaction's lines; a matched occurrence's posted bank row is split into them. "
+    "split_transaction's lines; a matched occurrence's posted bank transaction is split into them. "
     "On a fixed-amount schedule sent without amount, the amount becomes their total. "
     "[] clears them; a transfer schedule takes none"
 )
@@ -424,12 +421,6 @@ class ScheduleCreate(BaseModel):
     payee_match_texts: list[BankTextIn] | None = Field(
         default=None,
         description=_PAYEE_MATCH_TEXTS_DESCRIPTION + " (required with them)",
-    )
-    payee_match_text: str | None = Field(
-        default=None,
-        json_schema_extra={"deprecated": True},
-        max_length=service.PAYEE_MATCH_TEXT_MAX,
-        description=_PAYEE_MATCH_TEXT_DESCRIPTION,
     )
     note: str | None = Field(
         default=None,
@@ -517,18 +508,12 @@ class ScheduleUpdate(BaseModel):
         default=None,
         description=_PAYEE_MATCH_DESCRIPTION
         + ". automatic clears the texts. A change withdraws the schedule's open match "
-        "proposals whose bank row fails the rule and decides those occurrences again",
+        "proposals whose bank transaction fails the rule and decides those occurrences again",
     )
     payee_match_texts: list[BankTextIn] | None = Field(
         default=None,
         description=_PAYEE_MATCH_TEXTS_DESCRIPTION
         + "; sent alone it replaces the current rule's texts",
-    )
-    payee_match_text: str | None = Field(
-        default=None,
-        json_schema_extra={"deprecated": True},
-        max_length=service.PAYEE_MATCH_TEXT_MAX,
-        description=_PAYEE_MATCH_TEXT_DESCRIPTION,
     )
     add_payee_match_text: str | None = Field(
         default=None,
@@ -638,8 +623,8 @@ class ForecastCoverage(BaseModel):
     matches_pending: int = Field(
         default=0,
         description=(
-            "instances left out of the line as paid: an open match proposal names a live "
-            "bank row already in the opening balance (decision 76)"
+            "instances left out of the line as paid: the bank transaction of an open match "
+            "proposal's payment is already in the opening balance (decision 76)"
         ),
     )
     matches_pending_net: PlainDecimal | None = Field(
@@ -761,7 +746,6 @@ def create_schedule(
             match_days=body.match_days,
             payee_match=body.payee_match,
             payee_match_texts=_bank_texts(body.payee_match_texts),
-            payee_match_text=body.payee_match_text,
             once=body.once,
             ends_on=body.ends_on,
             lines=lines,
@@ -789,7 +773,6 @@ def create_schedule(
                     "[].memo",
                     "[].lines[].memo",
                     "[].payee_match_texts[].text",
-                    "[].payee_match_text",
                 ),
                 amount=("[].amount", "[].lines[].amount"),
             )
@@ -813,61 +796,6 @@ def list_schedules(
     if status_in:
         stmt = stmt.where(Schedule.status.in_(status_in))
     return [ScheduleOut.from_model(s) for s in session.execute(stmt).scalars()]
-
-
-class PayeeMatchPreviewRow(BaseModel):
-    payee: str | None = Field(description="the bank rows' payee")
-    description: str | None = Field(description="the bank rows' description")
-    last_date: date_value_type = Field(description="the newest of them")
-    count: int = Field(description="how many bank rows carry this payee and description")
-    matches: bool | None = Field(
-        description="whether the rule takes them; null for automatic or with no text"
-    )
-
-
-class PayeeMatchPreview(BaseModel):
-    """Recent bank descriptions on an account, and which of them a payee
-    rule takes (decision 224)."""
-
-    rows: list[PayeeMatchPreviewRow] = Field(
-        description="one per distinct payee and description, newest first, at most "
-        f"{service.PAYEE_PREVIEW_GROUPS}"
-    )
-    scanned: int = Field(
-        description=f"bank rows read: the account's last {service.PAYEE_PREVIEW_DAYS} days"
-    )
-    matched: int = Field(description="how many of them the rule takes; 0 when it gives no verdict")
-
-
-@router.get(
-    "/payee-match-preview",
-    deprecated=True,
-    dependencies=[disclose(Emits(payee=True, description=("rows[].description",)))],
-)
-@live(SCHEDULES, LEDGER)
-def payee_match_preview(
-    token: ReadToken,
-    session: DbSession,
-    account: Annotated[str, Query(description="account id or path")],
-    mode: Annotated[
-        PayeeMatchLiteral, Query(description="the rule to try: automatic | equals | contains")
-    ] = "automatic",
-    text: Annotated[
-        str | None,
-        Query(max_length=service.PAYEE_MATCH_TEXT_MAX, description="the rule's text"),
-    ] = None,
-) -> PayeeMatchPreview:
-    """What a schedule's payee rule would take (decision 224): the bank rows
-    on the account from the last 180 days, grouped by payee and description,
-    each marked with the rule's verdict. A read: nothing is stored, and the
-    rule need not exist yet. Deprecated: `POST /schedules/match-preview`
-    answers for a list of texts, the amount and the date too."""
-    try:
-        return PayeeMatchPreview(
-            **service.payee_match_preview(session, account_ref=account, mode=mode, text=text)
-        )
-    except LedgerError as exc:
-        raise _handle(exc) from exc
 
 
 class MatchPreviewRequest(BaseModel):
@@ -1018,7 +946,6 @@ def _detail(session: Session, schedule: Schedule) -> ScheduleDetail:
                     "memo",
                     "lines[].memo",
                     "payee_match_texts[].text",
-                    "payee_match_text",
                     "instances[].certainty.amount.note",
                     "instances[].certainty.date.note",
                     "matched_instances[].certainty.amount.note",
@@ -1103,7 +1030,6 @@ def update_schedule(
             match_days=body.match_days,
             payee_match=body.payee_match,
             payee_match_texts=_bank_texts(body.payee_match_texts),
-            payee_match_text=body.payee_match_text,
             add_payee_match_text=body.add_payee_match_text,
             once=body.once is True,
             ends_on=body.ends_on,

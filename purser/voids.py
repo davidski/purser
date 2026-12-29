@@ -304,7 +304,7 @@ def _posted_refusal(session: Session, tx: Transaction) -> str | None:
             "a transfer is not voided: "
             + transfers.posted_edit_refusal(session, tx)
             + " (unlink_transfer, or POST /transactions/{id}/unlink-transfer); then void the "
-            "bank row that should not count"
+            "bank transaction that should not count"
         )
     if tx.split_account_id is not None:
         return (
@@ -319,7 +319,7 @@ def _posted_refusal(session: Session, tx: Transaction) -> str | None:
         )
     if trueup.true_up_ids(session, [tx.id]):
         return (
-            "this row is Purser's balance true-up of a brokerage account, not a bank row; "
+            "this row is Purser's balance true-up of a brokerage account, not a bank transaction; "
             "Purser keeps it in step with the broker's balance at every sync, so a void would "
             "only be put back. Turn the account's balance true-up off to stop them"
         )
@@ -340,7 +340,7 @@ def _posted_refusal(session: Session, tx: Transaction) -> str | None:
             "(reverse_value_change, or POST /value-changes/{id}/reverse)"
         )
     if ledger.has_system_leg(tx.postings):
-        return "this row is one of Purser's own entries, not a bank row; it is not voided"
+        return "this row is one of Purser's own entries, not a bank transaction; it is not voided"
     # A reconciliation's adjustment is an entry like any other (#914,
     # decision 198): voided and restored the same way. Voiding it is how a
     # reconciliation is taken back (decision 215).
@@ -423,7 +423,7 @@ def _refuse_voided(session: Session, tx: Transaction) -> None:
     if tx.status == core.Status.VOID.value:
         if live_record(session, tx.id) is not None:
             raise LedgerError(f"transaction {tx.id} is already voided; restore it to undo that")
-        raise LedgerError(f"transaction {tx.id} is void lineage (merged, superseded or reversed)")
+        raise LedgerError(f"transaction {tx.id} is void lineage (linked, superseded or reversed)")
     record = live_record(session, tx.id)
     if record is not None:
         raise LedgerError(

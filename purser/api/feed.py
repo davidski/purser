@@ -11,7 +11,7 @@ from pydantic import BaseModel, Field
 
 from purser import networth
 from purser.admin import grants, security
-from purser.admin.auth import AdminToken, ReadToken, WriteToken, browser_only
+from purser.admin.auth import AdminToken, ReadToken, WriteToken, role_refused
 from purser.api.accounts import InvestmentKind
 from purser.api.disclosure import NOTHING, disclose
 from purser.crypto import EncryptionKeyMissing
@@ -804,7 +804,7 @@ def map_accounts(body: MapAccountsRequest, token: WriteToken, session: DbSession
 
     replacing = any(item.replace_feed for item in body.accounts or [])
     if replacing and security.is_admin(token.scopes) and not grants.has_role_access(session, token):
-        raise browser_only(session, token)
+        raise role_refused(session, token)
 
     try:
         if body.accounts is None:

@@ -10,7 +10,7 @@ from pydantic import BaseModel, ConfigDict, EmailStr, Field
 from sqlalchemy import func, or_, select, text
 
 from purser import appsettings, audit, crypto, network
-from purser.admin import grants, oauth, password, security, service, setup_code
+from purser.admin import disabling, grants, oauth, password, security, service, setup_code
 from purser.admin.auth import (
     SESSION_COOKIE,
     AdminSessionToken,
@@ -70,6 +70,11 @@ class UserOut(BaseModel):
     # null when they have none, and always on the caller's own row (#870).
     # Filled by GET /users only.
     password_reset_expires_at: datetime | None = None
+    # When an administrator disabled the person (#1711); null while enabled.
+    disabled_at: datetime | None = None
+    # The names of the person's live API tokens, which disabling them would
+    # end. Filled by GET /users only.
+    api_tokens: list[str] | None = None
 
     @classmethod
     def from_model(cls, u: User) -> Self:
@@ -82,6 +87,7 @@ class UserOut(BaseModel):
             has_oidc=u.oidc_subject is not None,
             oidc_issuer=u.oidc_issuer,
             created_at=u.created_at,
+            disabled_at=u.disabled_at,
         )
 
 
@@ -114,6 +120,23 @@ class UserCreated(UserOut):
         default=None,
         description="Where the person enters their email, the code and a password of their "
         "choice. Null with `sso_only`.",
+    )
+
+
+class UserEnabled(UserOut):
+    reset_code: str | None = Field(
+        default=None,
+        description="The one-time code the person chooses a new password with, shown only in "
+        "this response. Give it to them with `reset_url`; Purser keeps only a digest of it. "
+        "Null for someone who signs in only through SSO.",
+    )
+    expires_at: datetime | None = Field(
+        default=None, description="When the code lapses. Null when there is no code."
+    )
+    reset_url: str | None = Field(
+        default=None,
+        description="Where the person enters their email, the code and a password of their "
+        "choice. Null when there is no code.",
     )
 
 
@@ -622,12 +645,21 @@ def acknowledge_encryption_key(token: AdminToken, session: DbSession) -> dict[st
 @auth_router.get("/me")
 @live(TOKENS, SETTINGS)
 def me(token: CurrentToken, session: DbSession) -> dict[str, object]:
+    """Who the credential belongs to and what it may do.
+
+    `role_access` says whether this credential may use the person's role.
+    It is `false` only for an app's sign-in that was made without that
+    approval: every administrator route, and a password change, then answers
+    `403` `browser_sign_in_required`, whatever `user.role` and `scopes` say, until
+    the person signs in again on that device and allows it. It is `true` for a
+    browser's sign-in and for an API token, which its `scopes` alone limit."""
     user = session.get(User, token.user_id)
     assert user is not None
     return {
         "user": UserOut.from_model(user),
         "token_name": token.name,
         "scopes": token.scopes,
+        "role_access": grants.has_role_access(session, token),
         "redacted_reads": security.withholds_external_ids(token.kind, token.scopes),
         # A copy started inert (#813, decision 200): the web app's banner.
         "inert": get_settings().inert,
@@ -700,6 +732,9 @@ def oidc_callback(
             device_name=_device(request),
         )
     except service.OidcLoginError as exc:
+        if isinstance(exc, service.OidcAccountDisabled):
+            ip = request.client.host if request.client else None
+            service.record_refused_login(session, email=email, ip=ip, sso_disabled=True)
         session.commit()  # a refused relink leaves its audit row (#429, D2)
         raise HTTPException(status.HTTP_403_FORBIDDEN, str(exc)) from exc
     session.commit()
@@ -728,17 +763,30 @@ def list_users(token: AdminToken, session: DbSession) -> list[UserOut]:
     whose code was issued before #1556, may be signing in without it. It is
     null once they have used a code, and always null on the caller's own row
     (DESIGN decision 164): an administrator issues no code for themselves, so
-    there is nothing for them to act on."""
+    there is nothing for them to act on. `disabled_at` is set for a disabled
+    person, and `api_tokens` names the API tokens each person has, which
+    disabling them ends."""
     users = session.execute(select(User).order_by(User.created_at)).scalars()
     pending = password.unused_resets(session)
+    tokens: dict[uuid.UUID, list[str]] = {}
+    for t in disabling.live_api_tokens(session):
+        tokens.setdefault(t.user_id, []).append(t.name)
     out = []
     for u in users:
         row = UserOut.from_model(u)
         if u.id != token.user_id:
             row.password_reset_expires_at = pending.get(u.id)
+        row.api_tokens = tokens.get(u.id, [])
         out.append(row)
     return out
 
+
+_CALLER_DISABLED: dict[int | str, dict[str, Any]] = {
+    status.HTTP_401_UNAUTHORIZED: {
+        "description": "Not signed in, or this sign-in ended while the request waited "
+        "(another administrator disabled the caller). Nothing was changed."
+    }
+}
 
 ADMIN_NEEDS_SESSION = (
     "making someone an administrator needs an administrator's own sign-in; "
@@ -750,6 +798,7 @@ ADMIN_NEEDS_SESSION = (
     "",
     status_code=status.HTTP_201_CREATED,
     responses={
+        **_CALLER_DISABLED,
         status.HTTP_403_FORBIDDEN: {
             "description": "Not admin scope, or an API token asked for `role: admin` "
             "(only an administrator's own sign-in makes someone an administrator)."
@@ -784,6 +833,7 @@ def create_user(body: UserCreate, admin: AdminToken, session: DbSession) -> User
     if service.find_user_by_email(session, body.email) is not None:
         raise HTTPException(status.HTTP_409_CONFLICT, "email already exists")
     if body.sso_only:
+        service.lock_people(session, caller=admin)
         user = service.create_user(
             session,
             email=body.email,
@@ -799,7 +849,7 @@ def create_user(body: UserCreate, admin: AdminToken, session: DbSession) -> User
         email=body.email,
         display_name=body.display_name,
         role=body.role,
-        actor_token_id=admin.id,
+        caller=admin,
     )
     session.commit()
     created = UserCreated.from_model(user)
@@ -809,7 +859,7 @@ def create_user(body: UserCreate, admin: AdminToken, session: DbSession) -> User
     return created
 
 
-@users_router.delete("/{user_id}/oidc")
+@users_router.delete("/{user_id}/oidc", responses=_CALLER_DISABLED)
 def unlink_user_oidc(user_id: uuid.UUID, admin: AdminToken, session: DbSession) -> UserOut:
     """Remove a user's SSO link (admin scope; audited as `user.unlink_oidc`).
 
@@ -822,7 +872,7 @@ def unlink_user_oidc(user_id: uuid.UUID, admin: AdminToken, session: DbSession) 
     if user is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "user not found")
     try:
-        service.unlink_oidc(session, user=user, actor_token_id=admin.id)
+        service.unlink_oidc(session, user=user, caller=admin)
     except service.IdentityError as exc:
         raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
     session.commit()
@@ -830,6 +880,7 @@ def unlink_user_oidc(user_id: uuid.UUID, admin: AdminToken, session: DbSession) 
 
 
 _ISSUE_RESET_RESPONSES: dict[int | str, dict[str, Any]] = {
+    **_CALLER_DISABLED,
     status.HTTP_403_FORBIDDEN: {
         "description": "Not an administrator's own sign-in (an API token is refused "
         "whatever its scopes)."
@@ -837,8 +888,9 @@ _ISSUE_RESET_RESPONSES: dict[int | str, dict[str, Any]] = {
     status.HTTP_404_NOT_FOUND: {"description": "No such user."},
     status.HTTP_409_CONFLICT: {
         "description": "The user signs in only through SSO, or is the caller (who uses "
-        "`POST /auth/password` instead), or a code `purser reset-password` issued is "
-        "outstanding for the user (only the host replaces it)."
+        "`POST /auth/password` instead), or is disabled (enabling them issues a code), or a "
+        "code `purser reset-password` issued is outstanding for the user (only the host "
+        "replaces it)."
     },
 }
 
@@ -868,7 +920,7 @@ def issue_password_reset(
     if user.id == admin.user_id:
         raise HTTPException(status.HTTP_409_CONFLICT, password.OWN_ACCOUNT)
     try:
-        issued = password.issue_reset(session, user=user, via="admin", actor_token_id=admin.id)
+        issued = password.issue_reset(session, user=user, caller=admin)
     except password.PasswordError as exc:
         raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
     session.commit()
@@ -878,6 +930,78 @@ def issue_password_reset(
         reset_url=network.reset_page_url(get_settings().public_url),
         sessions_ended=issued.sessions_ended,
     )
+
+
+_NEEDS_ADMIN_SESSION: dict[int | str, dict[str, Any]] = {
+    **_CALLER_DISABLED,
+    status.HTTP_403_FORBIDDEN: _ISSUE_RESET_RESPONSES[status.HTTP_403_FORBIDDEN],
+    status.HTTP_404_NOT_FOUND: _ISSUE_RESET_RESPONSES[status.HTTP_404_NOT_FOUND],
+}
+
+
+@users_router.post(
+    "/{user_id}/disable",
+    responses={
+        **_NEEDS_ADMIN_SESSION,
+        status.HTTP_409_CONFLICT: {"description": "The user is the caller."},
+    },
+)
+def disable_user(user_id: uuid.UUID, admin: AdminSessionToken, session: DbSession) -> UserOut:
+    """Disable another user (an administrator's own sign-in only; audited as
+    `user.disable`, with one `token.revoke` per API token).
+
+    They are signed out everywhere at once and cannot get in while they are
+    disabled: not with a password, single sign-on, a one-time code or an API
+    token. Their API tokens are revoked for good, so the agents and scripts
+    that use them stop; `GET /users` names them. An agent that uses a token
+    another administrator made keeps working, and so do admin webhooks.
+    Everything the person entered stays, with their name on it. There is no
+    delete.
+
+    Disabling someone who is disabled already changes nothing and answers
+    with them as they are."""
+    if session.get(User, user_id) is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "user not found")
+    try:
+        user = disabling.disable(session, user_id=user_id, caller=admin)
+    except disabling.DisablingError as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
+    session.commit()
+    return UserOut.from_model(user)
+
+
+@users_router.post(
+    "/{user_id}/enable",
+    responses={
+        **_NEEDS_ADMIN_SESSION,
+        status.HTTP_409_CONFLICT: {
+            "description": "The user is not disabled, or a code `purser reset-password` issued "
+            "is outstanding for them (only the host enables them until it lapses)."
+        },
+    },
+)
+def enable_user(user_id: uuid.UUID, admin: AdminSessionToken, session: DbSession) -> UserEnabled:
+    """Let a disabled user sign in again (an administrator's own sign-in only;
+    audited as `user.enable`).
+
+    Nothing they had comes back: not their password, their sign-ins or their
+    API tokens. For an account with a password the response carries a one-time
+    code (`reset_code`, in this response only) that works once, for 24 hours,
+    at `reset_url`, where they choose a new one. Someone who signs in only
+    through SSO needs no code and gets none."""
+    if session.get(User, user_id) is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "user not found")
+    try:
+        user, issued = disabling.enable(session, user_id=user_id, caller=admin)
+    except disabling.DisablingError as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
+    session.commit()
+    enabled = UserEnabled.from_model(user)
+    if issued is not None:
+        enabled.reset_code = issued.code
+        enabled.expires_at = issued.expires_at
+        enabled.reset_url = network.reset_page_url(get_settings().public_url)
+    return enabled
 
 
 # --------------------------------------------------------------------------
@@ -955,6 +1079,8 @@ def revoke_token(token_id: uuid.UUID, token: CurrentToken, session: DbSession) -
     row = session.get(ApiToken, token_id)
     if row is None or not service.may_manage_token(session, token, row):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "token not found")
+    if row.user_id != token.user_id:
+        service.lock_people(session, caller=token)
     service.revoke_token(session, token=row, actor_token_id=token.id)
     session.commit()
     return {"status": "revoked"}

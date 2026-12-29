@@ -187,7 +187,7 @@ def run(account_ref: str | None, *, execute: bool) -> None:
             raise typer.Exit(1) from exc
         for line in result["accounts"]:
             typer.echo(
-                f"{line['path']}: {line['rows']} feed rows, {line['changed']} to change"
+                f"{line['path']}: {line['rows']} bank transactions, {line['changed']} to change"
                 + (
                     f", {line['unread']} whose fetch no longer names the account"
                     if line["unread"]
@@ -200,4 +200,4 @@ def run(account_ref: str | None, *, execute: bool) -> None:
             typer.echo("\nDry run — nothing changed. Re-run with --yes to execute.")
             return
         session.commit()
-        typer.echo(f"Changed {result['changed']} of {result['rows']} feed rows.")
+        typer.echo(f"Changed {result['changed']} of {result['rows']} bank transactions.")

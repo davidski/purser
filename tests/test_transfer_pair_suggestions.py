@@ -170,6 +170,16 @@ def _paid_before(client: TestClient, engine: Engine, *, like: str) -> None:
     assert resp.status_code == 200, resp.text
 
 
+def _undo_and_delete(client: TestClient, match_id: str) -> None:
+    """The bank row is free again. The bill goes too: after the undo the row
+    is not its payment (decision 472), so it could be a transfer's side
+    itself, and get a card of its own."""
+    undone = client.post(f"/matching/{match_id}/unmatch")
+    assert undone.status_code == 200, undone.text
+    voided = client.post(f"/transactions/{undone.json()['recreated_expected_id']}/void")
+    assert voided.status_code == 200, voided.text
+
+
 def _only_card(client: TestClient) -> dict[str, Any]:
     (card,) = _cards(client)
     return card
@@ -392,7 +402,7 @@ class TestTheCard:
         # The pattern repeats (the earlier pair), as a register confirm says;
         # no rule card is filed (decision 241).
         assert body["transfer"]["repeats"] is True
-        assert client.get("/suggestions", params={"kind": "transfer_link"}).json() == []
+        assert client.get("/suggestions").json() == []
         # The earlier pair's confirm and this one.
         assert len(_event_keys(migrated_engine, "transfer.confirmed")) == 2
         # One decision, one audit row: the merge's hook skipped the card being decided.
@@ -511,8 +521,8 @@ class TestTheCard:
         withdrawn = _audit(client, "suggestion.withdraw")
         assert [w["before_after"]["after"]["reason"] for w in withdrawn] == ["no_longer_candidate"]
 
-        # Unmatched, the row is free again: the same card opens once more.
-        assert client.post(f"/matching/{matched.json()['id']}/unmatch").status_code == 200
+        # The row is free again: the same card opens once more.
+        _undo_and_delete(client, matched.json()["id"])
         assert _pass()["transfer_pair_cards_created"] == 1
         reopened = _only_card(client)
         assert (reopened["id"], reopened["status"], reopened["seen_count"]) == (
@@ -521,6 +531,28 @@ class TestTheCard:
             2,
         )
         assert len(_event_keys(migrated_engine, "transfer.candidate")) == 1
+
+    def test_an_undone_bill_gets_a_transfer_card_of_its_own(
+        self, seeded: dict[str, str], client: TestClient, migrated_engine: Engine
+    ) -> None:
+        """After the undo the bank row is not the bill's payment, so the bill
+        can be the transfer's outgoing side too, as after a rejection. The
+        card of the two bank rows is the one it was, and a second one asks
+        about the bill."""
+        out_id, in_id = _pair(client, migrated_engine, "250.00", 3, 2)
+        _pass()
+        card = _only_card(client)
+        bill_id = _bill_without_category(client, "-250.00", _ago(3))
+        matched = client.post("/matching/match", json={"expected_id": bill_id, "posted_id": out_id})
+        assert matched.status_code == 200, matched.text
+        _pass()
+
+        assert client.post(f"/matching/{matched.json()['id']}/unmatch").status_code == 200
+        assert _pass()["transfer_pair_cards_created"] == 2
+        cards = {c["draft"]["outgoing_id"]: c for c in _cards(client, "open")}
+        assert cards.keys() == {out_id, bill_id}
+        assert cards[out_id]["id"] == card["id"]
+        assert {c["draft"]["incoming_id"] for c in cards.values()} == {in_id}
 
     def test_a_reopened_card_keeps_its_snooze(
         self, seeded: dict[str, str], client: TestClient, migrated_engine: Engine
@@ -539,7 +571,7 @@ class TestTheCard:
         assert matched.status_code == 200, matched.text
         assert _pass()["transfer_pair_cards_withdrawn"] == 1
 
-        assert client.post(f"/matching/{matched.json()['id']}/unmatch").status_code == 200
+        _undo_and_delete(client, matched.json()["id"])
         assert _pass()["transfer_pair_cards_created"] == 1
 
         reopened = _only_card(client)

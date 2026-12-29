@@ -26,6 +26,17 @@ describe("Settings, Security: labelled fields (#538)", () => {
     );
   });
 
+  it("says who can still log in when a single sign-on setting is wrong (#1690)", async () => {
+    mockApi({ "GET /config": ok(CONFIG) });
+    renderWithProviders(<Security />);
+    const help = await screen.findByText(/^Log in via an OpenID Provider/);
+    expect(help).toHaveTextContent(
+      "Logging in with a password keeps working whatever is set here. " +
+        "People who log in only through single sign-on cannot log in while a setting here is wrong or missing.",
+    );
+    expect(help).not.toHaveTextContent("lock you out");
+  });
+
   it("saves session lifetimes with their own Save", async () => {
     mockApi({ "GET /config": ok(CONFIG), "PUT /config": ok(CONFIG) });
     const { user } = renderWithProviders(<Security />);

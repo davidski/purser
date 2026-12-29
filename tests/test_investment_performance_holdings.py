@@ -10,12 +10,15 @@ Synthetic data; money as Decimal.
 """
 
 from decimal import Decimal
+from itertools import product
+from typing import Any
 
 import pytest
 from hypothesis import HealthCheck, example, given, settings
 from hypothesis import strategies as st
 from sqlalchemy.orm import Session
 
+from purser.core import performance as perf
 from purser.investments import performance as figures_of
 from purser.ledger import LedgerError
 from tests.test_performance_flows import _account, _ago, _close, _event, _position, _transfer
@@ -44,6 +47,19 @@ OPS = st.lists(
 # cash (review of the #1344 fix).
 @example(
     ops=[("buy_cash", 10, 0, 1, 2, 0), ("sell_cash", 1, 0, 1, 1, 2), ("shares_out", 1, 0, 1, 1, 0)]
+)
+# Bought and sold out on one day, before the holding is first held overnight
+# and after it was sold out (#1762).
+@example(
+    ops=[("buy_cash", 2, 0, 1, 1, 0), ("sell_cash", 2, 0, 1, 1, 1), ("buy_cash", 1, 0, 1, 1, 0)]
+)
+@example(
+    ops=[
+        ("buy_cash", 4, 0, 1, 1, 0),
+        ("sell_cash", 3, 0, 1, 1, 0),
+        ("buy_cash", 1, 0, 1, 1, 0),
+        ("sell_cash", 1, 0, 1, 1, 1),
+    ]
 )
 def test_at_constant_prices_a_holding_gains_minus_its_fees(
     clean_db: None, db_session: Session, ops: list[tuple[str, int, int, int, int, int]]
@@ -263,3 +279,148 @@ def test_shares_leaving_on_a_sell_out_day_count_at_the_projections_close(
     assert (result.figures.gain, result.figures.added) == (D(-2), D(-10))
     rows = {r.key: r for r in result.rows}
     assert rows["QSO"].gain == D(-2)
+
+
+def _agrees(own: figures_of.Result, row: figures_of.Row) -> None:
+    """A holding's own page states the dollars of its row (#1762), in its
+    tile and in its figures and steps alike."""
+    assert own.holding is not None and own.figures is not None
+    fig, paid = own.figures, own.holding.paid_out or D(0)
+    assert own.holding.gain_on_it == row.gain
+    assert own.holding.money_added == row.money_added + row.joined
+    assert own.holding.paid_out == row.paid_out
+    assert fig.end_value == row.end_value
+    assert fig.gain + paid == row.gain
+    # A holding bought in the period opens on what its first day put in, so
+    # there the start and the money added are compared together.
+    if row.start_value:
+        assert fig.start_value == row.start_value
+        assert fig.flows == row.money_added + row.joined
+    assert fig.start_value + fig.flows == row.start_value + row.money_added + row.joined
+    assert fig.market_gain + paid == row.gain
+    assert fig.end_value - fig.start_value - fig.flows == fig.gain
+    assert fig.market_gain == fig.gain - fig.income - fig.fees
+    amounts = {s.kind: s.amount for s in own.steps}
+    assert amounts.pop("end") == sum(amounts.values())
+    assert amounts["start"] == fig.start_value and amounts["added"] == fig.flows
+    assert amounts["market"] == fig.market_gain  # whole cents in, whole cents out
+
+
+def _keeps_what_agreed(own: figures_of.Result, row: figures_of.Row) -> None:
+    """The period's dollars change a page only where its own days disagree
+    with the row: a page they already explain keeps every figure."""
+    assert own.daily is not None and own.figures is not None
+    days = perf.figures(own.daily)
+    put = row.start_value + row.money_added + row.joined
+    if (days.end_value, days.start_value + days.flows) == (row.end_value, put):
+        assert own.figures == days
+
+
+TRADES = st.lists(
+    st.tuples(
+        st.integers(min_value=0, max_value=4),  # days ago: few, so days collide
+        st.integers(min_value=0, max_value=1),  # which account
+        st.booleans(),  # bought and sold out the same day, or one trade
+        st.sampled_from([1, 2, -1, -2]),  # shares bought (+) or sold (-)
+        st.sampled_from(["9", "10", "12.5"]),  # the buy's price, or the trade's
+        st.sampled_from(["8", "10", "15"]),  # the same day's sale
+        st.integers(min_value=0, max_value=1),  # fees in dollars
+    ),
+    min_size=1,
+    max_size=6,
+)
+
+
+@settings(
+    max_examples=25, deadline=None, suppress_health_check=[HealthCheck.function_scoped_fixture]
+)
+@given(
+    trades=TRADES,
+    closes=st.lists(st.sampled_from(["9", "10", "11"]), min_size=5, max_size=5),
+    held=st.tuples(st.sampled_from([0, 3]), st.sampled_from([0, 3])),
+)
+# Held when the period opens, more bought in it at a higher close, and
+# another account joining in it with shares of its own.
+@example(trades=[(1, 0, False, 1, "12.5", "10", 0)], closes=["11"] * 5, held=(3, 3))
+# The issue's smallest case: 10.00 in, 9.00 out, and one share kept.
+@example(
+    trades=[(2, 0, True, 1, "10", "10", 1), (1, 0, False, 1, "10", "10", 0)],
+    closes=["10"] * 5,
+    held=(0, 0),
+)
+# Its larger one, the day trade in another account than the shares kept.
+@example(
+    trades=[(2, 1, True, 2, "10", "15", 0), (1, 0, False, 1, "10", "10", 0)],
+    closes=["10"] * 5,
+    held=(0, 0),
+)
+# Bought today, under the close.
+@example(trades=[(0, 0, False, 1, "9", "10", 0)], closes=["10"] * 5, held=(0, 0))
+def test_a_holdings_page_states_its_rows_dollars(
+    clean_db: None,
+    db_session: Session,
+    trades: list[tuple[int, int, bool, int, str, str, int]],
+    closes: list[str],
+    held: tuple[int, int],
+) -> None:
+    """Any trades, a day's shares all bought and sold included, at prices off
+    the close while the close moves, on shares held before the period or not:
+    the page, the row and the line agree, whether the period opens before the
+    shares arrive, after, or between the trades. The second account joins
+    tracking later than the first, on the day its shares arrive."""
+    from tests.conftest import reset_db
+    from tests.test_performance_flows import _flat
+
+    session = db_session
+    session.rollback()
+    reset_db(session.get_bind())
+    checking = _account(session, "Checking", "checking")
+    _flat(session, checking, "income.salary", "100000", _ago(30))
+    _close(session, "QHD", "10", _ago(25))
+    for n, close in enumerate(closes):
+        _close(session, "QHD", close, _ago(n))
+    accounts = [_account(session, "A"), _account(session, "B")]
+    positions = []
+    for account, shares, funded, arrived in zip(accounts, held, (20, 6), (15, 6), strict=True):
+        _transfer(session, checking, account, "20000", _ago(funded))
+        positions.append(_position(session, account, "QHD", str(shares), _ago(arrived)))
+
+    def trade(which: int, shares: int, on: int, price: str, fee: int) -> None:
+        cash = {"funded_from": "cash"} if shares > 0 else {"proceeds_to": "cash"}
+        try:
+            with session.begin_nested():
+                _event(
+                    session,
+                    positions[which],
+                    "buy" if shares > 0 else "sell",
+                    str(abs(shares)),
+                    _ago(on),
+                    price=D(price),
+                    fees=D(fee) if fee else None,
+                    **cash,
+                )
+        except LedgerError:
+            pass  # more shares than held: never recorded
+
+    for on, which, day_trade, shares, price, sold_at, fee in sorted(trades, key=lambda t: -t[0]):
+        trade(which, abs(shares) if day_trade else shares, on, price, 0 if day_trade else fee)
+        if day_trade:
+            trade(which, -abs(shares), on, sold_at, fee)
+    session.commit()
+
+    for account, start in product((accounts[0], accounts[1], None), (None, _ago(10), _ago(2))):
+        scope: dict[str, Any] = {"period": "1y"} if start is None else {"start": start}
+        if account is not None:
+            scope["account_id"] = account.id
+        result = figures_of.compute(session, benchmarks=[], breakdown="holding", **scope)
+        row = next((r for r in result.rows if r.key == "QHD"), None)
+        if row is None:
+            continue
+        own = figures_of.compute(session, benchmarks=[], symbol="QHD", **scope)
+        _agrees(own, row)
+        _keeps_what_agreed(own, row)
+        if start is None:
+            mine = [account] if account is not None else accounts
+            lines = figures_of.HoldingPerformance(session, mine, period="1y")
+            line = lines.across("QHD", [a.id for a in mine])
+            assert line is not None and line.gain == row.gain

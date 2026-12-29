@@ -5,11 +5,13 @@
  * alone (guardrail 9). */
 
 import type { WidgetHost } from "../lib/host";
-import { clear, h, icon, money, moneySign, negateMoney, pathLabel, shortDate } from "../lib/kit";
+import { clear, h, icon, money, moneySign, negateMoney, shortDate } from "../lib/kit";
 
 /** One active-budget line that went over or is projected to (#706). */
 export interface DigestBudgetLine {
   category: string;
+  /** The category's name, unlike the other lines' here (decision 467). */
+  name: string;
   period: string;
   level: "over" | "projected_over";
   budget: string;
@@ -114,7 +116,7 @@ export function render(data: WhatsNewResult, host: WidgetHost): void {
       const over = item.level === "over";
       lines.push(
         line(over ? "alert" : "clock", `var(--text-${over ? "danger" : "warning"})`, [
-          `${pathLabel(item.category)} ${over ? "over budget" : "projected over budget"} · ` +
+          `${item.name} ${over ? "over budget" : "projected over budget"} · ` +
             `${money(item.overage, { cents: true })} over ${money(item.budget, { cents: true })} for ${item.period}`,
         ]),
       );

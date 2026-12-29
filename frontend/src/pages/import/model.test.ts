@@ -13,8 +13,10 @@ import {
   formatBytes,
   nothingNew,
   rowsToImport,
+  sendTo,
   startingRequest,
   toSend,
+  withSuggestedOptions,
   type FileCategory,
   type Preview,
   type Request,
@@ -52,6 +54,40 @@ describe("detectKind", () => {
     expect(detectKind("activity.csv", "!Type:Bank")).toBe("csv");
     expect(detectKind("download", "!Type:Bank\n")).toBe("qif");
     expect(detectKind("download", "Date,Payee,Amount\n")).toBe("csv");
+  });
+});
+
+describe("a file account sent somewhere else (#1700)", () => {
+  const two = request({
+    account_map: { Checking: "assets.checking", Card: "liabilities.card" },
+    account_options: { Checking: { cutoff: "2026-03-03" }, Card: { cutoff: null, invert: true } },
+  });
+  const suggesting = (account_options: Request["account_options"]): Preview => ({
+    ...previewResponse([]),
+    suggested_request: { account_map: {}, category_map: {}, account_options },
+  });
+
+  it("drops that account's options only, and takes only that account's suggestion", () => {
+    const moved = sendTo(two, "Checking", "assets.savings", false);
+    expect(moved.account_map).toEqual({ Checking: "assets.savings", Card: "liabilities.card" });
+    expect(moved.account_options).toEqual({ Card: { cutoff: null, invert: true } });
+    const next = withSuggestedOptions(
+      moved,
+      suggesting({ Checking: { cutoff: "2026-05-01", invert: false }, Card: { cutoff: "2026-01-01", invert: false } }),
+    );
+    expect(next.account_options).toEqual({ Card: { cutoff: null, invert: true }, Checking: { cutoff: "2026-05-01" } });
+  });
+
+  it("is the same request when nothing more is suggested", () => {
+    expect(withSuggestedOptions(two, suggesting({ Checking: { cutoff: "2026-01-01" } }))).toBe(two);
+  });
+
+  it("no target yet: the account leaves the map", () => {
+    expect(sendTo(two, "Card", undefined, false).account_map).toEqual({ Checking: "assets.checking" });
+  });
+
+  it("a Quicken account keeps its options: its own rule for old uncleared rows is among them", () => {
+    expect(sendTo(two, "Checking", "assets.savings", true).account_options).toEqual(two.account_options);
   });
 });
 

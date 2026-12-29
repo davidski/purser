@@ -34,8 +34,8 @@ class ResolutionOut(BaseModel):
 
     kind: ResolutionKind = Field(
         description=(
-            "matched: a bank row matched it · posted: it was recorded as paid (or counts as "
-            "pending) · skipped: an occurrence of a series was skipped · cancelled: a one-time "
+            "matched: a bank transaction matched it · posted: it was recorded as paid (or counts "
+            "as pending) · skipped: an occurrence of a series was skipped · cancelled: a one-time "
             "payment was cancelled or a hand entry deleted · removed: its schedule changed and "
             "no longer plans it · changed: anything else (a match undone since: its open copy "
             "is listed in its place)"
@@ -84,7 +84,7 @@ class ExpectedOut(BaseModel):
     transaction_id: uuid.UUID
     open: bool = Field(
         description="still open for the actions here; false for an occurrence its schedule "
-        "entered, which only a bank row can match (`can_match`)"
+        "entered, which only a bank transaction can match (`can_match`)"
     )
     can_match: bool = Field(description="eligible for Find payment and matching")
     status: str
@@ -99,9 +99,11 @@ class ExpectedOut(BaseModel):
     flow: Flow = Field(description="what the money does, seen from `account_id`")
     connected: bool = Field(
         description=(
-            "one of the row's accounts has a bank feed: a bank row can come for it (find it "
-            "with GET /expected/{transaction_id}/candidates). false: nothing will arrive, so "
-            "POST /expected/{transaction_id}/settle records what was paid"
+            "one of the row's accounts has a bank feed: a bank transaction can come for it (find "
+            "it with GET /expected/{transaction_id}/candidates). false: nothing will arrive, so "
+            "POST /expected/{transaction_id}/settle records what was paid. On a loan or property "
+            "with a feed that transaction need not come, and settle enters a planned payment "
+            "as pending"
         )
     )
     schedule_id: uuid.UUID | None
@@ -129,10 +131,10 @@ class CandidateOut(BaseModel):
     account_id: uuid.UUID
     account_name: str
     date: date_type
-    amount: PlainDecimal = Field(description="the bank row's leg on `account_id`, signed")
+    amount: PlainDecimal = Field(description="the bank transaction's leg on `account_id`, signed")
     payee: str | None
     description: str | None
-    status: str = Field(description="posted: a pending bank row is not offered")
+    status: str = Field(description="posted: a pending bank transaction is not offered")
     days_apart: int = Field(description="bank date minus expected date, in days")
     amount_difference: PlainDecimal = Field(description="bank amount minus expected amount")
     in_automatic_window: bool = Field(
@@ -155,7 +157,7 @@ class CandidatesOut(BaseModel):
 
 
 class LinkIn(BaseModel):
-    posted_id: uuid.UUID = Field(description="the bank row that paid it (a candidate)")
+    posted_id: uuid.UUID = Field(description="the bank transaction that paid it (a candidate)")
 
 
 class SettleIn(BaseModel):
@@ -179,7 +181,7 @@ class ActionOut(BaseModel):
     date: date_type
     remind_on: date_type | None = None
     match_id: uuid.UUID | None = Field(default=None, description="link: the confirmed match")
-    posted_id: uuid.UUID | None = Field(default=None, description="link: the bank row")
+    posted_id: uuid.UUID | None = Field(default=None, description="link: the bank transaction")
     bank_text: MatchBankTextOut | None = Field(
         default=None,
         description="link: whether the schedule looks for the bank's text, as POST /matching/match "
@@ -273,7 +275,7 @@ def list_candidates(
         ),
     ] = None,
 ) -> CandidatesOut:
-    """The posted bank rows that could match an open expected row, best
+    """The posted bank transactions that could match an open expected row, best
     first, for a person to compare and pick from: on one of its accounts, in
     the same direction and currency, that nothing else has matched (the
     matcher's own pool), dated at most `days` from it. A row of exactly the amount comes
@@ -305,10 +307,10 @@ def _out(tx: Any, **extra: Any) -> ActionOut:
 def link_expected(
     transaction_id: uuid.UUID, body: LinkIn, token: WriteToken, session: DbSession
 ) -> ActionOut:
-    """Match the expected row to the bank row a person picked (write
+    """Match the expected row to the bank transaction a person picked (write
     scope): the explicit match of POST /matching/match, taken under the
     expected row's lock. 409 when the row is no longer open; 422 when the
-    bank row is not posted or was matched to something else meanwhile (read
+    bank transaction is not posted or was matched to something else meanwhile (read
     the candidates again)."""
     try:
         expected_id = transaction_identity.resolve(session, transaction_id, role="occurrence")
@@ -348,7 +350,7 @@ def settle_expected(
     differ (both legs of a transfer move), then the row itself is posted,
     in one database transaction: once, whole, or not at all. 409 when the
     row is no longer open. 422 on an account a bank feeds (find and link
-    the payment instead, or the bank's row would count it twice), for a
+    the payment instead, or the bank's transaction would count it twice), for a
     planned occurrence with a proposed match (`match_proposed`, with
     `match_id` and `posted_id`: confirm or reject it first), for a `date`
     after the ledger day, and for an `amount` of the opposite sign."""

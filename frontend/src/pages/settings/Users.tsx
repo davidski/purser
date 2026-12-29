@@ -2,7 +2,8 @@ import { useId, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
 import { api, errorDetail } from "../../lib/api";
-import { useFormatTimestamp } from "../../lib/clock";
+import { useClock, useFormatTimestamp } from "../../lib/clock";
+import { formatTimestampDay } from "../../lib/dates";
 import { meQuery } from "../../lib/me";
 import { QueryState } from "../../components/QueryState";
 import type { components } from "../../api/schema";
@@ -12,9 +13,10 @@ import { Hint } from "../../components/Tooltip";
 import { CopyButton } from "../wizard/CopyButton";
 
 type UserOut = components["schemas"]["UserOut"];
-/** A one-time code just issued, for a user just added or for a reset. */
+/** A one-time code just issued: for a user just added, a reset, or a disabled
+ * user enabled again. */
 type IssuedCode = {
-  why: "added" | "reset";
+  why: "added" | "reset" | "enabled" | "enabled-sso";
   email: string;
   code: string;
   url: string;
@@ -32,8 +34,46 @@ export const usersQuery = {
   },
 };
 
-/** The code to hand over, shown once (#785, #1556): the same panel for a new
- * user and for a reset, where only what became of the old password differs. */
+/** What the code is for, by why it was issued. */
+const WHY: Record<IssuedCode["why"], string> = {
+  added: "They have no password until they use this code.",
+  reset: "Their old password no longer works, and they were signed out everywhere.",
+  enabled: "They choose a new password with this code.",
+  "enabled-sso": "They choose a new password with this code. Single sign-on works without the code.",
+};
+
+/** The question before a user is disabled (#1711): what stops, by name, and
+ * what does not. */
+export function disableQuestion(u: UserOut): string {
+  const parts = [
+    `Disable ${u.email}? They are signed out everywhere, at once, and cannot sign in until you enable them again. Everything they entered stays.`,
+  ];
+  if (u.api_tokens?.length) {
+    parts.push(
+      `These API tokens stop working for good, with the agents and scripts that use them: ${u.api_tokens.join(", ")}. To keep one running, first create a new token for it under your own account.`,
+    );
+  }
+  parts.push(
+    u.role === "admin"
+      ? "Webhooks they set up keep sending. Check them in Settings."
+      : "An API token an administrator gave them keeps working. The administrator who created it can revoke it in Settings, Agents & API.",
+  );
+  return parts.join("\n\n");
+}
+
+/** The question before a user is enabled again (#1711). */
+export function enableQuestion(u: UserOut): string {
+  const parts = [`Enable ${u.email}?`];
+  if (u.has_password) {
+    parts.push("They can sign in again. You get a one-time code to give them, and they choose a new password with it.");
+    if (u.has_oidc) parts.push("Single sign-on works without the code.");
+  } else parts.push("They can sign in again with single sign-on.");
+  if (u.role === "admin") parts.push("Their old API tokens stay revoked.");
+  return parts.join(" ");
+}
+
+/** The code to hand over, shown once (#785, #1556): the same panel wherever a
+ * code is issued, where only what became of the old password differs. */
 function CodePanel({ issued, onDone }: { issued: IssuedCode; onDone: () => void }) {
   const formatTimestamp = useFormatTimestamp();
   return (
@@ -44,10 +84,7 @@ function CodePanel({ issued, onDone }: { issued: IssuedCode; onDone: () => void 
         <CopyButton text={issued.code} label="Copy code" />
       </div>
       <p>
-        {issued.why === "reset"
-          ? "Their old password no longer works, and they were signed out everywhere."
-          : "They have no password until they use this code."}{" "}
-        Give them this code and this address: <span className="break-all">{issued.url}</span>
+        {WHY[issued.why]} Give them this code and this address: <span className="break-all">{issued.url}</span>
       </p>
       <p className="text-muted-foreground">
         There they enter their email, the code and a password of their choice; you never see the
@@ -72,6 +109,7 @@ export default function Users() {
   const hintId = useId();
 
   const formatTimestamp = useFormatTimestamp();
+  const timeZone = useClock().data?.timezone;
   const users = useQuery(usersQuery);
   const [issued, setIssued] = useState<IssuedCode | null>(null);
   // Why "Add user" is disabled, so it never disables silently.
@@ -148,6 +186,59 @@ export default function Users() {
     }
   };
 
+  // Disable a user who should no longer have access, and enable them again
+  // (#1711). Never offered on your own row.
+  const [disableError, setDisableError] = useState<string | null>(null);
+  const disable = useMutation({
+    mutationFn: async (u: UserOut) => {
+      const { error: err } = await api.POST("/users/{user_id}/disable", {
+        params: { path: { user_id: u.id } },
+      });
+      if (err) throw new Error(errorDetail(err));
+    },
+    onSuccess: (_, u) => {
+      // A code still on show for them no longer works.
+      setIssued((shown) => (shown?.email === u.email ? null : shown));
+      qc.invalidateQueries({ queryKey: ["users"] });
+    },
+    onError: (e) => setDisableError(e.message),
+  });
+  const enable = useMutation({
+    mutationFn: async (u: UserOut) => {
+      const { data, error: err } = await api.POST("/users/{user_id}/enable", {
+        params: { path: { user_id: u.id } },
+      });
+      if (err) throw new Error(errorDetail(err));
+      return data!;
+    },
+    onSuccess: (data) => {
+      // Someone who signs in only through single sign-on gets no code.
+      if (data.reset_code) {
+        setIssued({
+          why: data.has_oidc ? "enabled-sso" : "enabled",
+          email: data.email,
+          code: data.reset_code,
+          url: data.reset_url!,
+          expiresAt: data.expires_at!,
+        });
+      }
+      qc.invalidateQueries({ queryKey: ["users"] });
+    },
+    onError: (e) => setDisableError(e.message),
+  });
+  const confirmDisable = (u: UserOut) => {
+    if (window.confirm(disableQuestion(u))) {
+      setDisableError(null);
+      disable.mutate(u);
+    }
+  };
+  const confirmEnable = (u: UserOut) => {
+    if (window.confirm(enableQuestion(u))) {
+      setDisableError(null);
+      enable.mutate(u);
+    }
+  };
+
   const confirmUnlink = (u: UserOut) => {
     if (
       window.confirm(
@@ -218,10 +309,16 @@ export default function Users() {
                     <Td>{u.email}</Td>
                     <Td><Badge variant={u.role === "admin" ? "green" : "default"}>{u.role}</Badge></Td>
                     <Td className="space-x-1">
+                      {/* Disabled, no way in works: the state stands in place of them. */}
+                      {u.disabled_at && (
+                        <Hint focusable text={`Disabled on ${formatTimestampDay(u.disabled_at, timeZone)}. They cannot sign in.`}>
+                          <Badge variant="red">disabled</Badge>
+                        </Hint>
+                      )}
                       {/* Until they use their code, no password of theirs works. */}
-                      {u.has_password && !u.password_reset_expires_at && <Badge>password</Badge>}
-                      {u.has_oidc && <Badge>oidc</Badge>}
-                      {u.password_reset_expires_at && (
+                      {!u.disabled_at && u.has_password && !u.password_reset_expires_at && <Badge>password</Badge>}
+                      {!u.disabled_at && u.has_oidc && <Badge>oidc</Badge>}
+                      {!u.disabled_at && u.password_reset_expires_at && (
                         <Hint
                           focusable
                           text={
@@ -241,7 +338,14 @@ export default function Users() {
                       {/* The user's own actions in one ⋯ menu (#1498, decision 418). */}
                       <RowMenu
                         name={u.email}
-                        actions={[
+                        actions={u.disabled_at ? [
+                          {
+                            key: "enable",
+                            label: "Enable…",
+                            disabled: enable.isPending,
+                            onSelect: () => confirmEnable(u),
+                          },
+                        ] : [
                           ...(u.has_password && u.id === myId
                             ? [
                                 {
@@ -273,6 +377,18 @@ export default function Users() {
                                 },
                               ]
                             : []),
+                          // Nobody disables themselves, so your own row has none.
+                          ...(myId && u.id !== myId
+                            ? [
+                                {
+                                  key: "disable",
+                                  label: "Disable…",
+                                  destructive: true,
+                                  disabled: disable.isPending,
+                                  onSelect: () => confirmDisable(u),
+                                },
+                              ]
+                            : []),
                         ]}
                       />
                     </Td>
@@ -284,7 +400,8 @@ export default function Users() {
         </QueryState>
         <ErrorText>{unlinkError}</ErrorText>
         <ErrorText>{resetError}</ErrorText>
-        {issued?.why === "reset" && <CodePanel issued={issued} onDone={() => setIssued(null)} />}
+        <ErrorText>{disableError}</ErrorText>
+        {issued && issued.why !== "added" && <CodePanel issued={issued} onDone={() => setIssued(null)} />}
       </Card>
     </div>
   );

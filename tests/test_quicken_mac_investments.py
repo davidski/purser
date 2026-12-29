@@ -227,6 +227,27 @@ def test_shares_added_and_removed_each_day(tmp_path: Path) -> None:
     }
 
 
+def test_shares_added_and_removed_on_a_split_day_are_shares_after_it(tmp_path: Path) -> None:
+    """A row listed before the day's split counts in shares from before it;
+    a split on another day changes nothing (#1705)."""
+    file = _file(tmp_path)
+    account = file.add_account("Brokerage One")
+    fund = file.add_security("EXAMPLE FUND A", "EXA")
+    file.add_action(account, fund, DAY, store.ADD_SHARES, units="100")
+    file.add_action(account, fund, DAY + timedelta(days=1), store.REMOVE_SHARES, units="-10")
+    file.add_action(account, fund, DAY + timedelta(days=1), 0, ratio=("2", "1"))
+    file.add_action(account, fund, DAY + timedelta(days=1), store.REMOVE_SHARES, units="-5")
+    file.add_action(account, fund, DAY + timedelta(days=2), store.REMOVE_SHARES, units="-1")
+    file.add_action(account, fund, DAY + timedelta(days=2), 0, ratio=("1", "3"))
+    source = quicken.read(file.close())
+    position = source.positions[("Brokerage One", "EXAMPLE FUND A")]
+    assert position.in_kind() == {
+        DAY: D("100"),
+        DAY + timedelta(days=1): D("-25"),
+        DAY + timedelta(days=2): D("-0.333333"),
+    }
+
+
 def test_accounts_securities_quotes_and_cash(tmp_path: Path) -> None:
     file = _file(tmp_path)
     open_account = file.add_account("Brokerage One", "BROKERAGENORMAL")

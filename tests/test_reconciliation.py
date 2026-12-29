@@ -35,12 +35,14 @@ from purser.models import (
     AccountReconciliation,
     ApiToken,
     AuditLog,
+    Connection,
     Event,
     Match,
     Transaction,
     User,
 )
 from tests.conftest import TEST_ENCRYPTION_KEY, now, today
+from tests.test_migration_transaction_voids import _app_on
 
 
 def _opened() -> date:
@@ -101,6 +103,16 @@ def _post(
     )
     assert resp.status_code == 201, resp.text
     return str(resp.json()["id"])
+
+
+def _feed(session: Session, account_id: uuid.UUID | str) -> None:
+    """Give the account a bank feed, as mapping one would."""
+    connection = Connection(provider="simplefin", status="active")
+    session.add(connection)
+    session.flush()
+    account = session.get_one(Account, uuid.UUID(str(account_id)))
+    account.connection_id, account.external_id = connection.id, f"BANK-{account_id}"
+    session.flush()
 
 
 def _reconcile(client: TestClient, account_id: str, **body: Any) -> Any:
@@ -341,7 +353,10 @@ def test_a_backdated_row_after_a_reconcile_changes_nothing_about_it(
 def test_pending_basis_and_posted_basis_differ_by_the_pending_rows(
     seeded: dict[str, str], client: TestClient
 ) -> None:
+    """On an account with a feed, whose statement leaves out what is pending."""
     checking = seeded["checking"]
+    with purser.db.get_sessionmaker().begin() as session:
+        _feed(session, checking)
     pending = _post(
         client, "assets.checking", "-30.00", _statement() - timedelta(days=1), status="pending"
     )
@@ -374,6 +389,8 @@ def test_posted_then_pending_inclusive_on_one_date_posts_the_pending_amount(
     """The review's sequence 8: a second basis on the same date is what the
     person told Purser, and posts the pending rows' amount."""
     checking = seeded["checking"]
+    with purser.db.get_sessionmaker().begin() as session:
+        _feed(session, checking)
     _post(client, "assets.checking", "-40.00", _statement() - timedelta(days=1), status="pending")
     posted = _reconcile(client, checking, statement_balance="100.00").json()
     assert Decimal(posted["adjustment"]) == 0
@@ -582,6 +599,8 @@ def test_audit_rows_and_event_payload(
         assert change.entity_id == uuid.UUID(seeded["card"])
         assert change.before_after["before"] == {"last_reconciled_on": None}
         after = change.before_after["after"]
+        # The card has no feed: what the statement covered is marked cleared.
+        assert len(after.pop("cleared")) == result["rows_cleared"] == 1
         assert after == {
             "reconciliation_id": result["reconciliation_id"],
             "as_of": _statement().isoformat(),
@@ -593,7 +612,6 @@ def test_audit_rows_and_event_payload(
             "adjustment": "-25.0000",
             "adjustment_tx_id": result["adjustment_tx_id"],
             "last_reconciled_on": _statement().isoformat(),
-            "cleared": [],
         }
         # The adjustment itself went through the create funnel's audit row.
         created = session.execute(
@@ -768,6 +786,7 @@ class TestReconcileProperties:
             places=2,
         ),
         basis=st.sampled_from(reconciliation.BASES),
+        fed=st.booleans(),
     )
     def test_dry_run_equals_commit_and_the_target_is_reached(
         self,
@@ -777,8 +796,14 @@ class TestReconcileProperties:
         days_back: int,
         statement: Decimal,
         basis: str,
+        fed: bool,
     ) -> None:
         token, account, category = _setup(db_session, type_=type_)
+        if fed and type_ != "brokerage":
+            _feed(db_session, account.id)
+        # A statement of an account no bank feeds is compared with the whole
+        # balance, whichever basis is named (decision 461).
+        compared = basis if fed or type_ == "brokerage" else "pending_inclusive"
         if type_ == "brokerage":
             account.holdings_source = "manual"
             account.balance_true_up = False  # feed holdings only (decision 119)
@@ -819,8 +844,8 @@ class TestReconcileProperties:
         assert done.statement_balance == core.quantize(statement)
         assert done.adjustment == target - done.ledger_balance
         # The target is exact in the asked basis, and today moved by the entry.
-        assert reconciliation.ledger_balance(db_session, account.id, as_of, basis) == target
-        assert reconciliation.ledger_balance(db_session, account.id, today(), basis) == (
+        assert reconciliation.ledger_balance(db_session, account.id, as_of, compared) == target
+        assert reconciliation.ledger_balance(db_session, account.id, today(), compared) == (
             done.balance_today
         )
         if done.adjustment == 0:
@@ -993,7 +1018,7 @@ def test_an_adjustment_never_settles_an_expected_bill(clean_db: None, db_session
         db_session,
         account_id=account.id,
         as_of=_statement(),
-        statement_balance=Decimal("58.00"),
+        statement_balance=Decimal("16.00"),
         token=token,
         today=today(),
     )
@@ -1125,7 +1150,9 @@ def scratch_db(database_url: str) -> Iterator[tuple[Config, sa.Engine]]:
     cfg.set_main_option("script_location", str(root / "migrations"))
     cfg.set_main_option("sqlalchemy.url", scratch_url)
     engine = sa.create_engine(scratch_url)
-    yield cfg, engine
+    # The key store reads through the app's own engine (#1659).
+    with _app_on(engine):
+        yield cfg, engine
     engine.dispose()
 
 

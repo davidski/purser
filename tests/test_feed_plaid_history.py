@@ -139,7 +139,7 @@ class TestHistoryLands:
             Decimal("2.0000"),
             Decimal("-300.0000"),
         )
-        assert movements.cash_row_id(db_session, moved) == buy.id
+        assert moved.cash_identity == buy.content_hash
         assert moved.posted_on == buy.date
         assert moved.occurred_on == buy.date - timedelta(days=2)  # the order's own date
 
@@ -249,7 +249,6 @@ class TestCancellations:
     def test_a_cancel_is_recorded_as_stated_and_its_cash_is_a_trade(
         self, plaid: fake.FakePlaid, db_session: Session
     ) -> None:
-        from purser.feed import movements
 
         connection, ira, _k = linked_and_mapped(db_session, plaid)
         # The cancel arrives before the buy in the payload: payload order is

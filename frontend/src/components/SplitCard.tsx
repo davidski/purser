@@ -65,7 +65,7 @@ function Line({ line, currency, shares }: { line: SplitCardLine; currency?: stri
       {line.waiting && (
         <div className="-mt-0.5 mb-0.5 flex items-center gap-1.5 text-xs leading-4 text-warning">
           <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-warning" />
-          <span>Waiting for its bank row</span>
+          <span>Waiting for its bank transaction</span>
         </div>
       )}
     </>

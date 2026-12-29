@@ -464,7 +464,8 @@ def test_no_row_is_loaded_into_python(admin_client: TestClient) -> None:
             event.remove(engine, "after_cursor_execute", count)
         assert answer == _summed(admin_client, listed), params
         if "unmatched" not in params.get("status", ()):
-            assert fetched and max(fetched) < 10, (params, fetched)
+            assert fetched, f"the listener saw no statement for {params}"
+            assert max(fetched) < 10, (params, fetched)
 
 
 @pytest.mark.timeout(3600)

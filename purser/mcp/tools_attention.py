@@ -89,7 +89,7 @@ class AttentionCombinationEntry(TypedDict):
 
 
 class AttentionBankRow(TypedDict):
-    """The unconfirmed bank row of a supported combination."""
+    """The unconfirmed bank transaction of a supported combination."""
 
     transaction_id: str
     date: str
@@ -99,9 +99,9 @@ class AttentionBankRow(TypedDict):
 
 
 class AttentionCombination(TypedDict):
-    """One bank row and the two or more waiting entries of its account that
+    """One bank transaction and the two or more waiting entries of its account that
     sum exactly to it, each dated inside the row window (decision 227):
-    the evidence for one merge. total is the entries' sum, difference the
+    the evidence for one match. total is the entries' sum, difference the
     row's amount less it (0), same_payee whether every entry's split names
     the same payee."""
 
@@ -445,10 +445,10 @@ async def needs_attention(
     payments, deposits and transfers past their date with nothing recorded
     yet: a schedule's occurrence, a one-off planned ahead, an uncleared
     imported row), unmatched_entries (a manual transaction recorded after the
-    fact, or a schedule's occurrence entered on its date, that no bank row
+    fact, or a schedule's occurrence entered on its date, that no bank transaction
     has matched, only the entry match window plus 2 days past it (7 by
     default), and a transfer recorded as pending from the day after its date:
-    for a manual transaction or transfer nothing is owed, its bank row is what
+    for a manual transaction or transfer nothing is owed, its bank transaction is what
     is missing; for a scheduled one ask whether it was paid, paid from
     another account or came in at another amount),
     reconciliation_adjustments, sign_changes (sign_change: the bank re-sent
@@ -466,12 +466,12 @@ async def needs_attention(
     reopens the account or changes the rule). To decide
     (decide):
     payment_variations (suggestion kind match),
-    possible_transfers (transfer_pair, then split_backing: a row that may be
-    the other side of a split's account line), split_entries (below),
-    uncategorized (bank rows with no category), then any suggestion kind
+    possible_transfers (transfer_pair, then split_backing: a bank transaction that may
+    be the other side of a split's account line), split_entries (below),
+    uncategorized (bank transactions with no category), then any suggestion kind
     added later (its own type, no actions). Recommendations (recommended,
     optional): recommended_schedules (schedule), category_rules (split, then
-    transfer_link, then trade_rule; when the person wants none of a type's
+    trade_rule; when the person wants none of a type's
     cards, dismiss_recommendation rejects them all for good, given its
     count), uncategorized_other (rows with no
     category that need no review, such as imported history: count 1, one
@@ -488,16 +488,16 @@ async def needs_attention(
     you (done):
     confirmed_automatically (what schedules' rules confirmed and the rows the
     import matched to a split entry in the last 7 days; nothing to decide —
-    unmerge undoes a split_backing item's merge). split_entries (decide):
-    one item per account whose bank rows support a merge of several split
+    unmerge undoes a split_backing item's match). split_entries (decide):
+    one item per account whose bank transactions support a match of several split
     entries. combinations (the first 3; combination_count when more): each
-    is one unconfirmed bank row (row) and two or more waiting entries dated
+    is one unconfirmed bank transaction (row) and two or more waiting entries dated
     within the row's window whose amounts sum exactly to it (entries, each
     with days_from_row), with total, difference (0) and same_payee. Show
-    the person that evidence; Merge (merge_split_entries, dry_run=true
+    the person that evidence; Match (merge_split_entries, dry_run=true
     first) needs entries ([{transaction_id, line}]) and row_ids (the row's
-    transaction_id) of the combination they choose. Purser never merges
-    one itself. undone counts merges the bank's change of a pending row
+    transaction_id) of the combination they choose. Purser never matches
+    one itself. undone counts matches the bank's change of a pending transaction
     took back this week.
 
     total counts the problem and decide types: what the web app shows on
@@ -523,11 +523,11 @@ async def needs_attention(
     actions: [{label, tool, arguments, needs?}]. Each action is a complete
     call of the named tool: call it with arguments as given, adding a value
     for every name in needs (a category path for update_transaction, the bank
-    row's id as posted_id for match). Labels are fixed words (the Purser UI's
+    transaction's id as posted_id for match). Labels are fixed words (the Purser UI's
     buttons) and never carry a payee, description or amount, so use them as
     button text. A late bill's first action follows its account: with a bank
     feed "Find payment" ("Find deposit", "Find transfer"; match, needs
-    posted_id: payment_candidates lists the bank rows to choose from, best
+    posted_id: payment_candidates lists the bank transactions to choose from, best
     first, and the person compares payee, date and amount before you
     match), with none "Mark paid" ("Mark received", "Record transfer";
     settle_expected, needs the amount and date actually paid). Then "Change

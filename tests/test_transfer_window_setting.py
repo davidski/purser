@@ -595,8 +595,9 @@ def test_automatic_head_agrees_with_the_automatic_pool(
     migrated_engine: Engine,
 ) -> None:
     """The plan reads the automatic part of the pool in Python
-    (``matching.automatic_head``): it must be the SQL clause's answer, for a
-    row categorized by every kind of author."""
+    (``matching.automatic_heads``): it must be the SQL clause's answer, for a
+    row categorized by every kind of author, and for one automation filed and
+    a person confirmed (#1611)."""
     import purser.db
     from purser import matching
 
@@ -606,8 +607,15 @@ def test_automatic_head_agrees_with_the_automatic_pool(
         )
         if who is not None:
             _categorize_by(client, row, who)
+        if i == 0:
+            path = client.get(f"/transactions/{row}").json()["category_path"]
+    confirmed = _imported(
+        client, migrated_engine, CHECKING, "-20.00", _ago(2), payee="EXAMPLE STORE"
+    )
+    _categorize_by(client, confirmed, "memory")
+    assert client.patch(f"/transactions/{confirmed}", json={"category": path}).status_code == 200
     with purser.db.get_sessionmaker()() as session:
         everyone, _ = matching.transfer_pool(session)
         automatic, _ = matching.transfer_pool(session, automatic=True)
-        assert {r.id for r in everyone if matching.automatic_head(r)} == {r.id for r in automatic}
-        assert len(everyone) == 6 and len(automatic) == 4
+        assert matching.automatic_heads(session, everyone) == {r.id for r in automatic}
+        assert len(everyone) == 7 and len(automatic) == 4

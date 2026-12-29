@@ -122,14 +122,14 @@ An agent can also map a bank account onto an existing account (`account` on
 the line), but only one that takes no feed yet. If the account already takes
 another bank account's feed, the line is refused and the answer names that
 feed: mapping onto it would replace the feed, the other bank account would wait
-to be mapped again, and the new bank's rows would land in the account. Only an
+to be mapped again, and the new bank's transactions would land in the account. Only an
 admin can replace a feed: use the map form, which marks such accounts "replaces
 its current feed", or send `"replace_feed": true` with an admin token. The
 answer then names the feed it replaced, in the dry run too. The rows the
 earlier bank account delivered stay in the account; if you ever repair the
-account's feed rows (`purge-feed-rows`, see the
+account's bank transactions (`purge-feed-rows`, see the
 [CLI reference](../../reference/cli/)), the purge will not delete them unless
-you choose to, because a replay rebuilds only the current feed's rows.
+you choose to, because a replay rebuilds only the current feed's transactions.
 
 Mapping cannot be undone from the app. To remove an account that was mapped
 with the wrong type, close it first (**Close…** under **Account options** in its register, or
@@ -221,7 +221,7 @@ all gives `unpriced_holdings`.
 
 Posted file-import history contributes to the Purser balance and has no
 clearing mark or entry in **Not cleared**. If the online sync later supplies
-the bank row for a side, that side shows the bank's clearing state.
+the bank transaction for a side, that side shows the bank's clearing state.
 
 The account page in the Purser UI links to **Not cleared** when the balances
 differ and the not-cleared total is nonzero. **Difference** shows the full
@@ -229,7 +229,9 @@ gap when it differs from that total. The online balance shows the bank's
 balance date, while the account header shows the provider and the last sync.
 The comparison shows **not compared** when the online balance is stale. When a
 usable bank balance is unavailable, `comparison_unavailable` gives the reason and
-`register_balance` gives the synced account's ledger figures by themselves.
+`register_balance` gives the account's ledger figures by themselves. A checking,
+savings, cash or credit-card account with no bank feed has them too, for the
+count of what is not cleared.
 The existing sync alert uses its own comparison and emission policy.
 `matches_either_basis` says whether the bank balance equals either of today's
 ledger totals.
@@ -345,8 +347,8 @@ not reported as `not_connected`.
 ## Sync now
 
 A sync started by hand has the same outcome as a scheduled one. It answers
-as soon as the new bank rows are in. Then, without anyone asking, the
-matching pass matches bills, paychecks and transfers to those rows, and
+as soon as the new bank transactions are in. Then, without anyone asking, the
+matching pass matches bills, paychecks and transfers to them, and
 the categorization pass (rules, payee memory, then the configured model)
 files them. On a ledger with years of history matching can take a minute,
 so neither holds the page or the agent waiting. After a sync that brought
@@ -461,14 +463,14 @@ They are still resolved whenever the fetch covers their dates.
   and each account counts its side once. When the posted amount differs, several
   rows fit, or the posted row already has your category or a match, ask your
   agent for **what’s new**. A pending transfer needing review names its former
-  destination. Check that account and the posted bank row before assigning the
-  transfer. If another bank row already backs the transfer, Purser keeps it and
-  imports the new bank rows. Both can count in the register until you decide.
+  destination. Check that account and the posted bank transaction before assigning the
+  transfer. If another bank transaction already backs the transfer, Purser keeps it and
+  imports the new bank transactions. Both can count in the register until you decide.
   **What's new** gives the bank account and the retained transfer ID. Compare
   the rows with your statements. To undo the link, reopen a closed account
   from its register if needed, then choose **Unlink transfer** on the transfer’s
-  register row. This restores the original bank rows for you to reconcile.
-  A transfer you entered yourself can also receive its bank row.
+  register row. This restores the original bank transactions for you to reconcile.
+  A transfer you entered yourself can also receive its bank transaction.
 - When a pending disappears, Purser first looks for its posted row: same
   account, same amount, dated within 7 days either way. A posted row for
   another amount (a tip added) is a new row, categorized as any new row is.
@@ -528,6 +530,8 @@ and schedule -> Remove this SimpleFIN connection** (or `POST
 /connections/{id}/remove` with `{"confirm": true}`, admin scope). It stops
 syncing for good. Its accounts keep every transaction and starting balance and
 become manual until you map them to another connection; the answer lists them.
+What had cleared stays cleared, and until then you
+[clear new transactions yourself](../../how-to/reconcile-an-account/#an-account-with-no-bank-feed).
 Purser forgets the stored access but cannot revoke it: SimpleFIN Bridge has no
 call for that, so revoke the access there if you want it stopped. A removed
 connection leaves the inventory, `feed_status`, Needs attention and the
@@ -548,7 +552,7 @@ date): void it or match it by hand.
 
 ## Scope an account with feed_start
 
-`accounts.feed_start` is a per-account date: the importer skips feed rows dated
+`accounts.feed_start` is a per-account date: the importer skips bank transactions dated
 **strictly before** it, across sync, backfill, and map re-import alike. Set it
 to partition an account's history cleanly — manual import owns everything before
 the boundary, the feed owns everything on or after it. It is import-time only:
@@ -576,7 +580,7 @@ from then on. The inversion happens after content hashing, so a row's
 identity stays exactly what the bank sent: flipping the setting never
 re-imports history, and rows already in the ledger are never rewritten.
 Correct an existing wrong-signed row like any other row, or purge and replay
-the account's feed rows (see [the CLI](../../reference/cli/)).
+the account's bank transactions (see [the CLI](../../reference/cli/)).
 
 The setting covers every row the account imports, so it fits a bank that
 signs everything one way. It cannot say "flip contributions but not
@@ -594,7 +598,7 @@ earlier sync, with the opposite sign, while the bank no longer lists the
 original on that date.
 
 - A copy of a **posted** row is skipped, so the money is never counted twice.
-  That includes a row Purser has since linked into a transfer or merged into
+  That includes a row Purser has since linked into a transfer or matched into
   a split: its money is still there, in the transfer or split, which the
   report then points to.
 - A copy of a **pending** row imports as usual (the pending is then handled
@@ -629,7 +633,7 @@ row.
 What to do: check the account's new transactions. If the bank now sends every
 kind of row with the opposite sign, flip **The bank sends amounts with the
 opposite sign** and correct the new rows that landed backwards (or purge and
-replay the account's feed rows since the change). If only some kinds of row
+replay the account's bank transactions since the change). If only some kinds of row
 changed, correct those rows as they arrive; a setting scoped by row and date
 is planned.
 
@@ -648,10 +652,10 @@ The loan follows its lender: an entry you make is kept, and the next sync
 on or after its date brings the balance back to the lender's figure. When
 the lender's balance differs from the register on the sync's day, Purser
 posts one row labelled **Balance the lender reported** for the difference.
-Rows the feed delivers import as usual. A payment entered on the paying
+Transactions the feed delivers import as usual. A payment entered on the paying
 account (a split's loan line or a transfer) is part of the register like
-any entry, so the balance lands on the lender's figure whatever rows the
-lender uses for it, including none. A lender row that pays the loan down is
+any entry, so the balance lands on the lender's figure whatever transactions the
+lender uses for it, including none. A lender transaction that pays the loan down is
 filed in
 [Balance adjustments](../../explanation/categories/#balance-adjustments),
 so it is never counted as income; a fee or interest charge still asks for
@@ -753,7 +757,7 @@ two drifts decides until its history tells them apart. The ledger balance
 column always includes pendings.
 
 An entered scheduled transfer counts on both accounts. Each feed clears its
-own side when its bank row joins the transfer. The bank's balance calculation
+own side when its bank transaction joins the transfer. The bank's balance calculation
 uses its own receipt date, and the register keeps the transaction date.
 
 A brokerage account's feed balance is usually its total value, so brokerage
@@ -781,12 +785,8 @@ A pinned basis wins over the learned one everywhere it is reported:
 `GET /connections/{id}/discovered` sets `drift_basis_pinned` (and still shows
 the learned pick as `drift_basis_learned`), the `balance.drift` event carries
 `basis_pinned: true`, and the `whats_new` drift line carries `pinned: true`.
-The pin chooses whether bank pending rows explain part of the difference.
+The pin chooses whether the bank's pending transactions explain part of the difference.
 Purser keeps learning underneath the
 pin, so clearing it brings back exactly the basis its history picks. Because
 setting or clearing a pin changes the reported drift, it can open one new
 `balance.drift` episode.
-
-The authoritative spec is
-[`DESIGN.md`](https://github.com/mlamoure/purser/blob/main/DESIGN.md)
-sections 7.1 (connect, backfill, feed_start) and 7.3 (balance-drift check).

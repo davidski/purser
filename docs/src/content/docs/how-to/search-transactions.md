@@ -19,7 +19,8 @@ memo from the row's **Edit transaction…**: it makes no correction, even on a
 posted row. Agents set it with `set_memo` or `memo=` on `create_transaction` /
 `update_transaction`, and over the API with `PUT /transactions/{id}/memo`.
 On a synced account, it counts from its date and appears under **Not cleared**
-until the bank's row matches it. The status filter offers **All activity**,
+until the bank's transaction matches it; on a checking, savings, cash or credit-card
+account with no bank feed, until you mark it cleared. The status filter offers **All activity**,
 **Posted only**, **Pending only**, **Not cleared** and **Upcoming**.
 On a list across accounts, each mark describes the account the row shows.
 See [Register views](../../explanation/matching/#register-views).
@@ -118,7 +119,7 @@ in quotes (`"paye:x"`) to search the text itself.
 | `date:>=2026-01-01` | from that day on (also `>`, `<`, `<=`) |
 | `date:2026-01..2026-03` | from the start of January to the end of March |
 | `status:pending` | one status, or several: `status:pending,posted` |
-| `is:needs-review` | rows that [need review](../../how-to/review-new-transactions/): a bank-sync row with no category, or a reconciliation adjustment |
+| `is:needs-review` | rows that [need review](../../how-to/review-new-transactions/): a bank transaction with no category, or a reconciliation adjustment |
 | `-is:needs-review` | every row that does not need review; `category:uncategorized -is:needs-review status:pending,posted` lists the [imported rows with no category](../../how-to/review-new-transactions/#imported-rows-with-no-category) |
 
 `amount:` compares the size of the amount, so it takes no minus sign. Combine
@@ -126,14 +127,14 @@ it with `is:debit` or `is:credit` for the direction. In an account register,
 or when the `account` parameter names a real account, the returned `amount`
 and both search filters use the signed net movement on that account. Two
 split lines that add up to zero match `amount:0` and have neither direction.
-Open the split to see the individual lines. When bank rows match split
-lines, those movements appear on the bank rows. A transfer searched across
+Open the split to see the individual lines. When bank transactions match split
+lines, those movements appear on the bank transactions. A transfer searched across
 all accounts counts as both money out and money in.
 Amounts may be written with a currency sign and thousands separators
 (`amount:$1,200`).
 
 Without a `status:` the register and the Transactions page show pending and
-posted rows, with your entries still waiting for their bank row; `status:` and
+posted rows, with your entries still waiting for their bank transaction; `status:` and
 the status menu both apply. A search's date range also combines
 with the date fields beside the box.
 

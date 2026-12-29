@@ -173,6 +173,8 @@ class Settings(BaseSettings):
     # full; nothing is hidden. By transaction date, never by arrival, so a
     # first sync bringing months of history does not flood the count.
     attention_uncategorized_days: int = Field(default=90, ge=1, le=3650)
+    # How far ahead scheduled transactions are created (#1674).
+    schedule_materialize_days: int = Field(default=60, ge=30, le=365)
     # MCP Apps presentation layer (issue #72): directory holding the built
     # self-contained widget bundles served as ui://purser/* resources. The
     # image build drops them at /app/widgets; dev falls back to

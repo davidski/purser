@@ -12,7 +12,7 @@
 # push, so a push cannot widen its own allowlist.
 #
 # The list, and why each entry is safe without a release:
-#   README.md, DESIGN.md     prose.
+#   README.md                prose.
 #   docs/src/, docs/public/  the site's pages, components, styles and images;
 #                            the site is built from them and nothing else ships.
 #   docs/astro.config.mjs    the site's sidebar and settings; a new page needs it.
@@ -32,7 +32,7 @@ set -euo pipefail
 allowed() {
   case $1 in
     docs/src/content/docs/reference/mcp-tools.md) return 1 ;;
-    README.md | DESIGN.md | docs/astro.config.mjs | purser/mcp/docs_index.json) return 0 ;;
+    README.md | docs/astro.config.mjs | purser/mcp/docs_index.json) return 0 ;;
     docs/src/* | docs/public/*) return 0 ;;
     *) return 1 ;;
   esac

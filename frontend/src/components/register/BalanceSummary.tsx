@@ -49,7 +49,9 @@ export function BalanceSummary({
   onNavigate: (event: MouseEvent<HTMLAnchorElement>) => void;
 }) {
   const clock = useClock();
-  const figures = snapshot.comparison ?? snapshot.register_balance;
+  // An account with no bank feed has a register balance too (#1665), for its
+  // Not cleared count: there is no bank to set it beside here.
+  const figures = snapshot.comparison ?? (snapshot.status === "not_connected" ? null : snapshot.register_balance);
   const signedBalance = figures?.purser_balance ?? manualBalance;
   const purser = signedBalance == null ? null : amountText(signedBalance, currency);
   const ledgerBalance = usePickable<HTMLSpanElement>(

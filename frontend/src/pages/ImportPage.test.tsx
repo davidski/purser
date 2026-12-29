@@ -1,4 +1,4 @@
-import { screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { Route, Routes } from "react-router-dom";
 import { describe, expect, it } from "vitest";
 import { meQuery } from "../lib/me";
@@ -290,6 +290,160 @@ describe("Import page, on the API's own answers", () => {
     // The late answer to the older request changes nothing.
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(screen.getByRole("button", { name: "Import 4 transactions" })).toBeEnabled();
+  });
+});
+
+describe("Import page, a target picked by hand (#1700)", () => {
+  const SECOND = accountOut({
+    id: "00000000-0000-0000-0000-0000000000c1",
+    name: "Second Checking",
+    path: "assets.second_checking",
+    feed_provider: "simplefin",
+  });
+  const CARD = accountOut({
+    id: "00000000-0000-0000-0000-0000000000c2",
+    name: "Example Card",
+    path: "liabilities.example_card",
+    type: "credit_card",
+  });
+  type Sent = { account_map?: Record<string, unknown>; account_options?: Record<string, unknown> };
+  /** The API's answer for the request: as picked, then with its options. */
+  function answerFor(init: CallInit) {
+    const { account_map = {}, account_options = {} } = bodyOf(init) as Sent;
+    const target = account_map.__default__;
+    const pick =
+      target === SECOND.path ? "feed" : target === CARD.path ? "card" : typeof target === "object" ? "new_card" : null;
+    if (!pick) return ok(target ? CSV_ANSWERS.preview_created : CSV_ANSWERS.preview_first);
+    return ok(CSV_ANSWERS["__default__" in account_options ? `preview_${pick}` : `preview_${pick}_picked`]);
+  }
+  const lastOptions = () => (bodyOf(apiMock.POST.mock.calls.at(-1)![1] as CallInit) as Sent).account_options;
+  const settled = () => waitFor(() => expect(screen.getByRole("button", { name: "Next: review" })).toBeEnabled());
+
+  async function open() {
+    mockApi({
+      "GET /accounts": ok([CHECKING, SECOND, CARD]),
+      "GET /categories": ok([]),
+      "POST /import/csv/preview": answerFor,
+      "POST /import/csv": ok(CSV_ANSWERS.result),
+    });
+    const { user } = renderPage();
+    await upload(user, CSV_ANSWERS.file!, "activity.csv");
+    const select = await screen.findByRole("combobox", { name: "Into Purser account for the file" });
+    return { user, select };
+  }
+
+  it("an account with a bank feed: the suggested cutoff is filled in, counted and committed", async () => {
+    const { user, select } = await open();
+    await user.selectOptions(select, SECOND.path);
+
+    expect(await screen.findByLabelText("Feed cutoff for the file")).toHaveValue("2026-03-03");
+    expect(screen.queryByRole("checkbox", { name: /flip their signs/ })).not.toBeInTheDocument();
+    await settled();
+    expect(lastOptions()).toEqual({ __default__: { cutoff: "2026-03-03" } });
+    await user.click(screen.getByRole("button", { name: "Next: review" }));
+    await user.click(await screen.findByRole("button", { name: "Import 1 transaction" }));
+    await screen.findByRole("heading", { name: /^Imported/ });
+    expect(apiMock.POST.mock.calls.at(-1)![0]).toBe("/import/csv");
+    expect(lastOptions()).toEqual({ __default__: { cutoff: "2026-03-03" } });
+  });
+
+  it("another target: the first one's cutoff goes, and the new one's suggestion comes", async () => {
+    const { user, select } = await open();
+    await user.selectOptions(select, SECOND.path);
+    await screen.findByLabelText("Feed cutoff for the file");
+    await settled();
+
+    await user.selectOptions(select, CARD.path);
+    const flip = await screen.findByRole("checkbox", {
+      name: "Amounts look reversed for a credit card: flip their signs",
+    });
+    expect(flip).toBeChecked();
+    expect(screen.queryByLabelText("Feed cutoff for the file")).not.toBeInTheDocument();
+    await settled();
+    expect(lastOptions()).toEqual({ __default__: { invert: true } });
+
+    // An account with no feed and ordinary signs: nothing is carried over.
+    await user.selectOptions(select, CHECKING.path);
+    await settled();
+    expect(lastOptions()).toEqual({});
+    expect(screen.queryByRole("checkbox", { name: /flip their signs/ })).not.toBeInTheDocument();
+  });
+
+  it("the person's own cutoff stays, cleared or changed, until they change the target", async () => {
+    const { user, select } = await open();
+    await user.selectOptions(select, SECOND.path);
+    const cutoff = await screen.findByLabelText("Feed cutoff for the file");
+    await settled();
+
+    fireEvent.change(cutoff, { target: { value: "2026-03-05" } });
+    await settled();
+    expect(lastOptions()).toEqual({ __default__: { cutoff: "2026-03-05" } });
+    // Another date order reads the file again and keeps it.
+    await user.selectOptions(screen.getByRole("combobox", { name: "Date order" }), "dmy");
+    await user.click(await screen.findByRole("button", { name: "Back" }));
+    expect(lastOptions()).toEqual({ __default__: { cutoff: "2026-03-05" } });
+    expect(await screen.findByLabelText("Feed cutoff for the file")).toHaveValue("2026-03-05");
+
+    fireEvent.change(screen.getByLabelText("Feed cutoff for the file"), { target: { value: "" } });
+    await settled();
+    expect(lastOptions()).toEqual({ __default__: { cutoff: null } });
+    expect(screen.getByLabelText("Feed cutoff for the file")).toHaveValue("");
+
+    const again = screen.getByRole("combobox", { name: "Into Purser account for the file" });
+    await user.selectOptions(again, CARD.path);
+    await screen.findByRole("checkbox", { name: /flip their signs/ });
+    await user.selectOptions(again, SECOND.path);
+    expect(await screen.findByLabelText("Feed cutoff for the file")).toHaveValue("2026-03-03");
+  });
+
+  it.each([
+    ["cutoff", "feed", SECOND.path, { cutoff: "2026-03-03" }],
+    ["flip", "card", CARD.path, { invert: true }],
+  ])("another date order does not bring back the %s of the account the file matched first", async (_, pick, path, option) => {
+    // The recorded answers, for a file that names its account and finds it.
+    const named = (answer: string) =>
+      ok(JSON.parse(JSON.stringify(CSV_ANSWERS[answer]).replaceAll("__default__", "Checking")));
+    mockApi({
+      "GET /accounts": ok([CHECKING, SECOND, CARD]),
+      "GET /categories": ok([]),
+      "POST /import/csv/preview": (init) => {
+        const { account_map = {} } = bodyOf(init) as Sent;
+        if (account_map.Checking === CHECKING.path) return named("preview_created");
+        return named(account_map.Checking ? `preview_${pick}` : `preview_${pick}_picked`);
+      },
+      "POST /import/csv": ok(CSV_ANSWERS.result),
+    });
+    const { user } = renderPage();
+    await upload(user, CSV_ANSWERS.file!, "activity.csv");
+    await screen.findByRole("button", { name: /^Import \d/ });
+    const sent = () => bodyOf(apiMock.POST.mock.calls.at(-1)![1] as CallInit) as Sent;
+    expect(sent()).toMatchObject({ account_map: { Checking: path }, account_options: { Checking: option } });
+
+    await user.click(screen.getByRole("button", { name: "Back" }));
+    await user.selectOptions(screen.getByRole("combobox", { name: "Into Purser account for Checking" }), CHECKING.path);
+    await settled();
+    await user.selectOptions(screen.getByRole("combobox", { name: "Date order" }), "dmy");
+    await user.click(await screen.findByRole("button", { name: /^Import \d/ }));
+    await screen.findByRole("heading", { name: /^Imported/ });
+    expect(apiMock.POST.mock.calls.at(-1)![0]).toBe("/import/csv");
+    expect(sent().account_map).toEqual({ Checking: CHECKING.path });
+    expect(sent().account_options).toEqual({});
+  });
+
+  it("a flip the person turns off stays off, on a card the import creates too", async () => {
+    const { user, select } = await open();
+    await user.selectOptions(select, "__named__");
+    await user.selectOptions(screen.getByRole("combobox", { name: /^Type of the new account/ }), "credit_card");
+    await user.type(screen.getByRole("textbox", { name: /^Name of the new account/ }), "N");
+    const flip = await screen.findByRole("checkbox", {
+      name: "Amounts look reversed for a credit card: flip their signs",
+    });
+    expect(flip).toBeChecked();
+    await settled();
+    await user.click(flip);
+    await settled();
+    expect(lastOptions()).toEqual({ __default__: { invert: false } });
+    expect(screen.getByRole("checkbox", { name: /flip their signs/ })).not.toBeChecked();
   });
 });
 

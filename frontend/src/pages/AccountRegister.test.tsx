@@ -198,17 +198,17 @@ describe("RegisterRow split rows (#274, #590)", () => {
     expect(screen.getByRole("button", { name: "Split from Checking" })).toBeInTheDocument();
   });
 
-  it("badges a split whose account line still has no bank row (#627)", () => {
+  it("badges a split whose account line still has no bank transaction (#627)", () => {
     names();
     renderRow(splitRow({ split_lines: 3, split_unbacked: true }));
-    expect(screen.getByText("no matching row yet")).toBeInTheDocument();
+    expect(screen.getByText("no bank transaction yet")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Split (3)" })).toBeInTheDocument();
   });
 
   it("does not badge a split whose lines are all backed", () => {
     names();
     renderRow(splitRow({ split_lines: 3 }));
-    expect(screen.queryByText("no matching row yet")).not.toBeInTheDocument();
+    expect(screen.queryByText("no bank transaction yet")).not.toBeInTheDocument();
   });
 
   it("offers Split… on a posted flat row and opens the editor from its category", async () => {
@@ -1726,7 +1726,7 @@ describe("Account register: sending a row to the AI (#776, #1046)", () => {
       },
       "AI suggested Groceries, which this transaction cannot take: the answer's currency is not the transaction's currency. Nothing changed.",
     ],
-    [{ outcome: "skipped", reason: "its account is closed" }, "Not sent to the AI: its account is closed."],
+    [{ outcome: "skipped", reason: "its account is closed (reopen it first)" }, "Not sent to the AI: its account is closed (reopen it first)."],
     [
       { outcome: "not_asked", reason: "the provider failed: provider returned HTTP 500" },
       "Not asked: the provider failed: provider returned HTTP 500.",
@@ -1891,9 +1891,9 @@ describe("Account register: adding a transaction by hand (#824)", () => {
   const CATEGORIES = [
     accountOut({ id: "c-1", name: "Groceries", path: "expenses.groceries", type: "category_expense", is_virtual: true }),
   ];
-  const SAVINGS_FED = accountOut({ id: "a-2", name: "Savings", path: "assets.savings", type: "savings", connection_id: "conn-1" });
+  const SAVINGS_FED = accountOut({ id: "a-2", name: "Savings", path: "assets.savings", type: "savings", connection_id: "conn-1", feed_provider: "simplefin" });
   const CASH = accountOut({ id: "a-3", name: "Wallet", path: "assets.wallet", type: "cash" });
-  const LOAN_FED = accountOut({ id: "a-5", name: "Car Loan", path: "liabilities.car_loan", type: "loan", connection_id: "conn-1" });
+  const LOAN_FED = accountOut({ id: "a-5", name: "Car Loan", path: "liabilities.car_loan", type: "loan", connection_id: "conn-1", feed_provider: "simplefin" });
   const handEntry = instanceRow({
     id: "tx-hand",
     payee: "Book Shop",
@@ -1952,8 +1952,8 @@ describe("Account register: adding a transaction by hand (#824)", () => {
     return form;
   }
 
-  it("saves a due entry on a fed account as pending, to wait for the bank's row", async () => {
-    const { user } = register(accountOut({ connection_id: "conn-9" }));
+  it("saves a due entry on a fed account as pending, to wait for the bank's transaction", async () => {
+    const { user } = register(accountOut({ connection_id: "conn-9", feed_provider: "simplefin" }));
     const form = await fill(user, { payee: "Book Shop", category: "Groceries", amount: "55.00" });
     expect(form).toHaveTextContent(/counts from its date/);
     await user.click(within(form).getByRole("button", { name: "Save" }));
@@ -1973,12 +1973,54 @@ describe("Account register: adding a transaction by hand (#824)", () => {
     expect(screen.queryByRole("form", { name: "Add transaction" })).not.toBeInTheDocument();
   });
 
+  // feed_provider alone says whether an account has a feed (#1665).
+  it.each([
+    ["waits for both banks where both accounts have a feed", "simplefin", "expected"],
+    ["posts at once where neither has one", null, "posted"],
+  ])("with no connection_id, a transfer %s", async (_what, feed_provider, status) => {
+    const here = accountOut({ connection_id: null, feed_provider });
+    const there = accountOut({ id: "a-9", name: "Reserve", path: "assets.reserve", type: "savings", connection_id: null, feed_provider });
+    const { user } = register(here, [], undefined, { "GET /accounts": ok([here, there]) });
+    const form = await fill(user, { category: "Transfer to Reserve", amount: "40.00" });
+    await user.click(within(form).getByRole("button", { name: "Save" }));
+    await waitFor(() =>
+      expect(apiMock.POST).toHaveBeenCalledWith("/transactions/transfer", {
+        body: { from_account: "assets.checking", to_account: "assets.reserve", amount: "40.00", date: "2026-11-17", status },
+      }),
+    );
+  });
+
+  it.each([
+    ["counts now and is matched later on an account with a feed", "simplefin", /counts from its date/, 1],
+    ["is just saved on one without", null, /^Saved\.$/, 0],
+  ])("with no connection_id, a manual transaction %s", async (_what, feed_provider, said, mergeReads) => {
+    const { user } = register(accountOut({ connection_id: null, feed_provider }));
+    const form = await fill(user, { payee: "Book Shop", category: "Groceries", amount: "55.00" });
+    await user.click(within(form).getByRole("button", { name: "Save" }));
+    expect(await screen.findByRole("status")).toHaveTextContent(said);
+    // So are the split entries waiting on an account with a feed.
+    const reads = apiMock.GET.mock.calls.filter(([path]) => path === "/merges").length;
+    expect(reads > 0).toBe(mergeReads > 0);
+  });
+
+  // Its register follows the balance the feed reports: no bank row will come (#1660).
+  it.each(["loan", "property"] as const)("says nothing of a match once a manual transaction on a %s with a feed is saved", async (type) => {
+    const { user } = register(accountOut({ connection_id: null, feed_provider: "simplefin", type }), [], undefined, {
+      "GET /accounts/{account_id}/loan-terms": ok(null),
+      "GET /accounts/{account_id}/equity": ok({ has_linked_loans: false, loans: [] }),
+    });
+    const form = await fill(user, { payee: "Example Lender", category: "Groceries", amount: "55.00" });
+    expect(form).not.toHaveTextContent(/bank’s transaction/);
+    await user.click(within(form).getByRole("button", { name: "Save" }));
+    expect(await screen.findByRole("status")).toHaveTextContent(/^Saved\.$/);
+  });
+
   describe("a payee taken from the list (#1591, decision 435)", () => {
     const listed = (payee: string, category: string | null) =>
       ({ payee, count: 4, last_used: "2026-11-02", category });
     const PAYEES = { "GET /payees": ok({ items: [listed("Book Shop", "expenses.groceries"), listed("Book Fair", null)] }) };
     async function openForm() {
-      const { user } = register(accountOut({ connection_id: "conn-9" }), [], undefined, PAYEES);
+      const { user } = register(accountOut({ connection_id: "conn-9", feed_provider: "simplefin" }), [], undefined, PAYEES);
       await user.click(await screen.findByRole("button", { name: "Add transaction" }));
       const form = within(screen.getByRole("form", { name: "Add transaction" }));
       await form.findByRole("option", { name: "Groceries" });
@@ -2096,7 +2138,7 @@ describe("Account register: adding a transaction by hand (#824)", () => {
     await user.click(within(form).getByRole("button", { name: "Save" }));
 
     expect(await screen.findByText("Recommended transfer")).toHaveTextContent(
-      "Recommended transfer. A transfer from Everyday, its row Nov 16, 2026",
+      "Recommended transfer. A transfer from Everyday, its date Nov 16, 2026",
     );
     // The link panel with its rule's options (#1228, decision 241).
     await user.click(screen.getByRole("button", { name: "Link transfer…" }));
@@ -2135,7 +2177,7 @@ describe("Account register: adding a transaction by hand (#824)", () => {
   });
 
   it("makes a transfer between two fed accounts through the transfer route, waiting for the banks", async () => {
-    const { user } = register(accountOut({ connection_id: "conn-9" }));
+    const { user } = register(accountOut({ connection_id: "conn-9", feed_provider: "simplefin" }));
     const form = await fill(user, {
       payee: "Monthly savings",
       category: "Transfer to Savings",
@@ -2161,7 +2203,7 @@ describe("Account register: adding a transaction by hand (#824)", () => {
   it("posts a transfer between two accounts with no feed", async () => {
     const { user } = register(accountOut({ id: "a-4", name: "Cash box", path: "assets.cashbox", type: "cash" }));
     const form = await fill(user, { payee: "", category: "Transfer to Wallet", amount: "40.00" });
-    expect(form).toHaveTextContent(/Neither account's bank sends a row for this transfer/);
+    expect(form).toHaveTextContent(/Neither account's bank sends a transaction for this transfer/);
     await user.click(within(form).getByRole("button", { name: "Save" }));
     await waitFor(() =>
       expect(apiMock.POST).toHaveBeenCalledWith("/transactions/transfer", {
@@ -2186,7 +2228,7 @@ describe("Account register: adding a transaction by hand (#824)", () => {
       direction: "Money in",
     });
     expect(form).toHaveTextContent(
-      "Only Savings's bank sends a row for this transfer, so it counts on both accounts now; Savings's bank row joins it when it arrives.",
+      "Only Savings's bank sends a transaction for this transfer, so it counts on both accounts now; Savings's bank transaction joins it when it arrives.",
     );
     await user.click(within(form).getByRole("button", { name: "Save" }));
     await waitFor(() =>
@@ -2206,10 +2248,10 @@ describe("Account register: adding a transaction by hand (#824)", () => {
 
   it("names the fed account from this account's side too", async () => {
     // Money out of a fed checking account to the wallet (no feed).
-    const { user } = register(accountOut({ connection_id: "conn-9" }));
+    const { user } = register(accountOut({ connection_id: "conn-9", feed_provider: "simplefin" }));
     const form = await fill(user, { payee: "ATM", category: "Transfer to Wallet", amount: "60.00" });
     expect(form).toHaveTextContent(
-      "Only Checking's bank sends a row for this transfer, so it counts on both accounts now; Checking's bank row joins it when it arrives.",
+      "Only Checking's bank sends a transaction for this transfer, so it counts on both accounts now; Checking's bank transaction joins it when it arrives.",
     );
     await user.click(within(form).getByRole("button", { name: "Save" }));
     await waitFor(() =>
@@ -2222,10 +2264,10 @@ describe("Account register: adding a transaction by hand (#824)", () => {
   it("saves a transfer from a fed account to a fed loan as pending: the loan's bank sends no row for it", async () => {
     // A loan follows the balance its feed reports (decision 406), so only
     // the paying account's bank row comes for the transfer.
-    const { user } = register(accountOut({ connection_id: "conn-9" }));
+    const { user } = register(accountOut({ connection_id: "conn-9", feed_provider: "simplefin" }));
     const form = await fill(user, { payee: "", category: "Transfer to Car Loan", amount: "482.04" });
     expect(form).toHaveTextContent(
-      "Only Checking's bank sends a row for this transfer, so it counts on both accounts now; Checking's bank row joins it when it arrives.",
+      "Only Checking's bank sends a transaction for this transfer, so it counts on both accounts now; Checking's bank transaction joins it when it arrives.",
     );
     await user.click(within(form).getByRole("button", { name: "Save" }));
     await waitFor(() =>
@@ -2236,7 +2278,7 @@ describe("Account register: adding a transaction by hand (#824)", () => {
   });
 
   it("never requires the payee: an entry that waits for the bank saves without one", async () => {
-    const { user } = register(accountOut({ connection_id: "conn-9" }));
+    const { user } = register(accountOut({ connection_id: "conn-9", feed_provider: "simplefin" }));
     const form = await fill(user, { payee: "", category: "Groceries", amount: "55.00" });
     expect(within(form).getByLabelText("Payee (optional)")).not.toBeRequired();
     // What settles it is the amount inside the match window, not the payee.
@@ -2259,7 +2301,7 @@ describe("Account register: adding a transaction by hand (#824)", () => {
   });
 
   it("refreshes every cached read once saved, as a row action does", async () => {
-    const view = register(accountOut({ connection_id: "conn-9" }));
+    const view = register(accountOut({ connection_id: "conn-9", feed_provider: "simplefin" }));
     const invalidate = vi.spyOn(view.queryClient, "invalidateQueries");
     const form = await fill(view.user, { payee: "Book Shop", category: "Groceries", amount: "55.00" });
     await view.user.click(within(form).getByRole("button", { name: "Save" }));
@@ -2283,7 +2325,7 @@ describe("Account register: adding a transaction by hand (#824)", () => {
   });
 
   it("says an entry dated ahead is listed under Upcoming", async () => {
-    const { user } = register(accountOut({ connection_id: "conn-9" }));
+    const { user } = register(accountOut({ connection_id: "conn-9", feed_provider: "simplefin" }));
     const form = await fill(user, { payee: "Book Shop", category: "Groceries", amount: "55.00" });
     await user.clear(within(form).getByLabelText("Date"));
     await user.type(within(form).getByLabelText("Date"), "2026-12-20");
@@ -2299,7 +2341,7 @@ describe("Account register: adding a transaction by hand (#824)", () => {
   });
 
   it("lists hand entries in All activity", async () => {
-    register(accountOut({ connection_id: "conn-9" }), [handEntry]);
+    register(accountOut({ connection_id: "conn-9", feed_provider: "simplefin" }), [handEntry]);
     expect(await screen.findByText("Book Shop")).toBeInTheDocument();
     expect(pageQueries()[0]).toMatchObject({ status: ["pending", "posted", "unmatched"] });
   });
@@ -2387,6 +2429,49 @@ describe("Account register: the three views (#1186, decision 229)", () => {
     await waitFor(() => expect(lastStatus()).toEqual(["pending", "posted", "unmatched"]));
     // All activity is the address with no status.
     expect(screen.getByTestId("search")).toBeEmptyDOMElement();
+  });
+
+  describe("on an account with no bank feed (#1665)", () => {
+    const wallet = (notCleared: number, over: Parameters<typeof accountOut>[0] & { today_balance?: string } = {}) => ({
+      ...accountOut({ type: "cash" }),
+      bank_snapshot: {
+        kind: "latest" as const, status: "not_connected", freshness: "unknown", time_precision: "unknown",
+        available_balance_status: "missing", comparison: null,
+        register_balance: {
+          ledger_cutoff: "today", purser_balance: "-5.0000", cleared_balance: "0.0000",
+          pending_at_bank_count: 0, pending_at_bank_total: "0.0000",
+          uncleared_count: notCleared, uncleared_total: "-5.0000",
+          not_cleared_count: notCleared, not_cleared_total: "-5.0000",
+        },
+      },
+      ...over,
+    });
+    const entry = row({ status: "pending", clearing_status: "not_cleared", clearing_date: "2026-11-12", clearing_marked: false });
+
+    it("has the ring, the Not cleared count and its own words, and no balance band", async () => {
+      const { user } = register(wallet(1), [entry]);
+      expect(await screen.findByRole("button", { name: "Not cleared: in Purser since Nov 12. Mark it cleared" })).toBeInTheDocument();
+      expect(screen.getByRole("columnheader", { name: "Cleared" })).toBeInTheDocument();
+      expect(screen.queryByRole("region", { name: "Balance summary" })).toBeNull();
+      const notCleared = screen.getByRole("tab", { name: /^Not cleared/ });
+      expect(notCleared).toHaveTextContent("Not cleared 1");
+      await user.click(notCleared);
+      expect(await screen.findByText("In Purser and not marked cleared yet.")).toBeInTheDocument();
+      expect(screen.queryByText(/online sync|online balance|waiting/i)).toBeNull();
+    });
+
+    it("says when everything is cleared", async () => {
+      register(wallet(0), [], "/accounts/a-1?status=unmatched");
+      expect(await screen.findByText("Everything on this account is cleared.")).toBeInTheDocument();
+      expect(screen.queryByText("In Purser and not marked cleared yet.")).toBeNull();
+    });
+
+    it("keeps a card's credit remaining, without a comparison", async () => {
+      register(wallet(1, { type: "credit_card", credit_limit: "100.0000", today_balance: "-5.0000" }), [entry]);
+      const band = await screen.findByRole("region", { name: "Balance summary" });
+      expect(band).toHaveTextContent("Credit remaining $95.00 of $100");
+      expect(band).not.toHaveTextContent(/bank|cleared/i);
+    });
   });
 
   it.each([
@@ -2589,10 +2674,10 @@ describe("Account register: the three views (#1186, decision 229)", () => {
     // A pending transfer whose side here the bank has not shown: a Hint says the row joins it.
     const transfer = document.getElementById("transaction-tx-atm")!;
     expect(within(transfer).getByText("Transfer to Wallet", { selector: "span" })).toBeInTheDocument();
-    expect(within(transfer).queryByText("waiting for its bank row")).not.toBeInTheDocument();
+    expect(within(transfer).queryByText("waiting for its bank transaction")).not.toBeInTheDocument();
     // A waiting split entry is tagged by its own state.
     const split = document.getElementById("transaction-tx-split")!;
-    expect(within(split).getByText("waiting for its bank row")).toHaveTextContent(/matches it to the entry/);
+    expect(within(split).getByText("waiting for its bank transaction")).toHaveTextContent(/matches it to the entry/);
   });
 
   it("keeps each row's actions in Upcoming", async () => {
@@ -2611,6 +2696,55 @@ describe("Account register: the three views (#1186, decision 229)", () => {
     expect(await menu("Example Check")).toEqual(["Mark paid", "Delete"]);
   });
 
+  describe.each(["loan", "property"] as const)("on a %s with a feed (#1660)", (type) => {
+    const lender = { ...CASH, type, feed_provider: "simplefin" as const };
+    const open = (over: Partial<Parameters<typeof row>[0]>, routes = {}) =>
+      register(lender, [row({ id: "tx-occ", payee: "Example Lender", account_path: CASH.path, ...over })], "/accounts/a-3?status=upcoming", {
+        "GET /accounts": ok([lender]),
+        "GET /accounts/{account_id}/loan-terms": ok(null),
+        "GET /accounts/{account_id}/equity": ok({ has_linked_loans: false, loans: [] }),
+        ...routes,
+      });
+    const menu = async (user: ReturnType<typeof open>["user"]) => {
+      await user.click(await screen.findByRole("button", { name: "More actions for Example Lender" }));
+      return screen.getAllByRole("menuitem").map((item) => item.textContent);
+    };
+
+    it("Mark paid enters a planned bill as pending", async () => {
+      const { user } = open({ schedule_id: "s-1", origin: "rule" }, { "POST /expected/{transaction_id}/settle": ok({}) });
+      expect(await menu(user)).toEqual(["Enter", "Override", "Mark paid", "Find payment", "Skip"]);
+      await user.click(screen.getByRole("menuitem", { name: "Mark paid" }));
+      const confirm = await screen.findByRole("group", { name: "Mark Example Lender paid" });
+      expect(confirm).toHaveTextContent(
+        "Paid enters this as pending, -$55.00 on Nov 5, 2026, and it counts in the balance. It stays pending, so the lender's or bank's own transaction can still match it if one comes.",
+      );
+      await user.click(within(confirm).getByRole("button", { name: "Paid" }));
+      await waitFor(() =>
+        expect(apiMock.POST).toHaveBeenCalledWith("/expected/{transaction_id}/settle", {
+          params: { path: { transaction_id: "tx-occ" } },
+          body: {},
+        }),
+      );
+      expect(apiMock.POST).not.toHaveBeenCalledWith("/transactions/{tx_id}/post", expect.anything());
+    });
+
+    it("Find payment matches the lender's row to the bill", async () => {
+      const { user } = open({ schedule_id: "s-1", origin: "rule" }, { "POST /matching/match": ok({}) });
+      await menu(user);
+      await user.click(screen.getByRole("menuitem", { name: "Find payment" }));
+      expect(await screen.findByText(/Which bank transaction paid this/)).toBeInTheDocument();
+    });
+
+    it.each([
+      ["a manual transaction", { status: "pending", origin: "human" }, ["Edit", "Split…", "Void…", "Find payment"]],
+      ["a split", { status: "pending", origin: "human", split_lines: 2, category_path: null, split_account_path: CASH.path }, ["Edit", "Find payment"]],
+      ["an entered bill", { status: "pending", origin: "rule", schedule_id: "s-1" }, ["Edit", "Split…", "Void…", "Find payment"]],
+    ] as const)("offers no Post on %s", async (_what, over, actions) => {
+      const { user } = open(over);
+      expect(await menu(user)).toEqual(actions);
+    });
+  });
+
   it("marks an expected row paid on an account with no bank feed by posting it as entered", async () => {
     const occurrence = row({ id: "tx-occ", payee: "Example Allowance", schedule_id: "s-1", origin: "rule", account_path: "assets.wallet" });
     const { user } = register(CASH, [occurrence], "/accounts/a-3?status=upcoming", {
@@ -2621,9 +2755,9 @@ describe("Account register: the three views (#1186, decision 229)", () => {
     const confirm = await screen.findByRole("group", { name: "Mark Example Allowance paid" });
     // No bank row to pick: it says what Paid does.
     expect(confirm).toHaveTextContent(
-      "This account has no bank feed, so there is no bank row to match. Paid posts this as entered, -$55.00 on Nov 5, 2026, and it counts in the balance now.",
+      "This account has no bank feed, so there is no bank transaction to match. Paid posts this as entered, -$55.00 on Nov 5, 2026, and it counts in the balance now.",
     );
-    expect(screen.queryByText(/Which bank row paid this/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Which bank transaction paid this/)).not.toBeInTheDocument();
     const before = pageQueries().length;
     await user.click(within(confirm).getByRole("button", { name: "Paid" }));
     await waitFor(() =>
@@ -2635,8 +2769,8 @@ describe("Account register: the three views (#1186, decision 229)", () => {
     expect(screen.queryByRole("group", { name: "Mark Example Allowance paid" })).not.toBeInTheDocument();
   });
 
-  it("finds the bank row of a transfer whose other account has a feed, and never posts it (#1609)", async () => {
-    const savings = accountOut({ id: "a-2", name: "Savings", path: "assets.savings", type: "savings", connection_id: "conn-1" });
+  it("finds the bank transaction of a transfer whose other account has a feed, and never posts it (#1609)", async () => {
+    const savings = accountOut({ id: "a-2", name: "Savings", path: "assets.savings", type: "savings", connection_id: "conn-1", feed_provider: "simplefin" });
     const transfer = row({
       id: "tx-move", payee: null, schedule_id: "s-1", origin: "rule", account_path: "assets.wallet",
       is_transfer: true, transfer_account_path: savings.path, category_path: null,
@@ -2665,16 +2799,16 @@ describe("Account register: the three views (#1186, decision 229)", () => {
     );
   });
 
-  it("still asks which bank row paid on an account with a feed", async () => {
+  it("still asks which bank transaction paid on an account with a feed", async () => {
     const occurrence = row({ id: "tx-occ", payee: "Example Water Co", schedule_id: "s-1", origin: "rule" });
     const { user } = register(FED, [occurrence], "/accounts/a-1?status=upcoming");
     await screen.findByText("Example Water Co");
     await chooseRowAction(user, "Example Water Co", "Mark paid");
-    expect(await screen.findByText(/Which bank row paid this/)).toBeInTheDocument();
+    expect(await screen.findByText(/Which bank transaction paid this/)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Paid" })).not.toBeInTheDocument();
   });
 
-  it("lists the entries no bank row fits under Account reconciliation, in Not cleared only, with Keep", async () => {
+  it("lists the entries no bank transaction fits under Account reconciliation, in Not cleared only, with Keep", async () => {
     const group = splitEntriesOut({
       account_id: "a-1",
       account: "assets.checking",
@@ -2695,7 +2829,7 @@ describe("Account register: the three views (#1186, decision 229)", () => {
     await user.click(tab("Not cleared"));
     const block = await screen.findByRole("region", { name: "Account reconciliation" });
     expect(block).toHaveTextContent(
-      "These are older split entries no bank row fits. Keep leaves an entry as recorded and stops waiting for a row; Unmerge in the split editor takes a Keep back.",
+      "These are older split entries no bank transaction fits. Keep leaves an entry as recorded and stops waiting for one; Undo Keep in the split editor takes a Keep back.",
     );
     // Only the entry the server flags, with its date, name and amount.
     const lines = within(block).getAllByRole("listitem");
@@ -2913,7 +3047,7 @@ describe("Void and restore (#637, decision 174)", () => {
   });
 });
 
-describe("AccountRegister Merge… (#1042)", () => {
+describe("AccountRegister Match… (#1042)", () => {
   const entryRow = instanceRow({
     id: "tx-pay-1",
     description: "EXAMPLE PAYROLL",
@@ -2955,15 +3089,15 @@ describe("AccountRegister Merge… (#1042)", () => {
       "POST /matching/link-preview": ok(linkPreview()),
     });
     const { user } = render();
-    expect(await screen.findByText("waiting for its bank row")).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "Merge…" }));
-    expect(await screen.findByRole("heading", { name: "Merge split entries on Example 401(k)" })).toBeInTheDocument();
+    expect(await screen.findByText("waiting for its bank transaction")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Match…" }));
+    expect(await screen.findByRole("heading", { name: "Match split entries on Example 401(k)" })).toBeInTheDocument();
     expect(apiMock.GET).toHaveBeenCalledWith("/merges", { params: { query: { account: "acct-401k" } } });
     for (const name of [/EXAMPLE PAYROLL/, /EXAMPLE BONUS/, /EXAMPLE PLAN CONTRIBUTION/])
       await user.click(screen.getByRole("checkbox", { name }));
     await user.click(screen.getByRole("button", { name: "Preview" }));
-    await user.click(await screen.findByRole("button", { name: "Merge" }));
-    expect(await screen.findByText("Merged. The bank row is now the record of 2 split entries.")).toBeInTheDocument();
+    await user.click(await screen.findByRole("button", { name: "Match" }));
+    expect(await screen.findByText("Matched. The bank transaction is now the record of 2 split entries.")).toBeInTheDocument();
     expect(apiMock.POST).toHaveBeenLastCalledWith("/merges", {
       body: expect.objectContaining({ dry_run: false, account: "acct-401k" }),
     });
@@ -2973,20 +3107,20 @@ describe("AccountRegister Merge… (#1042)", () => {
     world([instanceRow()]);
     mockApi({
       "GET /accounts/{account_id}": ok(
-        accountOut({ id: "acct-401k", path: "assets.retirement", connection_id: "conn-1" }),
+        accountOut({ id: "acct-401k", path: "assets.retirement", connection_id: "conn-1", feed_provider: "simplefin" }),
       ),
       "GET /connections": ok([]),
       "GET /merges": ok([splitEntriesOut()]),
     });
     render();
-    expect(await screen.findByRole("button", { name: "Merge…" })).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: "Match…" })).toBeInTheDocument();
   });
 
-  it("is not offered when nothing on the page waits for a bank row", async () => {
+  it("is not offered when nothing on the page waits for a bank transaction", async () => {
     world([instanceRow()]);
     render();
     await screen.findByText(/^Transfer to /, { selector: "td span" });
-    expect(screen.queryByRole("button", { name: "Merge…" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Match…" })).not.toBeInTheDocument();
   });
 });
 
@@ -3045,7 +3179,7 @@ describe("AccountRegister transfer recommendations (#1491)", () => {
     await chooseRowAction(user, "Card payment", "Find transfer…");
     await waitFor(() => expect(candidateCalls()).toEqual([{ params: { query: { transaction: "t-old" } } }]));
     const finder = await screen.findByRole("group", { name: "Find transfer" });
-    expect(finder).toHaveTextContent("A transfer to Reserve, its row Mar 2, 2025");
+    expect(finder).toHaveTextContent("A transfer to Reserve, its date Mar 2, 2025");
     await user.click(within(finder).getByRole("button", { name: "Link transfer…" }));
     await user.click(await screen.findByRole("button", { name: "Link transfer" }));
     await waitFor(() =>

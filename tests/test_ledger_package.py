@@ -15,6 +15,7 @@ import purser.ledger as ledger
 
 PUBLIC = {
     "CATEGORY_TYPES",
+    "AccountClosedError",
     "LedgerError",
     "NotFoundError",
     "PathConflictError",
@@ -28,6 +29,7 @@ PUBLIC = {
     "RowBusy",
     "SECURITIES_PATH",
     "SPENDING_BASELINES",
+    "SPENDING_GROUPS_MAX",
     "SPLIT_REMAINDER_MEMO",
     "SYSTEM_ROOT",
     "SYSTEM_TYPES",

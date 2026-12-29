@@ -226,7 +226,8 @@ lender's figure. Purser updates a mapped loan to the lender's reported
 balance, with a row labelled **Balance the lender reported** for the
 adjustment: an entry you make is kept, and the next sync on or after its
 date brings the balance back to the lender's figure, including a split's
-loan line or a transfer entered on the paying account.
+loan line, a transfer entered on the paying account, or a payment entered
+on the loan itself.
 Closing a loan
 posts what is left the same way, and money put in (`kind: "capital"`) is for
 assets only. See [Loans](../../explanation/balances/#loans). To track rate

@@ -15,7 +15,7 @@ from hypothesis import strategies as st
 from sqlalchemy import Engine, event, select, text
 from sqlalchemy.orm import Session
 
-from purser import transaction_identity, webhook_data, webhooks
+from purser import db, transaction_identity, webhook_data, webhooks
 from purser.models import Event
 from tests.conftest import today
 from tests.event_receiver import Receiver as CallbackReceiver
@@ -371,7 +371,10 @@ def test_identity_reads_are_batched_for_a_full_register_page(
         if "transactions.stable_id" in statement:
             seen.append(statement)
 
-    event.listen(migrated_engine, "before_cursor_execute", record)
+    # The engine the app reads through now: a test that ran earlier in this
+    # process may have replaced the one the session's fixture made (#1642).
+    engine = db.get_engine()
+    event.listen(engine, "before_cursor_execute", record)
     try:
         counts = []
         for size in (1, 200):
@@ -380,9 +383,10 @@ def test_identity_reads_are_batched_for_a_full_register_page(
             assert result.status_code == 200, result.text
             assert len(result.json()["items"]) == size
             counts.append(len(seen))
+        assert counts[0] > 0, "the listener saw no statement"
         assert counts[0] == counts[1] <= 3
     finally:
-        event.remove(migrated_engine, "before_cursor_execute", record)
+        event.remove(engine, "before_cursor_execute", record)
 
 
 def _assert_no_revisions(body: Any, revisions: set[str]) -> None:

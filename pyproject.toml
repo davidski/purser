@@ -1,6 +1,6 @@
 [project]
 name = "purser"
-version = "2026.12.9"
+version = "2027.1.0"
 description = "The privately hosted finance back-end, designed for use by your personal AI Agent"
 readme = "README.md"
 license = "PolyForm-Noncommercial-1.0.0"
@@ -34,9 +34,9 @@ purser = "purser.cli:app"
 [dependency-groups]
 dev = [
     "ruff>=0.5",
-    "mypy>=1.10",
+    "mypy>=1.10,<2.5",  # 2.5 infers more strictly: seven errors to fix first (#1736)
     "pytest>=8.2",
-    "hypothesis>=6.100",
+    "hypothesis>=6.100,<6.173.3",  # newer releases fail a matching property (#1750)
     "testcontainers[postgres]>=4.5",
     "types-python-dateutil",
     "python-multipart>=0.0.32",
@@ -93,3 +93,10 @@ testpaths = ["tests"]
 # off for a debugging session.
 timeout = 300
 timeout_method = "signal"
+
+[tool.uv]
+# sse-starlette comes in through mcp, which asks only for >=3. Its 4 and 5
+# (December 2026) change how a stream closes and what an event accepts, and
+# mcp and fastmcp are not tested against them yet: both lock a 3.x. Lift this
+# when they move.
+constraint-dependencies = ["sse-starlette<4"]

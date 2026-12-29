@@ -29,10 +29,17 @@ const group = (key: string, name: string, total: string, extra: Partial<Spending
   has_children: false,
   total,
   transaction_count: 1,
+  share_pct: null,
+  previous: null,
+  change: null,
   ...extra,
 });
 
-const payee = (name: string, total: string): SpendingGroup => ({ ...group(name, name, total), path: null });
+const payee = (name: string, total: string, extra: Partial<SpendingGroup> = {}): SpendingGroup => ({
+  ...group(name, name, total),
+  path: null,
+  ...extra,
+});
 
 function summary(query: Query, groups: SpendingGroup[], grandTotal: string, more: Partial<SpendingSummary> = {}): SpendingSummary {
   return {
@@ -75,7 +82,7 @@ function answer(q: Query, overrides: Partial<Record<string, (q: Query) => Spendi
   if (!q.start) key = "anything";
   else if (q.category === "income") key = same(NOV) ? "income" : "incomeBefore";
   else if (q.group_by === "month") key = "months";
-  else if (q.group_by === "payee") key = same(OCT) ? "payeesBefore" : "payees";
+  else if (q.group_by === "payee") key = "payees";
   else if (q.category === "expenses.dining") key = "dining";
   else if (same(NOV)) key = "current";
   else if (same(OCT)) key = "previous";
@@ -93,12 +100,15 @@ function answer(q: Query, overrides: Partial<Record<string, (q: Query) => Spendi
     case "payees":
       return summary(
         q,
-        [payee("Corner Grocer", "251.35"), payee("Bistro Nine", "80.20"), payee("(none)", "6.25")],
+        [
+          payee("Corner Grocer", "251.35", { share_pct: 11, previous: "200.00", change: "51.35" }),
+          payee("Bistro Nine", "80.20", { share_pct: 4, previous: "0", change: "80.20" }),
+          // The earlier list was cut short: what this group was is unknown.
+          payee("(none)", "6.25", { share_pct: 0 }),
+        ],
         "2187.80",
         { group_count: 5, truncated: true },
       );
-    case "payeesBefore":
-      return summary(q, [payee("Corner Grocer", "200.00")], "2141.50");
     case "dining":
       return summary(
         q,
@@ -489,13 +499,20 @@ describe("Spending", () => {
       "/transactions?payee=Corner+Grocer&start=2026-11-01&end=2026-11-17",
     );
     expect(within(list).getByText("11% · $51.35 more than October")).toBeInTheDocument();
-    // Not in October's complete list: new this period.
+    // Nothing in October: new this period.
     expect(within(list).getByText("4% · $80.20 more than October")).toBeInTheDocument();
-    // Rows without a payee are one group with no payee to filter by.
-    expect(within(list).getByText("No payee")).toBeInTheDocument();
+    // Rows without a payee are one group with no payee to filter by. A
+    // change the server does not know is not shown.
+    const none = within(list).getByText("No payee").closest("li")!;
+    expect(within(none).getByText("<1%")).toBeInTheDocument();
+    expect(within(none).queryByText(/October/)).not.toBeInTheDocument();
     expect(within(list).getAllByRole("link")).toHaveLength(2);
     expect(screen.getByText("The 3 largest payees are shown; 2 more are in the total.")).toBeInTheDocument();
-    expect(summaryQueries()).toContainEqual(expect.objectContaining({ group_by: "payee", limit: 50, ...NOV }));
+    // One read: the shares and changes are the server's, nothing is fetched
+    // to work them out.
+    expect(summaryQueries().filter((q) => q.group_by === "payee")).toEqual([
+      { group_by: "payee", limit: 50, ...NOV, previous_start: OCT.start, previous_end: OCT.end },
+    ]);
   });
 
   it("opens on payees from the address", async () => {

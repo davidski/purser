@@ -41,6 +41,8 @@ export function useSaveConfig(onError: (message: string) => void) {
       // and how far back uncategorized ones count.
       if (body.review_uncategorized !== undefined || body.attention_uncategorized_days !== undefined)
         qc.invalidateQueries({ queryKey: ATTENTION_KEY });
+      // Scheduled transactions came or went on every account (#1674).
+      if (body.schedule_materialize_days !== undefined) qc.invalidateQueries();
     },
     onError: (e) => onError(e.message),
   });

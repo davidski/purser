@@ -67,7 +67,7 @@ class TestTheList:
             ],
         )
         assert schedule["payee_match_texts"] == _texts(("xstrm", True), "sm")
-        assert schedule["payee_match_text"] == "xstrm"
+        assert "payee_match_text" not in schedule
         kept = _patch(client, schedule, amount="-16.99")
         assert kept["payee_match_texts"] == schedule["payee_match_texts"]
         replaced = _patch(client, schedule, payee_match_texts=_texts("other media"))
@@ -95,14 +95,7 @@ class TestTheList:
             ),
             ({"payee_match": "contains", "payee_match_texts": _texts("x" * 201)}, "200 characters"),
             ({"payee_match": "automatic", "payee_match_texts": _texts("xstrm")}, "only to"),
-            (
-                {
-                    "payee_match": "contains",
-                    "payee_match_texts": _texts("xstrm"),
-                    "payee_match_text": "xstrm",
-                },
-                "not both",
-            ),
+            ({"payee_match": "contains", "payee_match_text": "xstrm"}, "payee_match_text"),
         ],
     )
     def test_refusals_change_nothing(
@@ -111,7 +104,7 @@ class TestTheList:
         schedule = _schedule(client)
         resp = client.patch(f"/schedules/{schedule['id']}", json=fields)
         assert resp.status_code == 422, resp.text
-        assert says in resp.json()["detail"]
+        assert says in str(resp.json()["detail"])
         body = {
             "account": CHECKING,
             "rrule": "FREQ=MONTHLY",
@@ -149,18 +142,6 @@ class TestTheList:
         assert [(m["posted_id"], m["state"]) for m in found] == [
             (row, "confirmed" if taken else "proposed")
         ]
-
-    def test_a_client_of_the_previous_release_keeps_the_list(self, client: TestClient) -> None:
-        """It sends the first text back with every save (decision 312)."""
-        schedule = _schedule(
-            client, payee_match="contains", payee_match_texts=_texts(("xstrm", True), "sm media")
-        )
-        saved = _patch(
-            client, schedule, payee_match="contains", payee_match_text="xstrm", amount="-16.99"
-        )
-        assert saved["payee_match_texts"] == schedule["payee_match_texts"]
-        changed = _patch(client, schedule, payee_match="contains", payee_match_text="other")
-        assert changed["payee_match_texts"] == _texts("other")
 
 
 class TestAddingAText:

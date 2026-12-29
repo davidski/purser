@@ -43,7 +43,7 @@ const row = (over: Partial<TransactionOut> = {}): TransactionOut => ({
 const page = (items: TransactionOut[], extra: Record<string, unknown> = {}) =>
   ok({ items, total: items.length, limit: 50, offset: 0, ...extra });
 
-const CHECKING = accountOut({ id: "a-1", name: "Everyday Checking", path: "assets.checking", connection_id: "c-1" });
+const CHECKING = accountOut({ id: "a-1", name: "Everyday Checking", path: "assets.checking", connection_id: "c-1", feed_provider: "simplefin" });
 const SAVINGS = accountOut({ id: "a-2", name: "Reserve Savings", path: "assets.savings", type: "savings" });
 const CASH = accountOut({ id: "a-3", name: "Wallet Cash", path: "assets.cash", type: "cash" });
 

@@ -26,7 +26,7 @@ from purser.core import lots as core_lots
 from purser.decimals import plain
 from purser.holdings import cash as trade_cash
 from purser.holdings import held, lotbook, projection
-from purser.ledger import LedgerError, NotFoundError
+from purser.ledger import AccountClosedError, LedgerError, NotFoundError
 from purser.models import (
     Account,
     ApiToken,
@@ -176,7 +176,7 @@ def require_lot_account(account: Account) -> None:
     whatever supplies its share count (#1324, decision 364)."""
     _require_brokerage(account)
     if account.closed_at is not None:
-        raise LedgerError(f"account {account.path} is closed (read-only)")
+        raise AccountClosedError(account.path)
 
 
 def _require_brokerage(account: Account) -> None:
@@ -203,7 +203,7 @@ def require_manual(account: Account) -> None:
             "it to holdings_source 'manual' (PATCH /accounts/{id})."
         )
     if account.closed_at is not None:
-        raise LedgerError(f"account {account.path} is closed (read-only)")
+        raise AccountClosedError(account.path)
 
 
 def open_position(session: Session, account_id: uuid.UUID, symbol: str) -> Position | None:
@@ -692,8 +692,8 @@ def _record(
             f"{exc} — the linked lot counts from {occurred_on.isoformat()}, and the "
             f"disposal(s) {named} between the buy and the capture day were recorded before "
             "it and drew on no lot: reverse them, link the buy, then record them again "
-            "naming this lot (if a bank row took over a sale's cash, the re-recorded sale is "
-            "refused with cash_already_recorded naming that row: pass its transaction_id)",
+            "naming this lot (if a bank transaction took over a sale's cash, the re-recorded sale "
+            "is refused with cash_already_recorded naming that row: pass its transaction_id)",
         ) from exc
     plan = trade_cash.plan(
         kind,

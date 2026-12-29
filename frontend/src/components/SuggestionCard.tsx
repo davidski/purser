@@ -378,12 +378,12 @@ function SplitBackingCard({
       <p className="mt-1 text-xs text-muted-foreground">
         The split of {formatDate(draft.split_date)} on {accountName(draft.split_account)}
         {draft.payee ? ` (${draft.payee})` : ""} has a split entry on {accountName(draft.account)} of{" "}
-        {formatMoney(negateMoney(draft.line_amount))}, waiting for its bank row.
+        {formatMoney(negateMoney(draft.line_amount))}, waiting for its bank transaction.
       </p>
       <Table className="mt-2 text-xs">
         <thead>
           <tr>
-            <Th>Bank row on {accountName(draft.account)}</Th>
+            <Th>Bank transaction on {accountName(draft.account)}</Th>
             <Th>Status</Th>
             <Th className="text-right">Amount</Th>
           </tr>
@@ -400,14 +400,14 @@ function SplitBackingCard({
       </Table>
       <p className="mt-1 text-xs text-muted-foreground">
         {several
-          ? "These rows arrived together and add up to the entry exactly. Match them and the money counts once."
+          ? "These bank transactions arrived together and add up to the entry exactly. Match them and the money counts once."
           : "Its amount is exactly the entry's. Match it and the money counts once instead of twice."}
       </p>
       <Link
         className="mt-2 inline-block text-xs underline"
         to={`/selection?id=${draft.split_transaction_id}${draft.rows.map((r) => `&id=${r.id}`).join("")}`}
       >
-        Inspect the split and {several ? "the rows" : "the row"}
+        Inspect the split and {several ? "the bank transactions" : "the bank transaction"}
       </Link>
       {linking && (
         <div className="mt-3">
@@ -425,7 +425,7 @@ function SplitBackingCard({
       )}
       <div className="mt-3 flex flex-wrap gap-2">
         {!linking && (
-          <Hint text="The row becomes the split entry's record on that account, without changing the split">
+          <Hint text="The bank transaction becomes the split entry's record on that account, without changing the split">
             <Button size="sm" disabled={decide.isPending} onClick={() => setLinking(true)}>
               Match to the split entry…
             </Button>
@@ -439,7 +439,7 @@ function SplitBackingCard({
         >
           Snooze 30d
         </Button>
-        <Hint text="Remembered: this row is never matched to that split entry, by a card or on its own">
+        <Hint text="Remembered: this bank transaction is never matched to that split entry, by a card or on its own">
           <Button
             size="sm"
             variant="destructive"
@@ -534,7 +534,7 @@ function SplitCard({
               <Td className="text-muted-foreground">
                 {/^\[.*\]$/.test(l.target)
                   ? l.backing_ids.length
-                    ? `${l.backing_ids.length} bank row${l.backing_ids.length === 1 ? "" : "s"}`
+                    ? `${l.backing_ids.length} bank transaction${l.backing_ids.length === 1 ? "" : "s"}`
                     : "none yet"
                   : ""}
               </Td>
@@ -691,11 +691,11 @@ function TransferPairCard({
         Inspect both transactions
       </Link>
       <p className="mt-2 text-xs text-muted-foreground">
-        Equal amounts and nearby dates do not prove a transfer. Check both rows' bank text;
+        Equal amounts and nearby dates do not prove a transfer. Check both transactions' bank text;
         purchases, refunds and investment allocations can coincide.
       </p>
       <p className="mt-1 text-xs text-muted-foreground">
-        Linking combines these rows as one transfer. You can unlink it in the account register.
+        Linking combines these transactions as one transfer. You can unlink it in the account register.
       </p>
 
       {linking && (
@@ -748,7 +748,7 @@ function TransferPairCard({
         )}
         {rejecting && (
           <>
-            <Hint text="Never link these two rows automatically — no rule or keyword will">
+            <Hint text="Never link these two transactions automatically — no rule or keyword will">
               <Button
                 size="sm"
                 variant="destructive"

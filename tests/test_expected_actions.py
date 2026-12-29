@@ -268,12 +268,9 @@ class TestListedWhere:
             assert matching.late_expected_count(session) == 2
             assert matching.late_expected_count(session, entries=True) == 1
 
-    @pytest.mark.parametrize(
-        ("accounts", "tool"),
-        [((CHECKING, SAVINGS), "match"), ((WALLET, ENVELOPE), "settle_expected")],
-    )
+    @pytest.mark.parametrize("accounts", [(CHECKING, SAVINGS), (CHECKING, WALLET)])
     def test_a_late_pending_transfer_is_an_unmatched_entry(
-        self, seeded: TestClient, accounts: tuple[str, str], tool: str
+        self, seeded: TestClient, accounts: tuple[str, str]
     ) -> None:
         """A transfer recorded as pending is late from the day after its date
         in the report, so Needs attention counts and lists it, and every read
@@ -296,7 +293,7 @@ class TestListedWhere:
             (group,) = attention.picture(session)["groups"]
             assert group["key"] == "unmatched_entries"
             assert [i["id"] for i in group["items"]] == [late]
-            assert [a["tool"] for a in group["items"][0]["actions"]] == [tool]
+            assert [a["tool"] for a in group["items"][0]["actions"]] == ["match"]
             # Counted on the account the report lists it on: the payer's side.
             ids = {
                 path: session.execute(select(Account.id).where(Account.path == path)).scalar_one()
@@ -311,6 +308,72 @@ class TestListedWhere:
         _ok(c.post(f"/expected/{late}/remind"))
         assert _counts(c)["unmatched_entries"] == 0
         assert _unmatched(c)[late]["attention"] is None
+
+    def test_what_a_person_entered_where_no_bank_row_can_come_is_never_late(
+        self, seeded: TestClient, pinned_clock: PinnedClock
+    ) -> None:
+        """No feed sends a row for it, so the entry is the record (decision
+        461): entered after the fact or ahead of its date, a transfer between
+        two such accounts, a split, ticked or not. A schedule's payment
+        nobody made is late on any account. A feed brings the rule back."""
+        from purser import webhooks
+
+        c = seeded
+        ahead = _planned(c, pinned_clock, account=WALLET)
+        after = _entry(c, days_ago=30, account=WALLET)
+        ticked = _entry(c, days_ago=31, account=WALLET)
+        _ok(c.put(f"/transactions/{ticked}/cleared", json={"cleared": True}))
+        transfer = _pending_transfer(c, WALLET, ENVELOPE, days_ago=30)
+        planned_transfer = _ok(
+            c.post(
+                "/transactions/transfer",
+                json={
+                    "from_account": WALLET,
+                    "to_account": ENVELOPE,
+                    "amount": "11.00",
+                    "date": (today() - timedelta(days=30)).isoformat(),
+                    "status": "expected",
+                },
+            ),
+            201,
+        )["id"]
+        split = _entry(c, days_ago=32, account=WALLET)
+        lines = [
+            {"category": UTILITIES, "amount": "-10.00"},
+            {"category": f"[{SAVINGS}]", "amount": "-13.40"},
+        ]
+        _ok(c.put(f"/transactions/{split}/split", json={"lines": lines}))
+        bill = _monthly(c, pinned_clock, account=WALLET)["late"]
+        never = {after, ticked, transfer, planned_transfer, split, ahead}
+
+        rows = _unmatched(c)
+        assert never <= rows.keys()  # still open, so still in the report
+        assert {(rows[i]["late"], rows[i]["attention"]) for i in never} == {(False, None)}
+        assert (rows[bill]["late"], rows[bill]["attention"]) == (True, "late_bill")
+        for tx_id in never:
+            detail = _ok(c.get(f"/expected/{tx_id}"))
+            assert (detail["late"], detail["attention"]) == (False, None)
+        counts = _counts(c)
+        assert (counts["late_bills"], counts["unmatched_entries"]) == (1, 0)
+        with purser.db.get_sessionmaker().begin() as session:
+            (group,) = attention.picture(session)["groups"]
+            assert [i["id"] for i in group["items"]] == [bill]
+            assert matching.late_expected_count(session) == 1
+            assert matching.late_expected_count(session, entries=True) == 0
+            assert webhooks.emit_late_bills(session) == 1
+        # It can still be marked paid from its row.
+        _ok(c.post(f"/expected/{after}/settle", json={}))
+
+        with purser.db.get_sessionmaker().begin() as session:
+            connection = Connection(provider="simplefin", status="disabled")
+            session.add(connection)
+            session.flush()
+            wallet = session.scalars(select(Account).where(Account.path == WALLET)).one()
+            wallet.connection_id = connection.id
+        rows = _unmatched(c)
+        assert {i for i in never - {after} if rows[i]["late"]} == never - {after}
+        assert rows[ticked]["attention"] == rows[transfer]["attention"] == "unmatched_entry"
+        assert rows[ahead]["attention"] == "late_bill"
 
     def test_a_proposal_takes_a_late_pending_transfer_off_the_count(
         self, seeded: TestClient, migrated_engine: Engine
@@ -354,21 +417,26 @@ class TestListedWhere:
     ) -> None:
         c = seeded
         _monthly(c, pinned_clock)
-        _entry(c, days_ago=9, account=WALLET)
+        _entry(c, days_ago=9, account=SAVINGS)
+        _entry(c, days_ago=9, account=WALLET)  # no feed: never listed
         by_account = {
             path: {
                 t["key"]: t["count"]
                 for t in _ok(c.get("/attention/summary", params={"account": path}))["types"]
             }
-            for path in (CHECKING, WALLET)
+            for path in (CHECKING, SAVINGS, WALLET)
         }
         assert (
             by_account[CHECKING]["late_bills"],
             by_account[CHECKING]["unmatched_entries"],
         ) == (1, 0)
+        assert (
+            by_account[SAVINGS]["late_bills"],
+            by_account[SAVINGS]["unmatched_entries"],
+        ) == (0, 1)
         assert (by_account[WALLET]["late_bills"], by_account[WALLET]["unmatched_entries"]) == (
             0,
-            1,
+            0,
         )
 
     def test_the_first_action_follows_the_account_and_the_flow(
@@ -435,7 +503,7 @@ class TestListedWhere:
         )
         # An entry: one action; Edit entry is the register's form.
         assert actions[fed_entry] == [("Find transaction", "match", ["posted_id"])]
-        assert actions[cash_entry] == [("Mark paid", "settle_expected", ["amount", "date"])]
+        assert cash_entry not in actions  # no bank row can come for it
         # Every label is one of the fixed set.
         assert {label for acts in actions.values() for label, _, _ in acts} <= attention.LABELS
 

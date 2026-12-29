@@ -17,6 +17,7 @@ from tests import bank_text
 from tests.conftest import now, today
 from tests.people import add_person
 from tests.test_mcp import live_server  # noqa: F401 (fixture)
+from tests.test_transaction_history import _without_ids
 
 QUEUE = "/agent-requests"
 PAGE = {"kind": "page", "route": "/", "title": "Overview"}
@@ -558,8 +559,9 @@ def test_saved_search_withhold_in_claim_and_thread(
         result = response.json()
         assert result["view"]["route"] == "/transactions"
         if withhold == "amount":
+            text = _without_ids(response.text)  # a time can read "…:42.10…" (#1645)
             for private in ("42.10", "amount:>100", "10..20", "385.75", "739561"):
-                assert private not in response.text
+                assert private not in text
             for visible in (result["view"], result["anchors"][0]):
                 assert visible["filters"]["status"] == "posted"
                 assert "Example private memo" in visible["filters"]["q"]
@@ -751,7 +753,7 @@ def test_mcp_claim_answer_and_change_record(
     )
     assert "error" not in claimed, claimed
     assert "742.67" not in str(claimed)
-    assert "739561" not in str(claimed)
+    assert "739561" not in _without_ids(claimed)
     assert 'memo:"Check amount:"' in claimed["anchors"][1]["filters"]["q"]
     claim_id = claimed["claim_id"]
     quoted = "I looked up py_8k2mq4x7ra."

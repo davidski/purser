@@ -220,6 +220,7 @@ def close_account(
     # discovery — honest); mirrors feed.service.map_account's holder clearing.
     unmapped = account.connection_id is not None or account.external_id is not None
     if unmapped:
+        from purser import clearing  # function-local: clearing reads this package
         from purser.holdings import service as holdings_service
 
         # A manual period still waiting for the feed ends today (decision 88).
@@ -228,8 +229,7 @@ def close_account(
             "external_id": account.external_id,
             "connection_id": str(account.connection_id) if account.connection_id else None,
         }
-        account.external_id = None
-        account.connection_id = None
+        marked = clearing.leave_feed(session, account, clock.ledger_today())
         audit.record(
             session,
             actor_token_id=actor,
@@ -237,7 +237,12 @@ def close_account(
             entity_type="account",
             entity_id=account.id,
             before=before,
-            after={"external_id": None, "connection_id": None, "reason": "closed"},
+            after={
+                "external_id": None,
+                "connection_id": None,
+                "reason": "closed",
+                "marked_cleared": [str(stable_id) for stable_id in marked],
+            },
         )
 
     # (g) Close.

@@ -5,7 +5,7 @@ import { QueryState } from "../../components/QueryState";
 import { Button, Card, CardTitle, ErrorText, Input, Label } from "../../components/ui";
 import { Saved, selectClass, useSaveConfig, type ConfigOut } from "./saveConfig";
 import Reachability from "./Reachability";
-import AttentionWindowCard from "./AttentionWindow";
+import AttentionWindowCard, { ScheduleWindowCard } from "./AttentionWindow";
 
 /** IANA zones the browser knows, for the time zone suggestions. UTC first:
  * some engines leave it out of supportedValuesOf. */
@@ -94,26 +94,27 @@ function MatchingCard({ initial }: { initial: ConfigOut }) {
 
   return (
     <Card>
-      <CardTitle>When a bank row arrives for something Purser already recorded</CardTitle>
+      <CardTitle>When a bank transaction arrives for something Purser already recorded</CardTitle>
       <p className="mb-4 text-sm text-muted-foreground">
         The other side of a transfer, a scheduled bill, a transaction you entered by hand, a split
-        entry. A match is certain when nothing else reads the row another way: for a transfer, the
+        entry. A match is certain when nothing else reads the bank transaction another way: for a transfer, the
         exact opposite amount with a transfer word or a rule; for a scheduled bill, the payee, the
         date and an amount the schedule&apos;s own Amount setting allows (the exact
         amount for a fixed bill unless you change it, any amount for an estimate); for a
         transaction you entered by hand, exactly its amount inside the days set below, when the
-        entry and the row are each other&apos;s only fit (its payee plays no part). Anything else
-        waits as a card. Every match made on its own is listed
-        under Done for you or in the register, with Undo. A bank row for a transfer you recorded
-        yourself is added to it when it is the only row of that amount within the transfer window;
+        entry and the bank transaction are each other&apos;s only fit (its payee plays no part). Anything else
+        waits as a card. A scheduled bill matched at another amount than the scheduled one is
+        listed in Needs attention under Done for you, where you can send it back to review. A
+        bank transaction for a transfer you recorded
+        yourself is added to it when it is the only one of that amount within the transfer window;
         under Recommend it waits for your approval too.
       </p>
       <p className="mb-4 text-sm text-muted-foreground">
-        Two bank rows of exactly opposite amounts on two of your accounts are paired as a transfer
+        Two bank transactions of exactly opposite amounts on two of your accounts are paired as a transfer
         when they are at most this many days apart (5 by default): linked on their own when
-        certain, otherwise recommended. Rows up to 7 days apart are recommended, not linked on
+        certain, otherwise recommended. Those up to 7 days apart are recommended, not linked on
         their own, unless a transfer rule you made covers them. In the register you can link any
-        two rows yourself, whatever their dates.
+        two transactions yourself, whatever their dates.
       </p>
       <div className="flex flex-wrap items-end gap-2">
         <div className="space-y-1">
@@ -144,7 +145,7 @@ function MatchingCard({ initial }: { initial: ConfigOut }) {
           </select>
         </div>
         <div className="space-y-1">
-          <Label htmlFor={entryId}>Match a manual entry to a bank row within (days)</Label>
+          <Label htmlFor={entryId}>Match a manual transaction to a bank transaction within (days)</Label>
           <Input
             id={entryId}
             className="w-24"
@@ -174,7 +175,7 @@ function MatchingCard({ initial }: { initial: ConfigOut }) {
         </Button>
       </div>
       <p id={`${entryId}-help`} className="mt-2 text-sm text-muted-foreground">
-        A manual entry matches the only bank row on its account with exactly its amount
+        A manual transaction matches the only bank transaction on its account with exactly its amount
         inside this many days (0 to {ENTRY_MATCH_MAX_DAYS}; 5 by default).
       </p>
       <Saved visible={save.isSuccess} />
@@ -237,6 +238,7 @@ export default function General() {
           <TimeZoneCard initial={config.data} />
           <MatchingCard initial={config.data} />
           <AttentionWindowCard initial={config.data} />
+          <ScheduleWindowCard initial={config.data} />
           <LinksCard initial={config.data} />
         </>
       ) : (

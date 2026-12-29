@@ -210,7 +210,7 @@ def test_the_scan_finds_the_emitters() -> None:
     assert not unresolved, unresolved
     for name in (
         "transaction.posted",  # a literal
-        "transaction.split_backing_added",  # a module constant
+        "transaction.split_backing_removed",  # a module constant
         "budget.threshold",  # a module constant used by emit_once
         "transfer.confirmed",  # a parameter's default
         "transfer.auto_linked",  # a parameter, given by a caller in another module
@@ -387,7 +387,7 @@ class TestStrictEmission:
         with pytest.raises(event_registry.UndeclaredPayload, match="seq"):
             events.emit(
                 None,  # type: ignore[arg-type]
-                type_="transaction.split_backing_added",
+                type_="transaction.split_backing_removed",
                 payload={"seq": "611.17"},
             )
 
@@ -451,14 +451,14 @@ class TestStrictEmission:
             events.log, "error", lambda msg, **kw: logged.append((msg, kw["problems"]))
         )
         payload = {"seq": "611.17", "probe": "x"}
-        events.emit(Session(), type_="transaction.split_backing_added", payload=payload)  # type: ignore[arg-type]
+        events.emit(Session(), type_="transaction.split_backing_removed", payload=payload)  # type: ignore[arg-type]
         assert len(added) == 1
         by_message = {msg: problems for msg, problems in logged}
         (left_out,) = [p for m, p in by_message.items() if "left out" in m]
         (served,) = [p for m, p in by_message.items() if "served as declared" in m]
         assert len(left_out) == 1 and "'probe'" in left_out[0]
         assert len(served) == 1 and "'seq'" in served[0]
-        kept, dropped = event_registry.declared_only("transaction.split_backing_added", payload)
+        kept, dropped = event_registry.declared_only("transaction.split_backing_removed", payload)
         assert kept == {"seq": "611.17"} and dropped == ["probe"]
 
 

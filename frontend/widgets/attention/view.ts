@@ -102,11 +102,11 @@ function itemWithDetails(item: AttentionItem): AttentionItem {
   return extra ? { ...item, ...extra } : item;
 }
 
-/** "2 days before the row", "the same day as the row". */
+/** "2 days before the bank transaction", "the same day as the bank transaction". */
 function daysFromRow(days: number): string {
-  if (days === 0) return "the same day as the row";
+  if (days === 0) return "the same day as the bank transaction";
   const n = Math.abs(days);
-  return `${n} day${n === 1 ? "" : "s"} ${days < 0 ? "before" : "after"} the row`;
+  return `${n} day${n === 1 ? "" : "s"} ${days < 0 ? "before" : "after"} the bank transaction`;
 }
 
 /** The two values a combination's merge needs: its entries and its row. */
@@ -119,7 +119,7 @@ function mergeArguments(c: AttentionCombination): Record<string, unknown> {
 
 function title(item: AttentionItem, withheld: boolean): string {
   // A split entries item is named by its account.
-  if (item.combinations) return item.account ?? "Split entries to merge";
+  if (item.combinations) return item.account ?? "Split entries to match";
   const text = item.headline ?? item.description ?? item.payee ?? item.label;
   if (text) return text;
   return withheld ? "Details withheld from the agent" : "Expected payment";
@@ -132,7 +132,7 @@ function metaLine(item: AttentionItem, group: string): string {
     if (n) parts.push(`${n} combined match${n === 1 ? "" : "es"}`);
     if (item.combination_count) parts.push(`the first ${item.combinations.length} shown`);
     if (item.undone)
-      parts.push(`${item.undone} merge${item.undone === 1 ? "" : "s"} undone by the bank's change of a pending row`);
+      parts.push(`${item.undone} match${item.undone === 1 ? "" : "es"} undone by the bank's change of a pending transaction`);
     return parts.join(" · ");
   }
   if (item.headline === undefined && item.payee && item.description) parts.push(item.payee);
@@ -467,7 +467,7 @@ export function render(data: NeedsAttentionResult, host: WidgetHost): void {
       h(
         "p",
         { style: "margin:0;color:var(--text-primary);" },
-        line(`Bank row ${shortDate(c.row.date)}`, c.row.description, money(c.row.amount), c.row.status),
+        line(`Bank transaction ${shortDate(c.row.date)}`, c.row.description, money(c.row.amount), c.row.status),
       ),
       h(
         "ul",

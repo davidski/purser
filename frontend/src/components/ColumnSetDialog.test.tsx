@@ -39,9 +39,9 @@ describe("Column set dialog (#1347, decision 372)", () => {
     expect(dialog.queryByRole("button", { name: "Delete" })).toBeNull();
     await user.type(dialog.getByLabelText("Name"), "  Income  ");
     await user.click(dialog.getByRole("checkbox", { name: "Shares" }));
-    await user.click(dialog.getByRole("checkbox", { name: /Paid out/ }));
-    await user.click(dialog.getByRole("button", { name: "Move Paid out up" }));
-    await user.click(dialog.getByRole("button", { name: "Move Paid out up" }));
+    await user.click(dialog.getByRole("checkbox", { name: /Dividends paid/ }));
+    await user.click(dialog.getByRole("button", { name: "Move Dividends paid up" }));
+    await user.click(dialog.getByRole("button", { name: "Move Dividends paid up" }));
     await user.click(dialog.getByRole("button", { name: "Move Price down" }));
     expect(dialog.getByRole("button", { name: "Move Price up" })).toBeEnabled();
     await user.click(dialog.getByRole("button", { name: "Save" }));
@@ -56,10 +56,10 @@ describe("Column set dialog (#1347, decision 372)", () => {
     const { user, dialog, onSave, onDelete } = open({ set: { ...set, columns: [...set.columns] } });
     expect(screen.getByRole("dialog", { name: "Edit column set" })).toBeInTheDocument();
     expect(dialog.getByRole("button", { name: "Move Value up" })).toBeDisabled();
-    expect(dialog.getByRole("button", { name: "Move Paid out down" })).toBeDisabled();
+    expect(dialog.getByRole("button", { name: "Move Dividends paid down" })).toBeDisabled();
     await user.clear(dialog.getByLabelText("Name"));
     await user.type(dialog.getByLabelText("Name"), "Paid");
-    await user.click(dialog.getByRole("button", { name: "Move Paid out up" }));
+    await user.click(dialog.getByRole("button", { name: "Move Dividends paid up" }));
     await user.click(dialog.getByRole("button", { name: "Save" }));
     expect(onSave).toHaveBeenCalledWith({ id: "set-1", name: "Paid", columns: ["paid_out", "value"] });
     await user.click(dialog.getByRole("button", { name: "Delete" }));

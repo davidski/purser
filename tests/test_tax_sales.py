@@ -13,7 +13,7 @@ import pytest
 from fastapi.testclient import TestClient
 from hypothesis import given, settings
 from hypothesis import strategies as st
-from sqlalchemy import Engine, event, select
+from sqlalchemy import event, select
 from sqlalchemy.orm import Session
 
 from purser import db, ledger
@@ -334,10 +334,11 @@ class TestScope:
         with pytest.raises(NotFoundError):
             tax.scope(db_session, account_id=uuid.uuid4())
 
-    def test_reads_are_bounded_whatever_the_positions(
-        self, migrated_engine: Engine, db_session: Session
-    ) -> None:
+    def test_reads_are_bounded_whatever_the_positions(self, db_session: Session) -> None:
         account = _manual(db_session)
+        # The engine the session reads through: a test that ran earlier in this
+        # process may have replaced the one the session's fixture made (#1642).
+        engine = db_session.get_bind()
         counts = []
         seen = [0]
 
@@ -358,12 +359,13 @@ class TestScope:
                 )
             db_session.flush()
             seen[0] = 0
-            event.listen(migrated_engine, "before_cursor_execute", count)
+            event.listen(engine, "before_cursor_execute", count)
             try:
                 _sales(db_session, account)
             finally:
-                event.remove(migrated_engine, "before_cursor_execute", count)
+                event.remove(engine, "before_cursor_execute", count)
             counts.append(seen[0])
+        assert counts[0] > 0, "the listener saw no statement"
         assert counts[0] == counts[1], counts
 
 

@@ -126,6 +126,22 @@ def _feed_row(
         return str(tx.id)
 
 
+def _connect(*paths: str) -> None:
+    """Give these accounts a bank feed, as mapping one would. Its login is
+    disabled, so it is no item of its own."""
+    from sqlalchemy import select
+
+    from purser.models import Account, Connection
+
+    with purser.db.get_sessionmaker().begin() as session:
+        connection = Connection(provider="simplefin", status="disabled")
+        session.add(connection)
+        session.flush()
+        for path in paths:
+            account = session.scalars(select(Account).where(Account.path == path)).one()
+            account.connection_id = connection.id
+
+
 def build_world(c: TestClient, engine: Engine, clock: PinnedClock) -> dict[str, Any]:
     """Every kind of attention item, once: two late bills (a schedule
     occurrence and a one-off expected row), a match card, a transfer_pair
@@ -435,6 +451,9 @@ def build_world(c: TestClient, engine: Engine, clock: PinnedClock) -> dict[str, 
         ),
         201,
     )["id"]
+    # Late as an entry only where a bank row can come for it. Last, so that
+    # nothing above is recorded as waiting for one.
+    _connect(CHECKING)
     return ids
 
 
@@ -518,7 +537,7 @@ SPEC: list[tuple[str, str, str, tuple[str, ...]]] = [
     ("problem", "rules_to_closed_accounts", "Rules to closed accounts", ()),
     ("decide", "payment_variations", "Confirm matches", ("match",)),
     ("decide", "possible_transfers", "Possible transfers", ("transfer_pair", "split_backing")),
-    ("decide", "split_entries", "Split entries to merge", ()),
+    ("decide", "split_entries", "Split entries to match", ()),
     ("decide", "uncategorized", "Uncategorized transactions", ()),
     (
         "recommended",
@@ -526,7 +545,7 @@ SPEC: list[tuple[str, str, str, tuple[str, ...]]] = [
         "Recommended scheduled transactions",
         ("schedule",),
     ),
-    ("recommended", "category_rules", "Category rules", ("split", "transfer_link", "trade_rule")),
+    ("recommended", "category_rules", "Category rules", ("split", "trade_rule")),
     ("recommended", "uncategorized_other", "Other uncategorized transactions", ()),
     ("recommended", "stale_prices", "Stale prices", ()),
     ("done", "confirmed_automatically", "Confirmed automatically", ()),
@@ -1337,12 +1356,12 @@ def test_actions_per_group(world: dict[str, Any], live_server: LiveServer) -> No
             labels.setdefault(item.get("kind", key), []).append(
                 [a["label"] for a in item["actions"]]
             )
-    # No account of this world has a bank feed, so the first action records
-    # what was paid; tests/test_expected_actions.py covers "Find payment".
+    # Checking has a bank feed, so the first action finds the bank row;
+    # tests/test_expected_actions.py covers "Mark paid", without one.
     assert labels["late_bills"] == [
-        ["Mark paid", "Change expected date", "Skip this payment", "Remind me tomorrow"]
+        ["Find payment", "Change expected date", "Skip this payment", "Remind me tomorrow"]
     ]
-    assert labels["unmatched_entries"] == [["Mark paid"]]
+    assert labels["unmatched_entries"] == [["Find transaction"]]
     assert labels["stale_prices"] == [["Record price"]]
     assert labels["match"] == [["Confirm match", "Not this one"]] * 2
     assert labels["transfer_pair"] == [["Link as transfer", "Snooze 30d", "Not a transfer"]]
@@ -1883,7 +1902,7 @@ def test_a_split_combination_shows_its_evidence_inside_the_budget(
     assert Decimal(combination["difference"]) == 0 and combination["same_payee"] is True
     assert merge_item["actions"] == [
         {
-            "label": "Merge",
+            "label": "Match",
             "tool": "merge_split_entries",
             "arguments": {"account": world[PLAN]},
             "needs": ["entries", "row_ids"],

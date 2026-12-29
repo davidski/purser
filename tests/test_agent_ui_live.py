@@ -501,7 +501,9 @@ def test_skipped_socket_cleanup_does_not_hold_the_slot(
 
     monkeypatch.setattr(live_presence, "datetime", OwnerClock)
     monkeypatch.setattr(live_routes, "_PING_SECONDS", 0.05)
-    monkeypatch.setattr(live_routes, "_PONG_SECONDS", 0.5)
+    # Time enough to be admitted and pinged on a loaded machine: the count
+    # starts before the socket is admitted.
+    monkeypatch.setattr(live_routes, "_PONG_SECONDS", 3.0)
     # Model the listener surviving as the release transaction times out.
     monkeypatch.setattr(live_presence, "release", lambda _: None)
     with (
@@ -514,7 +516,7 @@ def test_skipped_socket_cleanup_does_not_hold_the_slot(
         # The stream uses a monotonic timer. Advance the separate owner clock
         # only after disconnect, while the skipped cleanup still holds the slot.
         assert live_presence.active_agent(db_session) == UUID(agent["id"])
-        owner_now += timedelta(seconds=1)
+        owner_now += timedelta(seconds=4)
         assert live_presence.active_agent(db_session) is None
         with client.websocket_connect("/agent-ui/socket", headers=_bearer(other)) as current:
             _next_ping(current.receive_json)

@@ -315,12 +315,12 @@ def _enter(client: TestClient, **fields: Any) -> tuple[dict[str, Any], str]:
     return schedule, row
 
 
-def _back_as_it_was(client: TestClient, row: str, how: str) -> None:
+def _back_as_it_was(client: TestClient, row: str, how: str, *, amount: str = "-2500.00") -> None:
     if how == "void":
         assert client.post(f"/transactions/{row}/void").status_code == 200
         assert client.post(f"/transactions/{row}/restore").status_code == 200
     elif how == "unlink":
-        other = _feed("-2500.00", account=SAVINGS, payee="MOVE")
+        other = _feed(amount, account=SAVINGS, payee="MOVE")
         resp = client.post(
             "/matching/confirm-transfer", json={"outgoing_id": other, "incoming_id": row}
         )
@@ -362,6 +362,60 @@ def test_an_entered_occurrence_comes_back_as_itself(
     assert _instances(client, schedule["id"]) == [i for i in open_before if i[0] != row]
     (paid,) = client.get(f"/schedules/{schedule['id']}").json()["matched_instances"]
     assert paid["occurrence_date"] == today().isoformat()
+
+
+def _marker(client: TestClient, schedule_id: str, row: str) -> tuple[bool, str | None]:
+    """Whether the register says the occurrence was edited, and where the
+    schedule's detail says its amount comes from (None: not listed there)."""
+    listed = client.get(f"/schedules/{schedule_id}").json()["instances"]
+    basis = next((i["basis"] for i in listed if i["transaction_id"] == row), None)
+    return _listed(client, row)["schedule_pinned"], basis
+
+
+def _edited(client: TestClient, **fields: Any) -> tuple[dict[str, Any], str]:
+    """A schedule and its first occurrence, whose amount a person changed."""
+    schedule = _paycheck(client, payee="ACME", **fields)
+    row = _occurrence(client, schedule["id"])
+    assert _marker(client, schedule["id"], row) == (False, "fixed")
+    assert client.patch(f"/transactions/{row}", json={"amount": "2510.00"}).status_code == 200
+    assert _marker(client, schedule["id"], row) == (True, "override")
+    return schedule, row
+
+
+@pytest.mark.parametrize("how", ["void", "unlink"])
+def test_an_edited_entered_occurrence_comes_back_edited(
+    seeded: None, client: TestClient, how: str
+) -> None:
+    """#1664: the "You edited this occurrence" marker comes back with it."""
+    schedule, row = _edited(client, lines=None, amount="2500.00")
+    assert client.post(f"/expected/{row}/enter").status_code == 200
+    assert _marker(client, schedule["id"], row) == (True, "override")
+    _back_as_it_was(client, row, how, amount="-2510.00")
+    assert _marker(client, schedule["id"], row) == (True, "override")
+    assert Decimal(_listed(client, row)["amount"]) == Decimal("2510.00")
+
+
+def test_an_edited_posted_occurrence_stays_edited(seeded: None, client: TestClient) -> None:
+    """#1664, through each correction of a posted row: an edit, a void and
+    its restore."""
+    _, row = _edited(client, lines=None, amount="2500.00")
+    assert client.post(f"/transactions/{row}/post").status_code == 200
+    assert _listed(client, row)["schedule_pinned"] is True
+    _edit(client, row, payee="Renamed Payer")
+    assert _head(row) != row
+    assert _listed(client, row)["schedule_pinned"] is True
+    _back_as_it_was(client, row, "void")
+    assert _listed(client, row)["schedule_pinned"] is True
+
+
+def test_correcting_an_unedited_occurrence_does_not_mark_it(
+    seeded: None, client: TestClient
+) -> None:
+    """The marker is carried, never set: it says the planned occurrence was
+    edited, and a correction of the posted row is not that."""
+    _, row = _paid(client, "posted")
+    _edit(client, row, amount="2501.00")
+    assert _listed(client, row)["schedule_pinned"] is False
 
 
 def test_undoing_the_match_of_a_restored_occurrence_keeps_its_evidence(

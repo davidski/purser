@@ -19,8 +19,8 @@ from sqlalchemy import Engine, select, text
 from sqlalchemy.orm import Session
 
 import purser.db
-from purser import merges
-from purser.models import AuditLog, Event
+from purser import digest, merges
+from purser.models import AuditLog, Event, Merge
 from tests.conftest import now, today
 from tests.test_feed import FeedHarness, account_of, multi_payload_of
 from tests.test_migration_merges import Ledger
@@ -316,7 +316,7 @@ class TestCertainty:
         )
         assert harness.sync(cid).get("split_backing_attached", 0) == 0
         (card,) = _cards(client, "open")
-        assert card["headline"].startswith("Match the 600.00 row")
+        assert card["headline"].startswith("Match the 600.00 transaction")
         resp = client.post(f"/suggestions/{card['id']}/decide", json={"decision": "accept"})
         assert resp.status_code == 200, resp.text
         (record,) = _register(client)
@@ -424,12 +424,6 @@ class TestCertainty:
         resp = client.post(f"/suggestions/{card['id']}/decide", json={"decision": "accept"})
         assert resp.status_code == 200, resp.text
         assert _balance(client) == D("600.00")
-
-    def test_the_old_setting_is_retired(self, harness: FeedHarness) -> None:
-        resp = harness.client.put("/config", json={"split_backing_auto_attach": False})
-        assert resp.status_code == 422 and "retired" in resp.json()["detail"]
-        values = harness.client.get("/config").json()["values"]
-        assert "split_backing_auto_attach" not in values
 
 
 class TestWaiting:
@@ -690,7 +684,7 @@ class TestRecords:
             client.delete(f"/transactions/{a}/split"),
         ):
             assert resp.status_code == 422, resp.text
-            assert "unmerge" in resp.json()["detail"].lower(), resp.text
+            assert "undo" in resp.json()["detail"].lower(), resp.text
 
     def test_a_reconciliation_between_the_two_dates_is_allowed(self, harness: FeedHarness) -> None:
         pays = [_row("reg", 10, "700.00", PAYROLL), _row("bonus", 10, "1400.00", PAYROLL)]
@@ -742,26 +736,43 @@ class TestRecords:
         )
         assert resp.status_code in (200, 201), resp.text
 
-    def test_the_old_events_still_announce_a_one_to_one_match(
+    def test_one_event_announces_a_one_to_one_match(
         self, harness: FeedHarness, migrated_engine: Engine
     ) -> None:
-        """A11: transaction.split_backing_added stays emitted beside
-        merge.created for a one-to-one settlement, for one release."""
+        """merge.created and no split_backing event beside it (#1597)."""
         pays = [_row("pay", 10, "2500.00", PAYROLL)]
         cid, _ = _pay_split(harness, pays, ["-600.00"])
         harness.use_payload(_payload(pays, [_row("c", 1, "600.00", "CONTRIBUTION")], "600.00"))
         harness.sync(cid)
         with migrated_engine.connect() as conn:
-            types = sorted(
+            types = [
                 t
                 for (t,) in conn.execute(
                     text(
-                        "SELECT type FROM events WHERE type IN "
-                        "('merge.created', 'transaction.split_backing_added')"
+                        "SELECT type FROM events WHERE type LIKE 'merge.%'"
+                        " OR type LIKE 'transaction.split_backing%'"
                     )
                 )
-            )
-        assert types == ["merge.created", "transaction.split_backing_added"]
+            ]
+        assert types == ["merge.created"]
+        with purser.db.get_sessionmaker()() as session:
+            backed = digest.whats_new(session)["splits_backed"]
+            (merge,) = session.query(Merge).all()
+            (entry,) = merges.covers(session, merge)
+            (row,) = merges.record_rows(session, merge)
+        assert backed == {
+            "count": 1,
+            "lines": [
+                {
+                    "transaction_id": entry["transaction_id"],
+                    "row_id": str(row.id),
+                    "account": PLAN,
+                    "amount": "600.0000",
+                    "date": row.date.isoformat(),
+                }
+            ],
+            "truncated": False,
+        }
 
 
 class TestPurges:
@@ -859,7 +870,7 @@ class TestPurgeAndReplay:
         record it deletes; replaying the archive brings the row back by its
         bank identity and the merge is made again."""
         from purser.admin import feed_repair
-        from purser.models import Account, Merge
+        from purser.models import Account
 
         cid, a, b, pays = _two_checks(harness)
         client = harness.client
@@ -914,6 +925,24 @@ class TestRecheck:
         assert card["draft"]["taken_back"] is True
         assert [r for r in _register(client) if r["merge"]] == []
         assert harness.sync(cid).get("split_backing_attached", 0) == 0
+        with purser.db.get_sessionmaker()() as session:
+            taken_back = digest.whats_new(session)["splits_unattached"]
+            ended = session.query(Event).filter(Event.type == "merge.removed").one().payload
+            events_beside = session.query(Event).filter(
+                Event.type.like("transaction.split_backing%")
+            )
+            assert events_beside.count() == 0
+        assert taken_back == {
+            "count": 1,
+            "lines": [
+                {
+                    "transaction_id": ended["split_ids"][0],
+                    "row_id": ended["row_ids"][0],
+                    "account": PLAN,
+                }
+            ],
+            "truncated": False,
+        }
 
 
 def test_every_reason_a_merge_ended_is_a_named_constant() -> None:

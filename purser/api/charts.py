@@ -387,7 +387,7 @@ def spending_chart(
     account_filters: PostingAccountsQuery,
     start: Annotated[date_type, Query(description="First day counted.")],
     end: Annotated[date_type, Query(description="Last day counted.")],
-    limit: Annotated[int, Query(ge=1, le=charts.SPENDING_GROUPS_MAX)] = 5,
+    limit: Annotated[int, Query(ge=1, le=ledger.SPENDING_GROUPS_MAX)] = 5,
     previous_start: Annotated[
         date_type | None, Query(description="With previous_end: the period each change is from.")
     ] = None,
@@ -428,7 +428,10 @@ def spending_chart(
 
 class BudgetChartBarOut(BaseModel):
     category: str
-    name: str
+    name: str = Field(
+        description="The category's name, after as many of its parents' names as it "
+        "needs to be unlike every other bar's: 'Auto \u203a Insurance'"
+    )
     kind: Kind
     period: Period
     budget: PlainDecimal

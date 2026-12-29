@@ -170,7 +170,7 @@ export function InvestmentsStep({
                       {value === CREATE && "Holdings you enter yourself"}
                       {value === SKIP && "Transfers into it import as one-sided rows"}
                       {target && (row.suggested_path === target.path ? "Same name" : "Chosen")}
-                      {target?.connection_id && (
+                      {target?.feed_provider && (
                         <Badge variant="green" className="px-1.5 py-0">
                           Bank feed
                         </Badge>

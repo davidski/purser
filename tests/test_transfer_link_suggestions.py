@@ -162,9 +162,9 @@ def _confirm(client: TestClient, out_id: str, in_id: str, **flags: Any) -> dict[
 
 
 def _links(client: TestClient, status: str = "open") -> list[dict[str, Any]]:
-    resp = client.get("/suggestions", params={"kind": "transfer_link", "status": status})
+    resp = client.get("/suggestions", params={"status": status})
     assert resp.status_code == 200, resp.text
-    return list(resp.json())
+    return [card for card in resp.json() if card["kind"] == "transfer_link"]
 
 
 def _sweep() -> dict[str, int]:
@@ -304,7 +304,42 @@ class TestSurfaces:
         _reachable(migrated_engine)
         _confirm(client, *_pair(migrated_engine, "250.00", 0, 2))
         assert _links(client, "all") == []
-        assert client.get("/suggestions", params={"kind": "bogus"}).status_code == 422
+        for kind in ("bogus", "transfer_link"):
+            assert client.get("/suggestions", params={"kind": kind}).status_code == 422
+        assert "transfer_link" not in client.get("/suggestions/counts").json()
+
+    def test_a_decided_card_of_an_earlier_release_stays_listed(
+        self, seeded: dict[str, str], client: TestClient, migrated_engine: Engine
+    ) -> None:
+        """An upgraded database holds decided transfer_link cards: a list with
+        no kind filter still answers them, with their headline, and the card
+        reads on its own."""
+        with migrated_engine.begin() as conn:
+            for status in ("accepted", "rejected", "withdrawn"):
+                conn.execute(
+                    text(
+                        "INSERT INTO suggestions (kind, status, fingerprint, source, draft_enc)"
+                        " VALUES ('transfer_link', :status, :fp, 'confirm', :draft)"
+                    ),
+                    {
+                        "status": status,
+                        "fp": f"transfer_link:{status}",
+                        "draft": crypto.encrypt_json(
+                            {
+                                "version": 1,
+                                "from_account": CHECKING,
+                                "to_account": SAVINGS,
+                                "payee": "ZEPHYR BKG",
+                            }
+                        ),
+                    },
+                )
+        cards = _links(client, "all")
+        assert {c["status"] for c in cards} == {"accepted", "rejected", "withdrawn"}
+        assert all("when the payee is ZEPHYR BKG (or an alias)" in c["headline"] for c in cards)
+        one = client.get(f"/suggestions/{cards[0]['id']}")
+        assert one.status_code == 200 and one.json()["kind"] == "transfer_link"
+        assert _links(client) == []
 
     def test_mcp_preview_and_confirm_with_create_rule(
         self,
@@ -346,12 +381,12 @@ class TestSurfaces:
                         "confirm_links": 1,
                     },
                 ),
-                ("list_suggestions", {"kind": "transfer_link"}),
+                ("list_suggestions", {}),
                 ("list_rules", {"type": "transfer_link"}),
             ],
         )
         assert confirmed["linked_by_rule"] == 1
-        assert listed["returned"] == 0
+        assert "transfer_link" not in listed["open_by_kind"]
         (rule,) = rules["rules"]
         assert rule["id"] == confirmed["rule_id"]
         assert rule["state"] == "active" and rule["payee_scope"] == OUT_TEXT

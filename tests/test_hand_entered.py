@@ -35,6 +35,18 @@ def seeded(admin_client: TestClient) -> None:
     assert resp.status_code == 201, resp.text
 
 
+def _connect(path: str = "assets.checking") -> None:
+    """Give the account a bank feed, as mapping one would."""
+    from purser.db import get_sessionmaker
+    from purser.models import Account, Connection
+
+    with get_sessionmaker().begin() as session:
+        connection = Connection(provider="simplefin", status="disabled")
+        session.add(connection)
+        session.flush()
+        session.query(Account).filter(Account.path == path).one().connection_id = connection.id
+
+
 def _agent_headers(client: TestClient) -> dict[str, str]:
     resp = client.post("/tokens", json={"name": "my-agent", "scopes": ["read", "write"]})
     assert resp.status_code == 201, resp.text
@@ -483,6 +495,7 @@ class TestAHandEntryWaitsForTheBank:
     ) -> None:
         from purser import hand_entries
 
+        _connect()
         grace = hand_entries.grace_days()
         yesterday = _flat(client, "-55.00", "expected", "Book Shop", days=-1)
         edge = _flat(client, "-21.00", "expected", "Corner Cafe", days=-grace)
@@ -512,6 +525,7 @@ class TestAHandEntryWaitsForTheBank:
     def test_past_the_wait_a_hand_entry_is_late(self, seeded: None, client: TestClient) -> None:
         from purser import hand_entries
 
+        _connect()
         grace = hand_entries.grace_days()
         old = _flat(client, "-55.00", "expected", "Book Shop", days=-(grace + 1))
         _flat(client, "-21.00", "expected", "Corner Cafe", days=-grace)
@@ -531,6 +545,7 @@ class TestAHandEntryWaitsForTheBank:
         day after, with no wait. One entered after the fact (dated the day it
         was entered) still waits. ``created_at`` is Postgres ``now()``, not the
         pinned clock, so both are entered before the clock moves."""
+        _connect()
         ahead = _flat(client, "-80.00", "expected", "Water Works", days=3)
         same_day = _flat(client, "-21.00", "expected", "Corner Cafe")
         pinned_clock.advance(timedelta(days=3))

@@ -21,29 +21,29 @@ describe("MergePanel (#1042)", () => {
     const onDone = vi.fn();
     const { user } = renderWithProviders(<MergePanel account="acct-401k" onClose={vi.fn()} onDone={onDone} />);
 
-    expect(await screen.findByRole("heading", { name: "Merge split entries on Example 401(k)" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Match split entries on Example 401(k)" })).toBeInTheDocument();
     expect(apiMock.GET).toHaveBeenCalledWith("/merges", { params: { query: { account: "acct-401k" } } });
-    expect(screen.getByRole("group", { name: "Split entries waiting for a bank row" })).toBeInTheDocument();
-    expect(screen.getByRole("group", { name: "Bank rows on this account" })).toBeInTheDocument();
+    expect(screen.getByRole("group", { name: "Split entries waiting for a bank transaction" })).toBeInTheDocument();
+    expect(screen.getByRole("group", { name: "Bank transactions on this account" })).toBeInTheDocument();
     // Nothing is ticked for the person, and nothing can be previewed yet.
     expect(screen.getAllByRole("checkbox").every((c) => !(c as HTMLInputElement).checked)).toBe(true);
     // Switched off, Preview says why on hover (#1114), and a click sends nothing.
     const preview = screen.getByRole("button", { name: "Preview" });
     expect(preview).toHaveAttribute("aria-disabled", "true");
-    expect(await hoverTip(preview)).toHaveTextContent("Tick at least one split entry and one bank row");
+    expect(await hoverTip(preview)).toHaveTextContent("Tick at least one split entry and one bank transaction");
     await user.click(preview);
     expect(apiMock.POST).not.toHaveBeenCalled();
 
     // The difference is the ticked rows' total less the ticked entries', live.
     await user.click(entry(/EXAMPLE PAYROLL/));
-    expect(screen.getByText(/Split entries \$400\.00 · Bank rows \$0\.00 · Difference -\$400\.00/)).toBeInTheDocument();
+    expect(screen.getByText(/Split entries \$400\.00 · Bank transactions \$0\.00 · Difference -\$400\.00/)).toBeInTheDocument();
     await user.click(entry(/EXAMPLE PLAN CONTRIBUTION/));
     expect(screen.getByText(/Difference \$200\.00/)).toBeInTheDocument();
     await user.click(entry(/EXAMPLE BONUS/));
     expect(
-      screen.getByText(/Split entries \$600\.00 · Bank rows \$600\.00 · Difference \$0\.00 · The two sides agree\./),
+      screen.getByText(/Split entries \$600\.00 · Bank transactions \$600\.00 · Difference \$0\.00 · The two sides agree\./),
     ).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Merge" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Match" })).not.toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "Preview" }));
     expect(apiMock.POST).toHaveBeenCalledWith("/merges", {
@@ -57,11 +57,11 @@ describe("MergePanel (#1042)", () => {
         dry_run: true,
       },
     });
-    expect(await screen.findByText(/Merging makes the bank row the record on this account, Nov 16, 2026, \$600\.00, covering 2 split entries\./)).toBeInTheDocument();
+    expect(await screen.findByText(/Matching makes the bank transaction the record on this account, Nov 16, 2026, \$600\.00, covering 2 split entries\./)).toBeInTheDocument();
 
     // Two entries for one row: no rule is offered (decision 241).
     expect(screen.queryByRole("checkbox", { name: /Link these automatically/ })).not.toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "Merge" }));
+    await user.click(screen.getByRole("button", { name: "Match" }));
     await waitFor(() => expect(onDone).toHaveBeenCalled());
     expect(apiMock.POST).toHaveBeenLastCalledWith("/merges", {
       body: expect.objectContaining({ row_ids: ["row-401k-1"], dry_run: false }),
@@ -79,15 +79,15 @@ describe("MergePanel (#1042)", () => {
     await user.click(entry(/EXAMPLE PLAN CONTRIBUTION/));
     await user.click(screen.getByRole("button", { name: "Preview" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("they must be equal");
-    expect(screen.queryByRole("button", { name: "Merge" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Match" })).not.toBeInTheDocument();
 
     mockApi({ "POST /merges": ok(mergeOut()) });
     await user.click(entry(/EXAMPLE BONUS/));
     await user.click(screen.getByRole("button", { name: "Preview" }));
-    expect(await screen.findByRole("button", { name: "Merge" })).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: "Match" })).toBeInTheDocument();
     // Changing what is ticked takes the preview (and Merge) away.
     await user.click(entry(/EXAMPLE BONUS/));
-    expect(screen.queryByRole("button", { name: "Merge" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Match" })).not.toBeInTheDocument();
   });
 
   it("offers the link's rule for one entry and one row (decision 241)", async () => {
@@ -101,7 +101,7 @@ describe("MergePanel (#1042)", () => {
     await user.click(entry(/EXAMPLE PLAN CONTRIBUTION/));
     await user.click(screen.getByRole("button", { name: "Preview" }));
     expect(await screen.findByRole("checkbox", { name: /Link these automatically from now on/ })).toBeChecked();
-    await user.click(screen.getByRole("button", { name: "Merge" }));
+    await user.click(screen.getByRole("button", { name: "Match" }));
     await waitFor(() =>
       expect(apiMock.POST).toHaveBeenLastCalledWith("/merges", {
         body: expect.objectContaining({ dry_run: false, create_rule: true, link_earlier: false }),
@@ -112,7 +112,7 @@ describe("MergePanel (#1042)", () => {
   it("says so when nothing waits on the account", async () => {
     mockApi({ "GET /merges": ok([]) });
     renderWithProviders(<MergePanel account="acct-401k" onClose={vi.fn()} />);
-    expect(await screen.findByText("No split entry is waiting for a bank row on this account.")).toBeInTheDocument();
+    expect(await screen.findByText("No split entry is waiting for a bank transaction on this account.")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Preview" })).not.toBeInTheDocument();
   });
 });
@@ -145,21 +145,21 @@ describe("SplitEntriesList (Needs attention, #1042, #1186)", () => {
     mockApi({});
     renderWithProviders(<SplitEntriesList groups={[combined()]} focus={null} />);
     const item = within(screen.getByRole("list", { name: "Combined matches on Example 401(k)" })).getAllByRole("listitem")[0];
-    expect(within(item).getByText("Bank row").parentElement).toHaveTextContent(
+    expect(within(item).getByText("Bank transaction").parentElement).toHaveTextContent(
       "Nov 16, 2026EXAMPLE PLAN CONTRIBUTION$600.00posted",
     );
     const entries = within(within(item).getByRole("list")).getAllByRole("listitem");
     expect(entries.map((e) => e.textContent)).toEqual([
-      "Nov 14, 2026EXAMPLE PAYROLL$400.002 days before the row",
-      "Nov 17, 2026Bonus$200.001 day after the row",
+      "Nov 14, 2026EXAMPLE PAYROLL$400.002 days before the bank transaction",
+      "Nov 17, 2026Bonus$200.001 day after the bank transaction",
     ]);
-    expect(item).toHaveTextContent("Entries total $600.00 · Difference from the row $0.00");
+    expect(item).toHaveTextContent("Entries total $600.00 · Difference from the bank transaction $0.00");
     expect(within(item).getByText("same payee")).toBeInTheDocument();
     // An entry outside the combination is not evidence, and nothing here keeps one.
     expect(screen.queryByText("EXAMPLE EXPENSES")).not.toBeInTheDocument();
     expect(screen.queryByText("waiting long")).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /^Keep/ })).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: /^Merge/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^Match/ })).not.toBeInTheDocument();
     // Nothing was read or written to show it.
     expect(apiMock.GET).not.toHaveBeenCalled();
     expect(apiMock.POST).not.toHaveBeenCalled();
@@ -171,7 +171,7 @@ describe("SplitEntriesList (Needs attention, #1042, #1186)", () => {
     expect(screen.queryByText("same payee")).not.toBeInTheDocument();
   });
 
-  it("Review opens the merge with exactly that row and those entries ticked, and merges only on Merge", async () => {
+  it("Review opens the merge with exactly that row and those entries ticked, and merges only on Match", async () => {
     mockApi({
       "GET /merges": ok([combined()]),
       "POST /merges": (init) => ok(mergeOut({ dry_run: (init.body as { dry_run: boolean }).dry_run })),
@@ -179,7 +179,7 @@ describe("SplitEntriesList (Needs attention, #1042, #1186)", () => {
     });
     const { user } = renderWithProviders(<SplitEntriesList groups={[combined()]} focus={null} />);
     await user.click(screen.getByRole("button", { name: "Review: Example 401(k), Nov 16, 2026 $600.00" }));
-    expect(await screen.findByRole("heading", { name: "Merge split entries on Example 401(k)" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Match split entries on Example 401(k)" })).toBeInTheDocument();
     expect(apiMock.GET).toHaveBeenCalledWith("/merges", { params: { query: { account: "acct-401k" } } });
     // The panel lists every waiting entry and row; only the combination's are ticked.
     expect(await screen.findByRole("checkbox", { name: /EXAMPLE PAYROLL/ })).toBeChecked();
@@ -187,18 +187,18 @@ describe("SplitEntriesList (Needs attention, #1042, #1186)", () => {
     expect(entry(/EXAMPLE PLAN CONTRIBUTION/)).toBeChecked();
     expect(entry(/EXAMPLE EXPENSES/)).not.toBeChecked();
     expect(
-      screen.getByText(/Split entries \$600\.00 · Bank rows \$600\.00 · Difference \$0\.00 · The two sides agree\./),
+      screen.getByText(/Split entries \$600\.00 · Bank transactions \$600\.00 · Difference \$0\.00 · The two sides agree\./),
     ).toBeInTheDocument();
     // Opening the review wrote nothing.
     expect(apiMock.POST).not.toHaveBeenCalled();
 
     // The difference follows what is ticked.
     await user.click(entry(/EXAMPLE EXPENSES/));
-    expect(screen.getByText(/Split entries \$675\.00 · Bank rows \$600\.00 · Difference -\$75\.00/)).toBeInTheDocument();
+    expect(screen.getByText(/Split entries \$675\.00 · Bank transactions \$600\.00 · Difference -\$75\.00/)).toBeInTheDocument();
     await user.click(entry(/EXAMPLE EXPENSES/));
 
     // Merge is there only after the server's own check of this selection.
-    expect(screen.queryByRole("button", { name: "Merge" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Match" })).not.toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Preview" }));
     expect(apiMock.POST).toHaveBeenCalledWith("/merges", {
       body: {
@@ -211,20 +211,20 @@ describe("SplitEntriesList (Needs attention, #1042, #1186)", () => {
         dry_run: true,
       },
     });
-    await user.click(await screen.findByRole("button", { name: "Merge" }));
+    await user.click(await screen.findByRole("button", { name: "Match" }));
     await waitFor(() =>
       expect(apiMock.POST).toHaveBeenLastCalledWith("/merges", {
         body: expect.objectContaining({ row_ids: ["row-401k-1"], dry_run: false }),
       }),
     );
-    expect(await screen.findByText("Merged 2 split entries.")).toBeInTheDocument();
+    expect(await screen.findByText("Matched 2 split entries.")).toBeInTheDocument();
   });
 
   it("says when the bank's change undid a merge, with the way to the account's register", () => {
     const group = splitEntriesOut({ undone: [{ merge_id: "m-9", at: "2026-11-16T08:00:00Z", reason: "pending_changed" }] });
     renderWithProviders(<SplitEntriesList groups={[group]} focus={null} />);
-    expect(screen.getByText(/which undid 1 merge this week/)).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "merge them in the account's register" })).toHaveAttribute(
+    expect(screen.getByText(/which undid 1 match this week/)).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "match them in the account's register" })).toHaveAttribute(
       "href",
       "/accounts/acct-401k?status=unmatched",
     );
@@ -232,9 +232,9 @@ describe("SplitEntriesList (Needs attention, #1042, #1186)", () => {
   });
 
   it("words the days from the row", () => {
-    expect(daysFromRow(0)).toBe("the same day as the row");
-    expect(daysFromRow(-1)).toBe("1 day before the row");
-    expect(daysFromRow(3)).toBe("3 days after the row");
+    expect(daysFromRow(0)).toBe("the same day as the bank transaction");
+    expect(daysFromRow(-1)).toBe("1 day before the bank transaction");
+    expect(daysFromRow(3)).toBe("3 days after the bank transaction");
   });
 });
 

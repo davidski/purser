@@ -20,7 +20,9 @@ setup), and none of them ever lets anyone but the person know it:
 - API tokens survive every path. They are separate credentials, each listed
   with its own revoke on Settings, Agents & API; a changed or forgotten
   password is no sign that one leaked, and ending them would cut off the
-  person's agents. The pages say so.
+  person's agents. The pages say so. Disabling a person does end them
+  (``purser.admin.disabling``, #1711); no code is issued to a disabled person
+  and none of theirs works.
 
 The code reuses the setup code's pieces (``setup_code.generate`` and
 ``normalize``: 80 bits of Crockford base32, typed with any case, spaces or
@@ -77,6 +79,7 @@ HOST_CODE = (
     "so only the server can replace its code: the person uses that code, or whoever runs "
     "Purser runs the command again. The code lapses within an hour."
 )
+DISABLED = "{email} is disabled. Enable them, and you get a code to give them."
 # One answer for every refused code: a wrong email, a wrong, used or expired
 # code. Nothing in it says which.
 REFUSED = (
@@ -88,6 +91,7 @@ SESSION_ENDED = (
     "This sign-in ended while the password was being changed: the password was changed or "
     "reset elsewhere. Sign in again."
 )
+DISABLED_MEANWHILE = "This account was disabled. Ask an administrator to enable it."
 NO_PASSWORD = "You sign in through SSO and have no Purser password to change."
 
 
@@ -103,6 +107,10 @@ class SessionEnded(PasswordError):
 class HostCodeOutstanding(PasswordError):
     """An administrator tried to replace a code the host command issued, which
     is still outstanding: only the host replaces it (#870)."""
+
+
+class PersonDisabled(PasswordError):
+    """A code was asked for a disabled person: enabling them issues one (#1711)."""
 
 
 class PasswordSuperseded(PasswordError):
@@ -153,7 +161,7 @@ def end_sessions(session: Session, user_id: uuid.UUID, *, keep: uuid.UUID | None
 
 def _new_hash(new_password: str) -> str:
     """The stored form of a new password. Hashed before any row lock is taken
-    (``service.lock_password_hash``), so no sign-in waits for argon2."""
+    (``service.lock_user``), so no sign-in waits for argon2."""
     if len(new_password) < MIN_LENGTH:
         raise PasswordError(f"The new password needs at least {MIN_LENGTH} characters.")
     return security.hash_password(new_password)
@@ -198,7 +206,7 @@ def change(
     and audit ``user.password_change``.
 
     The current password was verified without a lock, so the change first
-    locks the user's row (``service.lock_password_hash``) and refuses when,
+    locks the user's row (``service.lock_user``) and refuses when,
     meanwhile, its own session ended (``SessionEnded``: an issued code, a
     redemption or another change ended it) or the stored hash stopped being
     the verified one (``PasswordSuperseded``). Without that, a change that
@@ -213,10 +221,11 @@ def change(
     hours after the upgrade that brought #1556: a code issued before it left
     the old password working, and stays valid after a change."""
     new_hash = _new_hash(new_password)
-    locked = service.lock_password_hash(session, user.id, for_write=True)
+    locked = service.lock_user(session, user.id, for_write=True)
     session.refresh(token)  # a fresh read, after the lock
-    if not service.token_is_live(token, datetime.now(UTC)):
-        raise SessionEnded(SESSION_ENDED)
+    if not service.token_is_live(session, token, datetime.now(UTC)):
+        disabled = locked is not None and locked.disabled_at is not None
+        raise SessionEnded(DISABLED_MEANWHILE if disabled else SESSION_ENDED)
     if locked is None or locked.password_hash != verified_hash:
         raise PasswordSuperseded(WRONG_CURRENT)
     user.password_hash = new_hash
@@ -275,37 +284,48 @@ def record_change_refused(
 
 
 def issue_reset(
-    session: Session, *, user: User, via: str, actor_token_id: uuid.UUID | None
+    session: Session,
+    *,
+    user: User,
+    caller: ApiToken | None,
+    unusable: str | None = None,
 ) -> IssuedReset:
     """Reset a user's password: end the old one and issue a one-time code to
     choose a new one with, replacing any outstanding code.
 
-    ``via`` is ``admin`` (an administrator's session, ``actor_token_id``) or
-    ``host`` (``purser reset-password``, unattributed: whoever controls the
+    ``caller`` is the administrator's session, or ``None`` for the host
+    command (``purser reset-password``, unattributed: whoever controls the
     host controls the installation). In the caller's one transaction the
     user's sessions end and their password hash becomes that of a discarded
     secret (``security.unusable_password_hash``), so the old password is
     refused like any wrong one while the account still counts as one with a
-    password and can be issued another code. Refuses a user without a
-    password (SSO only). The caller commits and shows the code.
+    password and can be issued another code. Refuses a disabled person
+    (``PersonDisabled``) and a user without a password (SSO only). The caller
+    commits and shows the code.
 
-    The replacement is hashed first, then the user's row is locked
-    (``service.lock_password_hash``): a sign-in finishing at the same moment
+    The replacement is hashed first, then the user's row is locked, with the
+    administrator's own (``service.lock_people``, which refuses one who was
+    disabled meanwhile): a sign-in finishing at the same moment
     either commits first and is ended here, or waits, finds the hash it
-    verified gone and is refused.
+    verified gone and is refused. A caller that holds the lock already
+    (``disabling.enable``) passes ``unusable``, the replacement it hashed
+    before taking it.
 
-    An administrator (``via="admin"``) cannot replace an outstanding code the
+    An administrator cannot replace an outstanding code the
     host issued (``HostCodeOutstanding``, #870): the host is where recovery
     is rooted, and an administrator someone else made could otherwise replace
     the owner's code with one it redeems itself. The host replaces any code."""
-    unusable = security.unusable_password_hash()
-    locked = service.lock_password_hash(session, user.id, for_write=True)
+    unusable = unusable or security.unusable_password_hash()
+    service.lock_people(session, user.id, caller=caller)
+    locked = service.lock_user(session, user.id, for_write=True)
+    if locked is not None and locked.disabled_at is not None:
+        raise PersonDisabled(DISABLED.format(email=user.email))
     if locked is None or not locked.password_hash:
         raise PasswordError(SSO_ONLY.format(email=user.email))
-    if via == "admin" and _host_code_outstanding(session, user.id):
+    if caller is not None and _host_code_outstanding(session, user.id):
         raise HostCodeOutstanding(HOST_CODE.format(email=user.email))
     user.password_hash = unusable
-    return _issue_code(session, user=user, via=via, actor_token_id=actor_token_id)
+    return _issue_code(session, user=user, caller=caller)
 
 
 def create_user(
@@ -314,30 +334,30 @@ def create_user(
     email: str,
     display_name: str | None,
     role: str,
-    actor_token_id: uuid.UUID,
+    caller: ApiToken,
 ) -> tuple[User, IssuedReset]:
     """Add a person who chooses their own password (#1556): the account, with
     no usable password, and the one-time code to set one with, valid as long
     as one an administrator issues. Audits ``user.create`` and
     ``user.password_reset_issued``. The caller commits and shows the code."""
     unusable = security.unusable_password_hash()
+    service.lock_people(session, caller=caller)
     user = service.create_user(
         session,
         email=email,
         password=None,
         display_name=display_name,
         role=role,
-        actor_token_id=actor_token_id,
+        actor_token_id=caller.id,
     )
     user.password_hash = unusable
-    return user, _issue_code(session, user=user, via="admin", actor_token_id=actor_token_id)
+    return user, _issue_code(session, user=user, caller=caller)
 
 
-def _issue_code(
-    session: Session, *, user: User, via: str, actor_token_id: uuid.UUID | None
-) -> IssuedReset:
+def _issue_code(session: Session, *, user: User, caller: ApiToken | None) -> IssuedReset:
     """Store a new code for ``user``, end their sessions and audit it. The
     caller has made the password unusable."""
+    via = "admin" if caller is not None else "host"
     code = setup_code.generate()
     expires_at = datetime.now(UTC) + RESET_TTL[via]
     values: dict[str, object] = {
@@ -367,7 +387,7 @@ def _issue_code(
         after["command"] = "purser reset-password"
     audit.record(
         session,
-        actor_token_id=actor_token_id,
+        actor_token_id=caller.id if caller is not None else None,
         action="user.password_reset_issued",
         entity_type="user",
         entity_id=user.id,
@@ -392,10 +412,10 @@ def redeem(
 
     Every refusal looks the same from outside: one query (the email's
     outstanding code, if any), one constant-time comparison against its digest
-    or a stand-in, and ``None`` for a wrong email, a wrong code, a spent code
-    and an expired one alike. On success the password is set, every session
-    of the user ends and ``user.password_reset`` is audited. The caller
-    commits.
+    or a stand-in, and ``None`` for a wrong email, a wrong code, a spent code,
+    an expired one and a disabled person's (#1711) alike. On success the
+    password is set, every session of the user ends and
+    ``user.password_reset`` is audited. The caller commits.
 
     ``browser_cookie`` is the session cookie the request carried, if any. The
     browser is about to hold the code's account instead, so that sign-in ends
@@ -411,7 +431,7 @@ def redeem(
     cannot set the password either. Nothing changes unless
     that statement returns a row.
 
-    Before it, the user's row is locked (``service.lock_password_hash``; the
+    Before it, the user's row is locked (``service.lock_user``; the
     user's row before its reset row, the order issuing takes them in), so a
     sign-in that verified an earlier password while this runs is refused,
     never left with a session (#870)."""
@@ -425,7 +445,8 @@ def redeem(
     if not matched or found is None:
         return None
     new_hash = _new_hash(new_password)
-    if service.lock_password_hash(session, found.user_id, for_write=True) is None:
+    locked = service.lock_user(session, found.user_id, for_write=True)
+    if locked is None or locked.disabled_at is not None:
         return None
     spent = session.execute(
         delete(PasswordReset)
@@ -479,10 +500,15 @@ def record_reset_refused(
 # --------------------------------------------------------------------------
 
 
-def reset_password_command(email: str) -> int:
+def reset_password_command(email: str, *, enable: bool = False) -> int:
     """``purser reset-password EMAIL``: issue a host reset code and print it
     with where to use it. Returns the exit status. Run again, it replaces the
     account's outstanding code, whoever issued it.
+
+    A disabled person is refused and nothing changes, unless ``enable``
+    (``--enable``, #1711), which enables them and prints their code; one who
+    signs in only through SSO is enabled and gets no code. For a person who
+    is not disabled the flag changes nothing.
 
     Written with ``typer.echo`` to this command's own output, never through
     the logger: under ``docker compose exec`` or ``kubectl exec`` that output
@@ -492,6 +518,7 @@ def reset_password_command(email: str) -> int:
     import typer
 
     from purser import network
+    from purser.admin import disabling
     from purser.config import get_settings
     from purser.db import get_sessionmaker
 
@@ -499,23 +526,42 @@ def reset_password_command(email: str) -> int:
         user = service.find_user_by_email(session, email)
         if user is None:
             with_password = session.execute(
-                select(User.email, User.role)
+                select(User.email, User.role, User.disabled_at)
                 .where(User.password_hash.is_not(None))
                 .order_by(User.created_at)
             ).all()
             typer.echo(f"error: no user has the email {email}.", err=True)
             if with_password:
                 typer.echo("Users with a password:", err=True)
-                for address, role in with_password:
-                    typer.echo(f"  {address} ({role})", err=True)
+                for address, role, disabled_at in with_password:
+                    state = ", disabled" if disabled_at is not None else ""
+                    typer.echo(f"  {address} ({role}{state})", err=True)
             return 1
+        address = user.email
+        enabling = enable and service.is_disabled(session, user.id)
+        issued: IssuedReset | None
         try:
-            issued = issue_reset(session, user=user, via="host", actor_token_id=None)
-        except PasswordError as exc:
+            if enabling:
+                _, issued = disabling.enable(session, user_id=user.id, caller=None)
+            else:
+                issued = issue_reset(session, user=user, caller=None)
+        except PersonDisabled:
+            typer.echo(
+                f"error: {address} is disabled, so they cannot sign in. Nothing was changed. "
+                "To enable them, run this command again with --enable.",
+                err=True,
+            )
+            return 1
+        except (PasswordError, disabling.DisablingError) as exc:
             typer.echo(f"error: {exc} Nothing was changed.", err=True)
             return 1
         session.commit()
-        address = user.email
+    if issued is None:
+        typer.echo(
+            f"{address} is enabled again and signs in through SSO. There is no code, because the "
+            "account has no Purser password. Their old API tokens do not come back."
+        )
+        return 0
     minutes = int(RESET_TTL["host"].total_seconds() // 60)
     page = network.reset_page_url(get_settings().public_url)
     typer.echo(f"Reset code for {address}: {issued.code}")
@@ -524,8 +570,13 @@ def reset_password_command(email: str) -> int:
         f"the email, this code and a new password. The code works once, within {minutes} "
         "minutes."
     )
-    typer.echo(
-        f"The old password no longer works, and {issued.sessions_ended} signed-in device(s) "
-        "were signed out. API tokens keep working."
-    )
+    if enabling:
+        typer.echo(
+            f"{address} is enabled again. Their old password and old API tokens do not come back."
+        )
+    else:
+        typer.echo(
+            f"The old password no longer works, and {issued.sessions_ended} signed-in device(s) "
+            "were signed out. API tokens keep working."
+        )
     return 0

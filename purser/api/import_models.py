@@ -366,7 +366,7 @@ class ImportCounts(BaseModel):
     ``in_file`` is the sum of the other buckets, ``uncleared`` excepted;
     ``skipped_scheduled`` counts Quicken reminder rows (not history, never
     imported); ``skipped_investment`` counts QIF ``!Type:Invst`` records
-    (investment actions, never bank rows; decision 84); ``promoted`` counts
+    (investment actions, never bank transactions; decision 84); ``promoted`` counts
     rows that posted an ``expected`` row an earlier import left, because the
     file now marks them cleared (per leg for a transfer); ``uncleared`` is the
     subset of the created rows that land ``expected`` because the file marks

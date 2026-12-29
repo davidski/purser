@@ -113,7 +113,7 @@ def require_asset(account: Account, types: frozenset[str] = ASSET_TYPES) -> None
             "to a statement (reconcile_account)."
         )
     if account.closed_at is not None:
-        raise ledger.LedgerError(f"{account.path} is closed (read-only); reopen it first")
+        raise ledger.AccountClosedError(account.path)
 
 
 def _is_reversed(session: Session, tx: Transaction) -> bool:
@@ -270,7 +270,7 @@ def reverse_value_change(
     if account is None:  # pragma: no cover - FK
         raise ledger.NotFoundError(f"account {real[0].account_id} not found")
     if account.closed_at is not None:
-        raise ledger.LedgerError(f"{account.path} is closed (read-only); reopen it first")
+        raise ledger.AccountClosedError(account.path)
     amount = core.quantize(Decimal(real[0].amount))
     if amount == 0:
         raise ledger.LedgerError(f"transaction {tx.stable_id} is already a reversed (zero) change")

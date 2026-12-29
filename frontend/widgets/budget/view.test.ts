@@ -219,4 +219,31 @@ describe("budget widget", () => {
     expect(root.textContent).toContain("Inside the");
     expect(line("expenses.home.insurance").textContent).toContain("apart from");
   });
+
+  it("shows the names the server gives, and the category's last part where it gives none (#1726)", () => {
+    const insurance = { budget: "1200.00", actual: "100.00", left: "1100.00", state: "on_track" as const };
+    render(
+      result({
+        lines: [
+          { ...insurance, category: "expenses.auto.insurance", name: "Auto › Insurance" },
+          { ...insurance, category: "expenses.home.insurance", name: "Home › Insurance" },
+          { ...insurance, category: "expenses.dining_out" },
+        ],
+        yearly_lines: [
+          { ...insurance, category: "expenses.home.insurance.flood", carved_from: "expenses.home.insurance" },
+        ],
+        covering_line: { category: "expenses.home", name: "Kids' Home", period: "monthly", budget: "300.00", actual: "40.00", line_actual: "40.00", left: "260.00", state: "on_track" },
+      }),
+      fakeHost().host,
+    );
+    const name = (category: string) => line(category).querySelector("span")?.textContent;
+    expect(name("expenses.auto.insurance")).toBe("Auto › Insurance");
+    expect(name("expenses.home.insurance")).toBe("Home › Insurance");
+    expect(name("expenses.dining_out")).toBe("Dining out");
+    expect(line("expenses.auto.insurance").querySelector(".budget-bar")?.getAttribute("aria-label")).toMatch(
+      /^Auto › Insurance: /,
+    );
+    expect(line("expenses.home.insurance.flood").textContent).toContain("apart from Home › Insurance");
+    expect(root.textContent).toContain("Inside the Kids' Home line");
+  });
 });

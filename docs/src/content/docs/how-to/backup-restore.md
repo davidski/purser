@@ -180,6 +180,12 @@ Upgrades move the database schema forward, and there is no downgrade. Your
 rollback point is a backup taken **before** the upgrade, together with the
 image you were running and the same key.
 
+If you run a version older than 2026.12.1, upgrade to 2026.12.9 and start it
+once before you upgrade further. Later versions no longer convert split lines
+matched to bank transactions before 2026.12.1: they stay matched and the money
+still counts once, but the bank transaction stays folded into the split
+instead of having its own row in the account.
+
 1. Note the image you run now (the exact tag or digest), and keep your key.
 2. Take a backup (see [Back up](#back-up)) and check it restores, ideally into a
    scratch database.
@@ -198,10 +204,12 @@ upgraded one has the newer schema) and start the image you noted, with the same
 key. Anything written after that backup is lost, so schedule upgrades when no
 import or agent work is running, and take the backup immediately before.
 
+A rollback also undoes [disabling a user](../../how-to/disable-a-user/):
+someone you disabled after the backup can sign in again and their API tokens
+work again. Disable them once more after you roll back.
+
 Agent tokens carry over an upgrade. A token issued with a scope that a newer
 version retired is converted to its replacement during the upgrade, keeps
 working, and the conversion is recorded in the audit log.
 
-The authoritative spec for the encryption model is
-[`DESIGN.md`](https://github.com/mlamoure/purser/blob/main/DESIGN.md)
-section 9; see also [Configuration](../../reference/configuration/) for the key.
+See also [Configuration](../../reference/configuration/) for the key.

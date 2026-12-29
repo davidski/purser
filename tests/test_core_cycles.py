@@ -4,6 +4,7 @@ Synthetic cards only. Card history is in ledger sign (a charge negative, a
 payment or refund positive); every figure the module returns is owed.
 """
 
+from dataclasses import replace
 from datetime import date, timedelta
 from decimal import Decimal
 
@@ -98,6 +99,24 @@ class TestPlan:
                 rows.append((date(2027, month, 10), f"{previous}.00", True))
         rows.append((date(2027, 6, 20), "-200.00", False))  # spending after the 6/15 close
         return _history(rows)
+
+    def test_owed_so_far_projects_nothing_and_plans_nothing_later(self) -> None:
+        history = self._card()
+        slots = [
+            (date(2027, 7, 10), date(2027, 6, 10)),
+            (date(2027, 8, 10), date(2027, 7, 10)),
+            (date(2027, 9, 10), date(2027, 8, 10)),
+        ]
+        plan = _plan(payment_amount=cycles.PAYMENT_CYCLE_TO_DATE, later_estimate=cycles.LATER_NONE)
+        figures = cycles.plan_payments(
+            slots, plan=plan, history=history, current_owed=D("1100"), today=date(2027, 6, 25)
+        )
+        assert [(figures[s].amount, figures[s].basis) for s, _ in slots] == [
+            (D("900"), "statement_close"),
+            (D("200"), "cycle_to_date"),
+            (D("0"), "fixed"),
+        ]
+        assert not any(figures[s].paid for s, _ in slots)
 
     def test_closed_projected_and_later_payments(self) -> None:
         history = self._card()
@@ -279,6 +298,31 @@ def test_the_remaining_statement_is_between_zero_and_the_closing_balance(
     today=st.integers(0, 200),
     later=st.integers(1, 30),
 )
+def test_a_pending_credit_reduces_the_statement_as_a_posted_one(
+    rows: list[tuple[int, Decimal, bool, bool]], close_day: int, today: int, later: int
+) -> None:
+    """Whatever its date, the close included; only the statement's own
+    balance leaves it out (#1789)."""
+    base = date(2027, 1, 1)
+    day = base + timedelta(days=today)
+    close = cycles.last_close_on_or_before(day, close_day)
+    credit = (base + timedelta(days=later * 6), D("125.00"))
+    posted_only = _random_history(rows)
+    pending = replace(posted_only, pending_credits=(credit,))
+    posted = replace(posted_only, rows=(*posted_only.rows, (*credit, True)))
+    assert pending.owed_at(close) == posted_only.owed_at(close)
+    assert cycles.remaining_statement(pending, close, day) == cycles.remaining_statement(
+        posted, close, day
+    )
+
+
+@settings(max_examples=150, deadline=None)
+@given(
+    rows=_rows,
+    close_day=st.integers(min_value=1, max_value=31),
+    today=st.integers(0, 200),
+    later=st.integers(1, 30),
+)
 def test_after_the_close_the_remaining_statement_only_falls(
     rows: list[tuple[int, Decimal, bool, bool]], close_day: int, today: int, later: int
 ) -> None:
@@ -288,6 +332,51 @@ def test_after_the_close_the_remaining_statement_only_falls(
     assert cycles.remaining_statement(
         history, close, day + timedelta(days=later)
     ) <= cycles.remaining_statement(history, close, day)
+
+
+@settings(max_examples=300, deadline=None)
+@given(
+    statement=_amounts,
+    charges=st.lists(st.tuples(st.integers(0, 10), _amounts), max_size=5),
+    credits=st.lists(st.tuples(st.integers(-20, 55), _amounts, st.booleans()), max_size=5),
+)
+def test_what_is_planned_adds_up_to_what_is_owed(
+    statement: Decimal,
+    charges: list[tuple[int, Decimal]],
+    credits: list[tuple[int, Decimal, bool]],
+) -> None:
+    """One unpaid closed statement and what was charged since, sized from what
+    is owed so far (#1789): the payments planned are exactly what the card
+    owes, whatever was paid or refunded, pending or posted. The boundary is a
+    credit dated on or after the next slot (day 56 here): it is that payment."""
+    close = date(2027, 6, 15)
+    today, slot, following = date(2027, 6, 25), date(2027, 7, 10), date(2027, 8, 10)
+    history = _history(
+        [(close - timedelta(days=30), f"-{statement}", False)]
+        + [(close + timedelta(days=n), f"-{amt}", False) for n, amt in charges]
+        + [
+            (close + timedelta(days=n), str(amt), True)
+            for n, amt, pending in credits
+            if not pending
+        ]
+    )
+    history = replace(
+        history,
+        pending_credits=tuple((close + timedelta(days=n), amt) for n, amt, p in credits if p),
+    )
+    assert max((close + timedelta(days=n) for n, _, _ in credits), default=close) < following
+    owed = max(
+        Decimal(0),
+        statement + sum(a for _, a in charges) - sum((a for _, a, _ in credits), Decimal(0)),
+    )
+    figures = cycles.plan_payments(
+        [(slot, date(2027, 6, 10)), (following, slot), (date(2027, 9, 10), following)],
+        plan=_plan(payment_amount=cycles.PAYMENT_CYCLE_TO_DATE, later_estimate=cycles.LATER_NONE),
+        history=history,
+        current_owed=owed,
+        today=today,
+    )
+    assert sum(f.amount for f in figures.values()) == owed
 
 
 @settings(max_examples=150, deadline=None)

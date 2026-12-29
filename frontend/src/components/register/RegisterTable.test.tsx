@@ -71,7 +71,7 @@ describe("RegisterTable (#824)", () => {
     });
   });
 
-  it("offers the bank text of a match made here, under the bank's row (#1622)", async () => {
+  it("offers the bank text of a match made here, under the bank's transaction (#1622)", async () => {
     routes();
     mockApi({
       "GET /transactions": ok({ items: [row({ id: "tx-bank", payee: "CRNR GRCR 4471" })], total: 1, limit: 50, offset: 0 }),
@@ -83,7 +83,7 @@ describe("RegisterTable (#824)", () => {
     );
     await user.click(screen.getByRole("button", { name: "More actions for Corner Grocer" }));
     await user.click(screen.getByRole("menuitem", { name: "Mark paid" }));
-    const picker = within((await screen.findByText(/Which bank row paid this/)).parentElement!);
+    const picker = within((await screen.findByText(/Which bank transaction paid this/)).parentElement!);
     await user.click(await picker.findByRole("button", { name: /CRNR GRCR 4471/ }));
     const offer = await screen.findByLabelText("Also match this bank text next time");
     const under = offer.closest("tr");
@@ -131,7 +131,7 @@ describe("RegisterTable (#824)", () => {
     routes();
     mockApi({
       "GET /accounts": ok([
-        accountOut({ id: "a-1", name: "Checking", path: "assets.checking", connection_id: "conn-1" }),
+        accountOut({ id: "a-1", name: "Checking", path: "assets.checking", connection_id: "conn-1", feed_provider: "simplefin" }),
         accountOut({ id: "a-3", name: "Wallet", path: "assets.wallet", type: "cash" }),
       ]),
       "GET /transactions": ok({ items: [], total: 0, limit: 25, offset: 0 }),
@@ -149,7 +149,7 @@ describe("RegisterTable (#824)", () => {
     // The fed account still asks which bank row paid.
     await user.click(screen.getByRole("button", { name: "More actions for Example Water Co" }));
     await user.click(await screen.findByRole("menuitem", { name: "Mark paid" }));
-    expect(await screen.findByText(/Which bank row paid this/)).toBeInTheDocument();
+    expect(await screen.findByText(/Which bank transaction paid this/)).toBeInTheDocument();
     // The account with no feed posts the row as entered.
     await user.click(screen.getByRole("button", { name: "More actions for Example Allowance" }));
     await user.click(await screen.findByRole("menuitem", { name: "Mark paid" }));
@@ -159,6 +159,27 @@ describe("RegisterTable (#824)", () => {
     await waitFor(() =>
       expect(apiMock.POST).toHaveBeenCalledWith("/transactions/{tx_id}/post", { params: { path: { tx_id: "tx-cash" } } }),
     );
+  });
+});
+
+describe("RegisterTable clearing marks (#1665)", () => {
+  it("takes each row's words from its own account in a list across every account", async () => {
+    routes();
+    mockApi({
+      "GET /accounts": ok([
+        accountOut({ id: "a-1", name: "Checking", path: "assets.checking", feed_provider: "simplefin" }),
+        accountOut({ id: "a-3", name: "Wallet", path: "assets.wallet", type: "cash" }),
+      ]),
+    });
+    const mark = { clearing_status: "not_cleared" as const, clearing_date: "2026-11-12" };
+    renderWithProviders(
+      <RegisterTable items={[row({ id: "t-1", ...mark }), row({ id: "t-2", account_path: "assets.wallet", ...mark })]} />,
+    );
+    await screen.findByRole("link", { name: "Wallet" });
+    expect(screen.getAllByRole("button", { name: /^Not cleared/ }).map((b) => b.getAttribute("aria-label"))).toEqual([
+      "Not cleared: in Purser since Nov 12, the online sync has not seen it yet. Mark it cleared",
+      "Not cleared: in Purser since Nov 12. Mark it cleared",
+    ]);
   });
 });
 

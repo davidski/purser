@@ -1,8 +1,8 @@
-"""Merges API: a destination's bank rows settle split entries (issue #1042,
+"""Merges API: a destination's bank transactions settle split entries (issue #1042,
 DESIGN §3.3, decision 185).
 
 A merge settles one or several split entries (``[Account]`` lines of
-splits) with the destination account's own bank rows of an equal total; the
+splits) with the destination account's own bank transactions of an equal total; the
 rows become the record in that account's register, on the bank's dates, and
 the money counts once. One row for one entry is usually settled by the
 matcher itself; several entries for one row is always an explicit merge,
@@ -59,7 +59,7 @@ class MergeIn(BaseModel):
     row_ids: list[uuid.UUID] = Field(
         min_length=1,
         max_length=merges.MAX_ROWS,
-        description="the destination's bank rows: their total equals the entries' total",
+        description="the destination's bank transactions: their total equals the entries' total",
     )
     account: str | None = Field(
         default=None, description="the destination account (path or id); default the rows'"
@@ -100,9 +100,9 @@ class MergeRowOut(BaseModel):
 
 
 class MergeOut(BaseModel):
-    """A merge (or, with `dry_run`, what it would be): the account, the
-    entries it covers, the rows that are its record and the record's date
-    (the latest row's). `kind` is `feed_rows`, or `kept` for entries kept
+    """A split entries' match (or, with `dry_run`, what it would be): the account,
+    the entries it covers, the bank transactions that are its record and the record's date
+    (the latest one's). `kind` is `feed_rows`, or `kept` for entries kept
     as they are."""
 
     merge_id: uuid.UUID | None = None
@@ -121,7 +121,7 @@ class MergeOut(BaseModel):
     unmerged: bool = False
     link_rule: LinkRuleOutcomeOut | None = Field(
         default=None,
-        description="a merge made by POST /merges: its transfer_link rule (create_rule) or "
+        description="a match made by POST /merges: its transfer_link rule (create_rule) or "
         "whether the pattern repeats (decision 241)",
     )
 
@@ -132,24 +132,25 @@ class WaitingEntryOut(MergeEntryOut):
     no_counterpart: bool = Field(
         description="historical with no plausible counterpart (decision 228): dated more than "
         f"{merges.ROW_WINDOW_AFTER_DAYS} days before the ledger day, and no unconfirmed bank "
-        "row fits it, alone (its amount exactly, inside its row window) or in a combination. "
-        "Listed in the account's reconciliation with Keep (POST /merges/keep), never in "
-        "Needs attention"
+        "transaction fits it, alone (its amount exactly, inside its row window) or in a "
+        "combination. Listed in the account's reconciliation with Keep (POST /merges/keep), never "
+        "in Needs attention"
     )
 
 
 class CombinationEntryOut(MergeEntryOut):
     transaction_id: uuid.UUID
     days_from_row: int = Field(
-        description="the split's date less the bank row's, in days (negative: dated before it)"
+        description="the split's date less the bank transaction's, in days (negative: dated "
+        "before it)"
     )
 
 
 class CombinationOut(BaseModel):
-    """A merge the evidence supports (decision 227): one unconfirmed bank
-    row and two or more waiting entries of the account, each dated so the
-    row is inside its row window, summing exactly to the row. Never merged
-    by Purser: `POST /merges` with these entries and this row merges it."""
+    """A match the evidence supports (decision 227): one unconfirmed bank
+    transaction and two or more waiting entries of the account, each dated so the
+    bank transaction is inside its window, summing exactly to it. Never matched
+    by Purser: `POST /merges` with these entries and this `row` matches it."""
 
     row: MergeRowOut
     entries: list[CombinationEntryOut] = Field(min_length=2)
@@ -165,8 +166,8 @@ class UndoneOut(BaseModel):
 
 
 class SplitEntriesOut(BaseModel):
-    """One destination account's waiting split entries, the bank rows that
-    could match them (for a merge made by hand) and the combinations the
+    """One destination account's waiting split entries, the bank transactions that
+    could match them (for a match made by hand) and the combinations the
     evidence supports (decision 227)."""
 
     account_id: uuid.UUID
@@ -174,17 +175,17 @@ class SplitEntriesOut(BaseModel):
     account_name: str
     entries: list[WaitingEntryOut] = Field(description="every waiting entry of the account")
     rows: list[MergeRowOut] = Field(
-        description="the account's unconfirmed bank rows of the entries' sign (and every "
+        description="the account's unconfirmed bank transactions of the entries' sign (and every "
         f"combination's row), from {merges.ROW_WINDOW_BEFORE_DAYS} days before the oldest entry"
     )
     combinations: list[CombinationOut] = Field(
         default_factory=list,
-        description="supported combinations, one at the most per bank row; Needs attention "
+        description="supported combinations, one at the most per bank transaction; Needs attention "
         "lists the account when there is one (or `undone` is not empty)",
     )
     undone: list[UndoneOut] = Field(
         default_factory=list,
-        description="merges the bank's change of a pending row took back in the last week",
+        description="matches the bank's change of a pending transaction took back in the last week",
     )
     reconcile_count: int = Field(
         default=0,
@@ -212,14 +213,16 @@ _MERGE_EMITS = Emits(
 def _merge_readback(token: WriteToken, *, dry_run: bool) -> bool:
     can_read = security.can_read(token.scopes)
     if dry_run and not can_read:
-        raise HTTPException(403, "Previewing a merge requires read scope")
+        raise HTTPException(403, "Previewing a match requires read scope")
     return can_read
 
 
 def _write_error(exc: ledger.LedgerError, can_read: bool) -> HTTPException:
     error = _handle(exc)
     return (
-        error if can_read else HTTPException(error.status_code, "Could not apply the merge change")
+        error
+        if can_read
+        else HTTPException(error.status_code, "Could not apply the change to the match")
     )
 
 
@@ -228,18 +231,23 @@ def _receipt(merge_id: uuid.UUID | str) -> Response:
 
 
 _MERGE_RECEIPT: dict[int | str, dict[str, Any]] = {
-    204: {"description": "Merge change recorded by a write-only token."}
+    204: {"description": "Match change recorded by a write-only token."}
 }
 
 
-@router.post("", response_model=MergeOut, responses=_MERGE_RECEIPT)
+@router.post(
+    "",
+    response_model=MergeOut,
+    responses=_MERGE_RECEIPT,
+    summary="Match split entries",
+)
 def create_merge(body: MergeIn, token: WriteToken, session: DbSession) -> MergeOut | Response:
-    """Merge split entries with the destination's bank rows (decision 185):
-    the rows become the record in the destination's register, on the
+    """Match split entries with the destination's bank transactions (decision 185): the
+    bank transactions become the record in the destination's register, on the
     bank's dates; the entries leave it and are listed on the record. The
-    entries and the rows sum exactly the same. Several entries for one row
+    entries and the bank transactions sum exactly the same. Several entries for one
     (a paycheck and a bonus check paid the same day, one plan contribution)
-    is always this explicit call; one entry for one row is usually matched
+    is always this explicit call; one entry for one bank transaction is usually matched
     by the matcher. `dry_run` checks everything and writes nothing. With
     `create_rule` it also creates the transfer_link rule that matches entries
     like these on its own from now on (decision 241)."""
@@ -277,7 +285,7 @@ def create_merge(body: MergeIn, token: WriteToken, session: DbSession) -> MergeO
 
 @router.post("/keep", response_model=MergeOut, responses=_MERGE_RECEIPT)
 def keep_entries(body: KeepIn, token: WriteToken, session: DbSession) -> MergeOut | Response:
-    """Keep split entries as they are: the feed will not send their row (a
+    """Keep split entries as they are: the feed will not send their bank transaction (a
     plan that never reports the contribution, or history from before the
     feed). They stop waiting, so a brokerage's balance true-up corrects
     them and the account's reconciliation stops listing them. No ledger
@@ -306,10 +314,12 @@ def keep_entries(body: KeepIn, token: WriteToken, session: DbSession) -> MergeOu
     return _out(result)
 
 
-@router.get("/{merge_id}", dependencies=[disclose(_MERGE_EMITS)])
+@router.get(
+    "/{merge_id}", summary="Get a match of split entries", dependencies=[disclose(_MERGE_EMITS)]
+)
 @live(LEDGER)
 def get_merge(merge_id: uuid.UUID, token: ReadToken, session: DbSession) -> MergeOut:
-    """One merge: its entries, its record rows and whether it stands."""
+    """One match of split entries: its entries, its record rows and whether it stands."""
     try:
         record = merges.get_merge(session, merge_id)
     except ledger.LedgerError as exc:
@@ -317,14 +327,19 @@ def get_merge(merge_id: uuid.UUID, token: ReadToken, session: DbSession) -> Merg
     return _out({**merges.describe(session, record), "merge_id": record.id})
 
 
-@router.delete("/{merge_id}", response_model=MergeOut, responses=_MERGE_RECEIPT)
+@router.delete(
+    "/{merge_id}",
+    response_model=MergeOut,
+    responses=_MERGE_RECEIPT,
+    summary="Undo a match of split entries",
+)
 def unmerge(
     merge_id: uuid.UUID,
     token: WriteToken,
     session: DbSession,
     dry_run: Annotated[bool, Query()] = False,
 ) -> MergeOut | Response:
-    """Undo a merge exactly: each row gets its category back and each split
+    """Undo a match exactly: each bank transaction gets its category back and each split
     entry is back on the account, waiting again. A one-to-one match undone
     is remembered, so it is never matched automatically again. A kept
     record simply ends."""
@@ -374,11 +389,11 @@ def split_entries(
         str | None, Query(description="one destination account (path or id); default all")
     ] = None,
 ) -> list[SplitEntriesOut]:
-    """Every waiting split entry per destination account, with the bank rows
-    that could match them: what the Merge action in a register offers.
-    `combinations` are the merges the evidence supports (one bank row, two
-    or more entries inside its row window, the same total exactly): Needs
-    attention lists an account only when it has one, or a merge the bank's
+    """Every waiting split entry per destination account, with the bank transactions
+    that could match them: what the Match action in a register offers.
+    `combinations` are the matches the evidence supports (one bank transaction, two
+    or more entries inside its window, the same total exactly): Needs
+    attention lists an account only when it has one, or a match the bank's
     change took back. An entry with `no_counterpart` is historical: the
     account's reconciliation lists it, with Keep."""
     account_id = None

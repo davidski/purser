@@ -113,7 +113,7 @@ describe("SplitEditor (#590)", () => {
     });
   });
 
-  it("lists bank rows for an account line and sends the checked ones as backing", async () => {
+  it("lists bank transactions for an account line and sends the checked ones as backing", async () => {
     mockApi({
       "GET /transactions/{tx_id}/split/candidates": (init) => {
         expect(init.params?.query).toEqual({ account: "assets.retirement", amount: "600.00" });
@@ -217,7 +217,7 @@ describe("SplitEditor (#590)", () => {
     await user.keyboard("{Enter}");
     // The question opens with focus on the safe choice.
     const question = screen.getByRole("group", { name: /Remove this split\?/ });
-    expect(question).toHaveTextContent("the bank rows that backed its account lines come back");
+    expect(question).toHaveTextContent("the bank transactions that backed its account lines come back");
     expect(screen.getByRole("button", { name: "Keep split" })).toHaveFocus();
     await user.keyboard("{Escape}");
     expect(screen.queryByRole("group", { name: /Remove this split\?/ })).not.toBeInTheDocument();
@@ -274,7 +274,7 @@ describe("SplitEditor account line states (#627)", () => {
     });
   const candidates = ok({ account: "assets.retirement", window_days: 7, amount: "600.00", candidates: [] });
 
-  it("reviews a posted split without claiming a shared bank row as new backing", async () => {
+  it("reviews a posted split without claiming a shared bank transaction as new backing", async () => {
     names();
     mockApi({
       "GET /transactions/{tx_id}": detail({ backing_ids: ["bank"], merge_id: "shared", merge_kind: "feed_rows" }),
@@ -296,21 +296,21 @@ describe("SplitEditor account line states (#627)", () => {
     expect(apiMock.PUT).not.toHaveBeenCalled();
   });
 
-  it("says a line is waiting for its row, and links the card that offers one", async () => {
+  it("says a line is waiting for its bank transaction, and links the card that offers one", async () => {
     names();
     mockApi({
       "GET /transactions/{tx_id}": detail({ backing_ids: [], unbacked: true, suggestion_id: "s-sb" }),
       "GET /transactions/{tx_id}/split/candidates": candidates,
     });
     renderWithProviders(<SplitEditor txId="tx-s" isSplit accountPath="assets.checking" onClose={vi.fn()} />);
-    expect(await screen.findByText("A split entry on Example 401(k), waiting for its bank row.")).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "A row may match it" })).toHaveAttribute(
+    expect(await screen.findByText("A split entry on Example 401(k), waiting for its bank transaction.")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "A bank transaction may match it" })).toHaveAttribute(
       "href",
       "/needs-attention?type=possible_transfers&card=s-sb",
     );
   });
 
-  it("says a line was backed automatically, and Detach undoes it", async () => {
+  it("says a line was backed automatically, and Undo match undoes it", async () => {
     names();
     mockApi({
       "GET /transactions/{tx_id}": detail({
@@ -324,14 +324,14 @@ describe("SplitEditor account line states (#627)", () => {
     const { user } = renderWithProviders(
       <SplitEditor txId="tx-s" isSplit accountPath="assets.checking" onClose={vi.fn()} />,
     );
-    expect(await screen.findByText("Matched to a bank row on Example 401(k), automatically on Nov 26, 2026.")).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "Detach" }));
+    expect(await screen.findByText("Matched to a bank transaction on Example 401(k), automatically on Nov 26, 2026.")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Undo match" }));
     expect(apiMock.POST).toHaveBeenCalledWith("/suggestions/{suggestion_id}/undo", {
       params: { path: { suggestion_id: "s-auto" } },
     });
   });
 
-  it("says a kept entry is kept, and Unmerge takes it back behind a confirm", async () => {
+  it("says a kept entry is kept, and Undo Keep takes it back behind a confirm", async () => {
     names();
     const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
     mockApi({
@@ -343,14 +343,14 @@ describe("SplitEditor account line states (#627)", () => {
       <SplitEditor txId="tx-s" isSplit accountPath="assets.checking" onClose={vi.fn()} />,
     );
     expect(
-      await screen.findByText("Kept: a split entry on Example 401(k) whose bank row will not come."),
+      await screen.findByText("Kept: a split entry on Example 401(k) whose bank transaction will not come."),
     ).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "Unmerge" }));
+    await user.click(screen.getByRole("button", { name: "Undo Keep" }));
     expect(apiMock.DELETE).toHaveBeenCalledWith("/merges/{merge_id}", { params: { path: { merge_id: "m-kept" } } });
     confirm.mockRestore();
   });
 
-  it("says a line the upgrade kept has its bank row folded in, and what Unmerge does to it", async () => {
+  it("says a line matched before merges has its bank transaction folded in, and what Undo Keep does to it", async () => {
     names();
     const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
     mockApi({
@@ -365,17 +365,17 @@ describe("SplitEditor account line states (#627)", () => {
     const { user } = renderWithProviders(
       <SplitEditor txId="tx-s" isSplit accountPath="assets.checking" onClose={vi.fn()} />,
     );
-    expect(await screen.findByText(/^Kept as it was at the upgrade: its bank row is folded into this split/)).toBeInTheDocument();
-    expect(screen.queryByText(/whose bank row will not come/)).not.toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "Unmerge" }));
+    expect(await screen.findByText(/^Matched in an earlier version of Purser: its bank transaction is folded into this split/)).toBeInTheDocument();
+    expect(screen.queryByText(/whose bank transaction will not come/)).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Undo Keep" }));
     expect(confirm).toHaveBeenCalledWith(
-      "Unmerge? The line goes back to how the upgrade found it; Purser keeps or converts it again at its next start.",
+      "Undo Keep? Only the note that this line was kept goes. Its bank transaction stays folded into this split, and the line stays matched.",
     );
     expect(apiMock.DELETE).not.toHaveBeenCalled();
     confirm.mockRestore();
   });
 
-  it("says a line is matched to a merge's bank row, with Unmerge", async () => {
+  it("says a line is matched to a merge's bank transaction, with Undo match", async () => {
     names();
     mockApi({
       "GET /transactions/{tx_id}": detail({
@@ -387,18 +387,21 @@ describe("SplitEditor account line states (#627)", () => {
       "GET /transactions/{tx_id}/split/candidates": candidates,
     });
     renderWithProviders(<SplitEditor txId="tx-s" isSplit accountPath="assets.checking" onClose={vi.fn()} />);
-    const state = await screen.findByText("Matched to a bank row on Example 401(k).");
-    expect(await focusTip(state)).toHaveTextContent("Merge m-1");
-    expect(screen.getByRole("button", { name: "Unmerge" })).toBeInTheDocument();
+    const state = await screen.findByText("Matched to a bank transaction on Example 401(k).");
+    expect(await focusTip(state)).toHaveTextContent("Match m-1");
+    expect(screen.getByRole("button", { name: "Undo match" })).toBeInTheDocument();
   });
 
-  it("says a line is backed by the rows chosen for it", async () => {
+  it("says the same of a line matched before merges that carries no Keep, without Undo Keep", async () => {
     names();
     mockApi({
       "GET /transactions/{tx_id}": detail({ backing_ids: ["row-1", "row-2"], unbacked: false }),
       "GET /transactions/{tx_id}/split/candidates": candidates,
     });
     renderWithProviders(<SplitEditor txId="tx-s" isSplit accountPath="assets.checking" onClose={vi.fn()} />);
-    expect(await screen.findByText("Matched to 2 bank rows on Example 401(k).")).toBeInTheDocument();
+    expect(
+      await screen.findByText(/^Matched in an earlier version of Purser: its bank transactions are folded into this split/),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Undo Keep" })).not.toBeInTheDocument();
   });
 });

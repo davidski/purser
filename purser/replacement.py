@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session, selectinload
 from purser import hand_entries
 from purser.db import id_in
 from purser.ledger.accounts import closed_account_path
-from purser.ledger.errors import LedgerError
+from purser.ledger.errors import LedgerError, closed_account
 from purser.models import Account, ApiToken, AuditLog, Merge, Payee, Posting, Transaction
 
 if TYPE_CHECKING:
@@ -46,9 +46,7 @@ def has_closed_settlement(session: Session, source: Transaction) -> bool:
 def _require_open_split_destinations(session: Session, ids: Collection[uuid.UUID]) -> None:
     closed_path = closed_account_path(session, ids)
     if closed_path is not None:
-        raise ClosedSplitSettlement(
-            f"{closed_path} is closed; reopen it to unmerge its split entry"
-        )
+        raise ClosedSplitSettlement(closed_account(closed_path))
 
 
 def require_open_reopened_entry(session: Session, entry: Transaction) -> None:
@@ -348,7 +346,7 @@ def refuse_linked_conversion(session: Session, match: "Match") -> None:
 
     head_id = lineage.current_rows(session, [match.posted_id])[match.posted_id]
     if transfers.has_linked_originals(session, head_id) and match_converted(session, match):
-        raise LedgerError("unlink this transfer first — it carries linked bank rows")
+        raise LedgerError("unlink this transfer first — it carries linked bank transactions")
 
 
 def _give_back_transfer(
@@ -607,9 +605,11 @@ def take(
         or match.expected_id != entry.id
         or match.posted_id != bank_row.id
     ):
-        raise splits.SplitError("a replacement applies only to the bank row of its confirmed match")
+        raise splits.SplitError(
+            "a replacement applies only to the bank transaction of its confirmed match"
+        )
     if match is not None:
-        from purser import memos
+        from purser import clearing, memos
 
         # The bank row keeps its identity and takes the entry's memo (its own,
         # else its schedule's) when it has none (decision 413); undo gives it back.
@@ -620,6 +620,7 @@ def take(
             token_id=match.decided_by,
             reason={"match_id": str(match.id)},
         )
+        clearing.carry_marks(session, source=entry, survivor=bank_row, token_id=match.decided_by)
 
     if match is not None and unfed_side(entry) is not None:
         return _take_transfer(
@@ -758,6 +759,16 @@ def take(
             return None
         category = bank_category.account
         provenance["source"] = previous_source
+    # A person's own choice on the pending, not a match's or automation's: the
+    # posted row may have another identity, so it is recorded for it too.
+    if kind is None and (
+        chosen is not None
+        or (
+            match is None
+            and hand_entries._category_choice(session, entry)[0] == hand_entries.SOURCE_PERSON
+        )
+    ):
+        hand_entries.keep_choice(session, bank_row, category)
     if bank_category.account_id == category.id and payee is None:
         # The row already carries the person's category, by automation's
         # hand: no ledger write, but the choice is recorded as theirs (#824
@@ -939,7 +950,7 @@ def _give_back_payee(
     replacement of the same origin. Audited ``transaction.restore_payee``,
     which says nothing of how the category was chosen, so that reads as it
     did. None when an account of the row is closed."""
-    from purser import audit, historical_edits
+    from purser import audit, historical_edits, splits
     from purser import ledger as ledger_service
     from purser.core import ledger as core
 
@@ -965,9 +976,7 @@ def _give_back_payee(
             audit_extra={**reason, "payee": payee or None},
         )
         row.entered_on = head.entered_on
-        for child in children:
-            child.superseded_by = row.id
-        session.flush()
+        splits.carry_folded(session, children, row)
         return row
     before = {"payee": head.payee.name if head.payee else None}
     head.payee = ledger_service.resolve_payee(session, payee) if payee else None

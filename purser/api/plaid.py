@@ -24,6 +24,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel
 
 from purser import appsettings, networth
+from purser.admin import service as identity
 from purser.admin.auth import AdminSessionToken, AdminToken
 from purser.api.disclosure import NOTHING, disclose
 from purser.config import get_settings
@@ -172,6 +173,7 @@ def set_plaid_keys(body: PlaidKeysIn, token: AdminToken, session: DbSession) -> 
     administrator's sign-in or an admin API token; audited as `config.update`
     with the secrets masked). The
     environment cannot change while a Plaid link exists (409)."""
+    identity.lock_people(session, caller=token)
     try:
         plaid_link.set_keys(
             session,

@@ -44,7 +44,7 @@ class TestCheckLimits:
         with pytest.raises(splits.SplitError, match="line 2: a memo is at most 500"):
             splits.check_limits([_line(), _line(memo="m" * (splits.MAX_MEMO_CHARS + 1))])
         more = (*ids, uuid.uuid4())
-        with pytest.raises(splits.SplitError, match=r"at most 50 backing rows .* not 51"):
+        with pytest.raises(splits.SplitError, match=r"at most 50 bank transactions .* not 51"):
             # Across lines, not only per line.
             splits.check_limits([_line(backing_ids=more[:26]), _line(backing_ids=more[26:])])
 
@@ -135,5 +135,5 @@ class TestSurfaces:
                 ]
             },
         )
-        assert across.status_code == 422 and "at most 50 backing rows" in across.text
+        assert across.status_code == 422 and "at most 50 bank transactions" in across.text
         assert _audit(migrated_engine, "transaction.split") == 0

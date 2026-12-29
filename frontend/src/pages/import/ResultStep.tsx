@@ -53,7 +53,7 @@ export function ResultStep({
   const matching = reconciliation.filter((r) => r.status === "matches" || r.status === "explained");
   const leftOpen = result.left_open ?? [];
   const closed = result.closed ?? [];
-  const noFeed = accounts.filter((a) => created.includes(a.path) && !a.connection_id && !a.is_virtual);
+  const noFeed = accounts.filter((a) => created.includes(a.path) && !a.feed_provider && !a.is_virtual);
   const unpaired = result.transfers_unpaired?.count ?? 0;
   const investments = result.investments;
 

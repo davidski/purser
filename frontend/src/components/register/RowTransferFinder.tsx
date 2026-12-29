@@ -59,7 +59,7 @@ export function RowTransferFinder({
       {pairs.error && <ErrorText>{pairs.error.message}</ErrorText>}
       {pairs.data?.length === 0 && (
         <span className="text-muted-foreground">
-          No row on another account has this amount the other way round.
+          No transaction on another account has this amount the other way round.
         </span>
       )}
       {pairs.data && pairs.data.length > 0 && (

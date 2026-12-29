@@ -191,6 +191,21 @@ class _StreamHandler(logging.StreamHandler):  # type: ignore[type-arg]
         pass
 
 
+# One list for the life of the process: a logger structlog has cached keeps the
+# list it was bound with, so a second configure_logging with a new one would
+# leave it outside ``structlog.testing.capture_logs``, which edits the
+# configured list in place.
+_PROCESSORS: list[Any] = [
+    structlog.contextvars.merge_contextvars,
+    structlog.processors.add_log_level,
+    structlog.processors.TimeStamper(fmt="iso", utc=True),
+    structlog.processors.StackInfoRenderer(),
+    scrub_database_errors,
+    structlog.processors.format_exc_info,
+    structlog.processors.JSONRenderer(),
+]
+
+
 def configure_logging(level: str = "INFO", *, stderr: bool = False) -> None:
     """Configure structlog and the stdlib root logger. ``stderr`` sends the
     lines to stderr (one-shot CLI commands); the default is stdout (``serve``,
@@ -216,15 +231,7 @@ def configure_logging(level: str = "INFO", *, stderr: bool = False) -> None:
         if not any(isinstance(f, DatabaseErrorFilter) for f in handler.filters):
             handler.addFilter(DatabaseErrorFilter())
     structlog.configure(
-        processors=[
-            structlog.contextvars.merge_contextvars,
-            structlog.processors.add_log_level,
-            structlog.processors.TimeStamper(fmt="iso", utc=True),
-            structlog.processors.StackInfoRenderer(),
-            scrub_database_errors,
-            structlog.processors.format_exc_info,
-            structlog.processors.JSONRenderer(),
-        ],
+        processors=_PROCESSORS,
         wrapper_class=structlog.make_filtering_bound_logger(
             getattr(logging, level.upper(), logging.INFO)
         ),

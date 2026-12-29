@@ -64,8 +64,12 @@ def _alive(pid: int) -> bool:
     return stat.rsplit(")", 1)[1].split()[0] != "Z"
 
 
-def _get(url: str, context: ssl.SSLContext | None = None) -> int:
-    with urllib.request.urlopen(url, timeout=10, context=context) as response:
+def _get(url: str) -> int:
+    # Only that a port answers: tests/test_tls.py checks the certificate chain.
+    unverified = ssl.create_default_context()
+    unverified.check_hostname = False
+    unverified.verify_mode = ssl.CERT_NONE
+    with urllib.request.urlopen(url, timeout=10, context=unverified) as response:
         return int(response.status)
 
 
@@ -91,17 +95,22 @@ class Serve:
         )
 
     def wait_ready(self) -> list[int]:
+        """Both processes run and both ports answer. A process opens HTTPS a
+        moment after HTTP (``servers.serve_pair``), so an answer on the HTTP
+        port alone does not say that the HTTPS port listens yet."""
+        urls = (self.url("/healthz"), f"https://127.0.0.1:{self.https_port}/healthz")
+        error: OSError | None = None
         deadline = time.monotonic() + 90
         while time.monotonic() < deadline:
             assert self.process.poll() is None, self.stderr()
             children = _children(self.process.pid)
             try:
-                if len(children) == 2 and _get(self.url("/healthz")) == 200:
+                if len(children) == 2 and all(_get(url) == 200 for url in urls):
                     return children
-            except OSError:
-                pass
+            except OSError as exc:
+                error = exc
             time.sleep(0.25)
-        pytest.fail(f"purser serve did not start: {self.stderr()}")
+        pytest.fail(f"purser serve did not answer on both ports: {error}")
 
     def url(self, path: str) -> str:
         return f"http://127.0.0.1:{self.http_port}{path}"
@@ -136,15 +145,10 @@ def test_two_processes_serve_both_ports_and_hear_other_processes_writes(
     token = admin_client.post(
         "/tokens", json={"name": "Example Agent", "scopes": ["read", "write"]}
     ).json()["token"]
+    # Both ports answered: the HTTPS one is the parent's socket too, served
+    # by the children.
     children = served.wait_ready()
     assert len(set(children)) == 2
-
-    # The HTTPS port is the parent's socket too, served by the children.
-    # (Only that it answers TLS here; tests/test_tls.py checks the chain.)
-    unverified = ssl.create_default_context()
-    unverified.check_hostname = False
-    unverified.verify_mode = ssl.CERT_NONE
-    assert _get(f"https://127.0.0.1:{served.https_port}/healthz", unverified) == 200
 
     # A write committed by another process (this test's own app) reaches
     # the serve process that holds the socket through Postgres NOTIFY.

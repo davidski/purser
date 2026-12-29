@@ -375,10 +375,20 @@ def _bank_anchor_sums(session: Session, account: Account) -> tuple[Decimal, Deci
     )
     held_posted = Decimal(0)
     held_pending = sum((local[tx_id] for tx_id in local_pending), Decimal(0))
-    for entry in merges.waiting_entries(session, account_ids=[account.id]):
+    # A side a person marked cleared is in the bank's figure (§5.21): nothing
+    # is held out for it, and a pending one counts as posted. An entered
+    # transfer's side is ``entered_bank_offsets``'s below.
+    entries = merges.waiting_entries(session, account_ids=[account.id])
+    marked = clearing.marked_sides(session, {entry.head.id for entry in entries})
+    for entry in entries:
+        if (entry.head.id, account.id) in marked:
+            continue
         held_pending += entry.leg
         if entry.head.status == "posted":
             held_posted += entry.leg
+    for row in clearing.marked_pending(session, account.id, clock.ledger_today()):
+        if row.entry_terms is None or not transfers.is_transfer_shaped(row):
+            held_posted -= clearing.amount_on(row, account.id)
     posted, included, _ = drift._ledger_sums(session, [account.id]).get(
         account.id, (Decimal(0), Decimal(0), None)
     )
@@ -479,7 +489,7 @@ def reset_from_bank(
             session, account_id=account_id, actor_token_id=actor_token_id, dry_run=dry_run
         )
     if account.closed_at is not None:
-        raise ledger.LedgerError(f"{account.path} is closed (read-only); reopen it first")
+        raise ledger.AccountClosedError(account.path)
     snap, raw, comp = _bank_snapshot(session, account)
     current = _q(Decimal(row.amount))
     # The ledger's sums less the entry itself: what the account holds besides it.
@@ -571,7 +581,7 @@ def remove(
     if row is None:
         return Outcome(account, "none", _q(Decimal(0)), None, None, None, None, None, dry_run)
     if account.closed_at is not None:
-        raise ledger.LedgerError(f"{account.path} is closed (read-only); reopen it first")
+        raise ledger.AccountClosedError(account.path)
     was = _describe(session, account, row)
     outcome = Outcome(
         account=account,

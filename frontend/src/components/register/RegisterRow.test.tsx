@@ -123,7 +123,11 @@ it.each([false, true])("highlights a live transaction and shows its previous val
 /** Focus a tooltip's trigger (a keyboard opens it at once) and return the
  * open tooltip's card or chip. */
 async function openTip(trigger: HTMLElement): Promise<HTMLElement> {
-  act(() => trigger.focus());
+  act(() => {
+    // A key press, or Radix takes the focus after a click for a script's.
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: "Shift" });
+    trigger.focus();
+  });
   const tip = await waitFor(() => {
     // The newest popup (a menu is one too).
     const found = [...document.querySelectorAll<HTMLElement>("[data-radix-popper-content-wrapper] > *")].at(-1);
@@ -139,7 +143,7 @@ const shown = (tip: HTMLElement) =>
   [...tip.children].filter((c) => c.getAttribute("role") !== "tooltip").map((c) => c.textContent);
 
 describe("RegisterRow history (#981)", () => {
-  it("confirms a pending bank row’s suggested category only when chosen", async () => {
+  it("confirms a pending bank transaction’s suggested category only when chosen", async () => {
     const { user } = renderRow(row({ status: "pending", category_source: "rule" }));
     mockApi({ "PATCH /transactions/{tx_id}": ok(row({ category_source: "person" })) });
     await user.click(screen.getByRole("button", { name: "More actions for Corner Grocer" }));
@@ -244,7 +248,7 @@ describe("RegisterRow tags (#824)", () => {
       ],
     ],
     [
-      "the bank row that paid one",
+      "the bank transaction that paid one",
       { status: "posted" as const, schedule_id: null, schedule: cleaning },
       ["Paid Cleaning Service (monthly)", "This row paid one of the schedule's occurrences.", "Click to open the schedule."],
     ],
@@ -271,13 +275,13 @@ describe("RegisterRow tags (#824)", () => {
     const tag = screen.getByText(/^Needs review/);
     expect(tag).not.toHaveAttribute("title");
     expect(tag).toHaveTextContent(
-      "Needs review: no category. A bank-sync row with no category. Give it one and it no longer needs review.",
+      "Needs review: no category. A bank transaction with no category. Give it one and it no longer needs review.",
     );
     expect(tag).toHaveAttribute("tabindex", "0");
     const tip = await openTip(tag);
     expect(shown(tip)).toEqual([
       "Needs review: no category",
-      "A bank-sync row with no category.",
+      "A bank transaction with no category.",
       "Give it one and it no longer needs review.",
     ]);
     // The tag already says it: the card is not read a second time.
@@ -336,8 +340,7 @@ describe("RegisterRow tags (#824)", () => {
     });
     expect(isHandEntry(entry)).toBe(true);
     const { user } = renderRow(entry, { fifth: null, showClearing: true });
-    const mark = screen.getByRole("img", { name: /^Not cleared: in Purser since Nov 12/ });
-    expect(mark).toHaveAttribute("tabindex", "0");
+    const mark = screen.getByRole("button", { name: /^Not cleared: in Purser since Nov 12.*Mark it cleared$/ });
     expect(mark).not.toHaveAttribute("title");
     expect(screen.queryByText("Manual transaction")).not.toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "More actions for Corner Grocer" }));
@@ -369,7 +372,7 @@ describe("RegisterRow tags (#824)", () => {
     const { user } = renderRow(t);
     expect(screen.queryByText("Manual transaction")).not.toBeInTheDocument();
     const tag = screen.getByText("Expected", { selector: "span" });
-    expect(tag).toHaveTextContent("Expected: Not in the balance until the bank's row matches it");
+    expect(tag).toHaveTextContent("Expected: Not in the balance until the bank's transaction matches it");
     // It waits for a bank row too: Mark paid and Delete, but no Edit.
     await user.click(screen.getByRole("button", { name: "More actions for Corner Grocer" }));
     expect(screen.getAllByRole("menuitem").map((i) => i.textContent)).toEqual(["Mark paid", "Delete"]);
@@ -438,7 +441,7 @@ describe("RegisterRow decisions in the category cell (#824)", () => {
   });
 
   it.each(["human", "agent"])(
-    "treats a pending row a %s entered like any other: Post and Void… in its menu, no button of its own (#1186)",
+    "treats a pending row a %s entered like any other: Edit, Post and Void… in its menu, no button of its own (#1186)",
     async (origin) => {
       const { user } = renderRow(row({ origin, status: "pending" }));
       mockApi({ "POST /transactions/{tx_id}/post": ok({}), "GET /transactions": ok({ items: [], total: 0, limit: 50, offset: 0 }) });
@@ -447,7 +450,7 @@ describe("RegisterRow decisions in the category cell (#824)", () => {
       expect(inRow.queryByRole("button", { name: "Void" })).not.toBeInTheDocument();
       const more = screen.getByRole("button", { name: "More actions for Corner Grocer" });
       await user.click(more);
-      expect(screen.getAllByRole("menuitem").map((i) => i.textContent)).toEqual(["Post", "Split…", "Void…"]);
+      expect(screen.getAllByRole("menuitem").map((i) => i.textContent)).toEqual(["Edit", "Post", "Split…", "Void…"]);
       // Void… asks why, as it does for every row.
       await user.click(screen.getByRole("menuitem", { name: "Void…" }));
       expect(await screen.findByRole("form", { name: "Void this transaction" })).toBeInTheDocument();
@@ -469,6 +472,27 @@ describe("RegisterRow decisions in the category cell (#824)", () => {
     await user.click(screen.getByRole("menuitem", { name: "Split…" }));
     expect(screen.getByRole("combobox", { name: "Line 1 category or account" })).toBeInTheDocument();
     expect(screen.getByRole("checkbox", { name: "Takes any difference" })).toBeInTheDocument();
+  });
+
+  // An account with no feed: nothing to wait for (#1660).
+  it.each([
+    ["one-sided", {}, ["Edit", "Post", "Split…", "Void…"]],
+    ["split", { split_lines: 2, category_path: null }, ["Edit", "Post"]],
+  ] as const)("offers Edit on a pending manual %s transaction that waits for no bank transaction", async (_what, over, actions) => {
+    const { user } = renderRow(row({ origin: "human", status: "pending", waiting_for_bank: false, ...over }));
+    mockApi({ "PATCH /transactions/{tx_id}": ok({}) });
+    await user.click(screen.getByRole("button", { name: "More actions for Corner Grocer" }));
+    expect(screen.getAllByRole("menuitem").map((item) => item.textContent)).toEqual(actions);
+    await user.click(screen.getByRole("menuitem", { name: "Edit" }));
+    const memo = within(screen.getByRole("form", { name: "Edit this entry" })).getByLabelText("Memo");
+    await user.type(memo, "check 12");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() =>
+      expect(apiMock.PATCH).toHaveBeenCalledWith("/transactions/{tx_id}", {
+        params: { path: { tx_id: "tx-1" } },
+        body: expect.objectContaining({ memo: expect.stringContaining("check 12") }),
+      }),
+    );
   });
 
   it("offers no Post on a bank's pending row: the bank posts it", async () => {
@@ -664,7 +688,7 @@ describe("RegisterRow more actions (#824)", () => {
 
   it("shows the server's refusal when a manual transaction is made a transfer that would lose a side", async () => {
     const refusal =
-      "Only Checking has a bank feed, so this can't wait for the bank. When the bank's row arrives on Checking, choose “Transfer to Savings” as its category.";
+      "Only Checking has a bank feed, so this can't wait for the bank. When the bank's transaction arrives on Checking, choose “Transfer to Savings” as its category.";
     const savings = accountOut({ id: "a-2", name: "Savings", path: "assets.savings", type: "savings" });
     mockApi({
       "GET /categories": ok(CATEGORIES),
@@ -719,7 +743,7 @@ describe("RegisterRow split entries and merges (#1042)", () => {
 
   it("shows a merge's record and offers edits that preview the match impact", async () => {
     const { user } = renderRow(record());
-    expect(screen.getByText("Merged")).toBeInTheDocument();
+    expect(screen.getByText("Matched")).toBeInTheDocument();
     expect(
       screen.getByText("covers: EXAMPLE PAYROLL Nov 14, 2026 $400.00 + EXAMPLE BONUS Nov 14, 2026 $200.00"),
     ).toBeInTheDocument();
@@ -733,14 +757,14 @@ describe("RegisterRow split entries and merges (#1042)", () => {
 
   it("says when Purser matched the row automatically", () => {
     renderRow(record({ merge: { merge_id: "m-2", automatic: true, covers: [] } }));
-    expect(screen.getByText("matched automatically")).toBeInTheDocument();
+    expect(screen.getByText("automatically")).toBeInTheDocument();
   });
 
   it("unmerges behind a confirm", async () => {
     const confirm = vi.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValueOnce(true);
     const { user } = renderRow(record());
     mockApi({ "DELETE /merges/{merge_id}": ok({}) });
-    const unmerge = screen.getByRole("button", { name: "Unmerge EXAMPLE PLAN CONTRIBUTION" });
+    const unmerge = screen.getByRole("button", { name: "Undo match EXAMPLE PLAN CONTRIBUTION" });
     await user.click(unmerge);
     expect(apiMock.DELETE).not.toHaveBeenCalled();
     await user.click(unmerge);
@@ -752,7 +776,7 @@ describe("RegisterRow split entries and merges (#1042)", () => {
   });
 
   it.each([
-    ["waiting", "waiting for its bank row"],
+    ["waiting", "waiting for its bank transaction"],
     ["kept", "kept"],
     ["covered_by_starting_balance", "covered by the starting balance"],
   ])("labels a split row's entry seen from its destination: %s", (state, label) => {
@@ -766,8 +790,8 @@ describe("RegisterRow split entries and merges (#1042)", () => {
       }),
     );
     expect(tagsOf().map((t) => t.firstChild?.textContent)).toContain(label);
-    // The source register's "no matching row yet" is not repeated here.
-    expect(screen.queryByText("no matching row yet")).not.toBeInTheDocument();
+    // The source register's "no bank transaction yet" is not repeated here.
+    expect(screen.queryByText("no bank transaction yet")).not.toBeInTheDocument();
   });
 });
 
@@ -812,7 +836,7 @@ describe("RegisterRow split rows say what they are (#1080)", () => {
     const { user } = renderPay(paycheck());
     const cell = await screen.findByRole("button", { name: /^Salary & wages \+2/ });
     expect(cell).toHaveAccessibleName(
-      "Salary & wages +2. Split: Salary & wages $4,000.00; Taxes -$900.00; To Example 401(k) -$600.00 (waiting for its bank row)",
+      "Salary & wages +2. Split: Salary & wages $4,000.00; Taxes -$900.00; To Example 401(k) -$600.00 (waiting for its bank transaction)",
     );
     expect(cell).not.toHaveAttribute("title");
     mockApi({
@@ -839,7 +863,7 @@ describe("RegisterRow split rows say what they are (#1080)", () => {
     expect(text(within(card).getByText("Transfers").parentElement!)).toBe("Transfers\u2212$600.00");
     expect(within(card).getAllByText("+$4,000.00").at(-1)).toHaveClass("text-success");
     // The account line still waiting for its bank row says so under it.
-    const waiting = within(card).getByText("Waiting for its bank row");
+    const waiting = within(card).getByText("Waiting for its bank transaction");
     expect(waiting.parentElement).toHaveClass("text-warning");
     expect(text(waiting.parentElement!.previousElementSibling!)).toBe("To Example 401(k)\u2212$600.00");
     // The total is the row's bank amount, on the split's own account.
@@ -1050,7 +1074,7 @@ describe("RegisterRow: Transfer to X with rows to link (#798, decision 241)", ()
     mockApi({
       "GET /categories": ok(CATEGORIES),
       "GET /accounts": ok([savings]),
-      "GET /matching/transfer-partners": fail(422, "only a live one-sided bank row can be linked"),
+      "GET /matching/transfer-partners": fail(422, "only a live one-sided bank transaction can be linked"),
       "PATCH /transactions/{tx_id}": ok({}),
     });
     const { user } = renderWithProviders(
@@ -1195,7 +1219,7 @@ describe("editing posted transactions", () => {
   });
 });
 
-describe("editing a manual transfer no bank row backs (#1186, decision 230)", () => {
+describe("editing a manual transfer no bank transaction backs (#1186, decision 230)", () => {
   const ACCOUNTS = [
     accountOut({ id: "a-1", name: "Checking", path: "assets.checking" }),
     accountOut({ id: "a-2", name: "Savings", path: "assets.savings", type: "savings" }),
@@ -1347,7 +1371,7 @@ describe("editing a manual transfer no bank row backs (#1186, decision 230)", ()
     });
   });
 
-  it("offers no in-place edit on a pending transfer a bank row backs", async () => {
+  it("offers no in-place edit on a pending transfer a bank transaction backs", async () => {
     const { user } = renderFrom("assets.checking", outgoing({ status: "pending", origin: "system", transfer_editable: false }));
     const menu = screen.queryByRole("button", { name: "More actions for Monthly savings" });
     if (menu) {
@@ -1382,8 +1406,8 @@ describe("editing a manual transfer no bank row backs (#1186, decision 230)", ()
       status: "pending", unmatched: "transfer_side",
       clearing_status: "not_cleared", clearing_date: "2026-11-12",
     }), { showClearing: true });
-    expect(screen.getByRole("img", { name: /^Not cleared:/ })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /^Not cleared:/ })).toBeInTheDocument();
     expect(screen.queryByText("Pending")).not.toBeInTheDocument();
-    expect(screen.queryByText("waiting for its bank row")).not.toBeInTheDocument();
+    expect(screen.queryByText("waiting for its bank transaction")).not.toBeInTheDocument();
   });
 });

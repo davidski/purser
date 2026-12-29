@@ -67,6 +67,7 @@ def update_transaction(
     securities_trade: bool | None = None,
     enter_due: bool = True,
     addressed_as: uuid.UUID | None = None,
+    via_suggestion: uuid.UUID | None = None,
 ) -> Transaction:
     """Edit semantics by status (DESIGN §4):
 
@@ -80,6 +81,9 @@ def update_transaction(
       or date through the reviewed edit (``historical_edits``: both legs
       corrected together, decision 230), or an unlink when it carries bank
       rows; ``transfers.posted_edit_refusal`` names the step
+    - the category a pending or posted row already has, named alone, is
+      recorded as the person's choice and the row stays as it is
+      (``hand_entries.confirm_choices``)
     - a schedule instance is pinned by an amount, date or category edit;
       description and payee are labels and leave it unpinned (decision 79)
     - ``payee_name`` None leaves the payee, "" takes it off
@@ -128,6 +132,7 @@ def update_transaction(
             securities_trade=securities_trade,
             addressed_as=addressed_as,
             enter_due=enter_due,
+            via_suggestion=via_suggestion,
         )
 
 
@@ -145,6 +150,7 @@ def _edit_transaction(
     securities_trade: bool | None,
     addressed_as: uuid.UUID | None,
     enter_due: bool,
+    via_suggestion: uuid.UUID | None,
 ) -> Transaction:
     from purser import historical_edits, matching, transfers
 
@@ -207,7 +213,7 @@ def _edit_transaction(
             impact = historical_edits._inspect(session, tx.id, fields)
             if impact.remove:
                 raise LedgerError(
-                    "this edit would unlink a transfer, unmerge a split or undo a match; "
+                    "this edit would unlink a transfer or undo a match; "
                     f"preview it with POST /transactions/{tx.stable_id}/edit-preview, then confirm "
                     "with edit-apply"
                 )
@@ -264,18 +270,33 @@ def _edit_transaction(
         if transfers.is_transfer(tx):
             if any(v is not None for v in other_edits):
                 raise LedgerError("recategorize a transfer separately from other edits")
-            return transfers.convert_to_category(
+            converted = transfers.convert_to_category(
                 session,
                 tx=tx,
                 category_ref=category_ref,
                 keep_account_ref=account_ref,
                 token=token,
             )
+            hand_entries.keep_choice(session, converted, resolve_account(session, category_ref))
+            return converted
     if tx.status == core.Status.POSTED:
         if not security.can_write(token.scopes):
             raise LedgerError("editing a posted transaction requires write scope")
         if transfers.is_transfer(tx):
             raise LedgerError(transfers.posted_edit_refusal(session, tx))
+    if (
+        category_ref is not None
+        and not securities_trade
+        and tx.status in (core.Status.POSTED, core.Status.PENDING)
+        and all(v is None for v in (date, amount, payee_name, description))
+    ):
+        real, category = _flat_legs(tx, marked_editable=_marked_editable(session, tx))
+        named = resolve_account(session, category_ref)
+        if named.id == category.account_id:
+            _check_new_category(real, named, securities_trade=False)
+            hand_entries.confirm_choices(session, [tx], token=token, suggestion_id=via_suggestion)
+            return tx
+    if tx.status == core.Status.POSTED:
         return _reverse_and_replace(
             session,
             tx=tx,
@@ -286,6 +307,7 @@ def _edit_transaction(
             payee_name=payee_name,
             description=description,
             securities_trade=bool(securities_trade),
+            via_suggestion=via_suggestion,
         )
 
     from purser import occurrences
@@ -364,6 +386,7 @@ def _edit_transaction(
     if tx.status == core.Status.PENDING and category_ref and not securities_trade:
         from purser.categorize import UNCATEGORIZED_PATHS
 
+        hand_entries.keep_choice(session, tx, new_category)
         if new_category.path not in UNCATEGORIZED_PATHS:
             after["source"] = hand_entries.SOURCE_PERSON
     audit.record(
@@ -536,6 +559,7 @@ def _reverse_and_replace(
     payee_name: str | None,
     description: str | None,
     securities_trade: bool = False,
+    via_suggestion: uuid.UUID | None = None,
 ) -> Transaction:
     # Validate the replacement BEFORE persisting anything: a failure here must
     # not leave a dangling reversal behind.
@@ -555,6 +579,8 @@ def _reverse_and_replace(
         amount=new_amount,
         currency=real.currency.strip(),
     )
+    if category_ref and not securities_trade:
+        hand_entries.keep_choice(session, tx, new_category)
     return reverse_and_replace_with_specs(
         session,
         tx=tx,
@@ -565,7 +591,10 @@ def _reverse_and_replace(
         description=description,
         # A person can name the category a rule or the AI already picked:
         # identical postings alone cannot tell that from a label edit.
-        audit_extra={"category_selected": bool(category_ref)},
+        audit_extra={
+            "category_selected": bool(category_ref),
+            **({"suggestion_id": str(via_suggestion)} if via_suggestion else {}),
+        },
     )
 
 
@@ -643,9 +672,11 @@ def reverse_and_replace_with_specs(
         correction={"part": "replacement", "corrects": str(tx.id)},
         entry_terms=tx.entry_terms,
         # The corrected row is still the occurrence it was: without its
-        # schedule it reads as a manual transaction everywhere (#1604).
+        # schedule it reads as a manual transaction everywhere (#1604), and
+        # an occurrence a person edited stays marked as edited (#1664).
         schedule_id=tx.schedule_id,
         occurrence_date=tx.occurrence_date,
+        schedule_pinned_at=tx.schedule_pinned_at,
         split_account_id=split_account_id,
         split_line_date=(split_line_date or tx.split_line_date)
         if split_account_id is not None
@@ -761,7 +792,7 @@ def transition_status(
         # Void-with-link happens inside corrections and transfer merges only.
         raise LedgerError(
             "posted transactions cannot be voided directly; "
-            "correct via PATCH or confirm a transfer merge"
+            "correct via PATCH or link it as a transfer"
         )
     if not core.can_transition(old, new_status):
         raise LedgerError(f"cannot transition {old.value} -> {new_status.value}")
@@ -775,7 +806,9 @@ def transition_status(
         if token is None or not security.can_write(token.scopes):
             raise LedgerError("posting a transaction requires write scope")
         if tx.id in due_entries.waiting_for_bank(session, [tx]):
-            raise LedgerError("this entry is waiting for its bank row; find and match that row")
+            raise LedgerError("this entry is waiting for its bank transaction; find and match that")
+        if due_entries.stays_pending(session, tx):
+            raise LedgerError(due_entries.STAYS_PENDING)
         if old == core.Status.EXPECTED:
             from purser import expected  # function-local: expected imports this package
 

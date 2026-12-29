@@ -288,7 +288,7 @@ def _row_seeds(
             continue
         if root.origin == RETIRED_ORIGIN and root.source_fetch_id is not None:
             refused.append(
-                f"row {named} is a bank-feed row; the feed archive rebuilds it, so it is "
+                f"row {named} is a bank transaction; the feed archive rebuilds it, so it is "
                 "removed with purge-feed-rows, never by id"
             )
             continue
@@ -712,7 +712,7 @@ def _absorbing_line(plan: removal.RemovalPlan, verdict: removal.AbsorbingTransfe
 
 
 _MADE_BY = {
-    "merge": "merged by Purser from rows that come back",
+    "merge": "linked by Purser from rows that come back",
     "conversion": "converted from the row that comes back as it was",
 }
 
@@ -763,7 +763,7 @@ def print_links(
     if kept:
         labels = {
             "split": "backing a split that stays (its line stays)",
-            "feed": "taken over by a feed row that stays",
+            "feed": "taken over by a bank transaction that stays",
             "settled": "matched to a bill that stays matched to its outside row",
         }
         for kind, count in sorted(kept.items()):
@@ -813,7 +813,7 @@ def print_removal(
             )
     merged = plan.ids(removal.MERGED_TRANSFER)
     if merged:
-        typer.echo(f"    transfers merged from selected rows: {len(merged)}")
+        typer.echo(f"    transfers linked from selected rows: {len(merged)}")
     successors = plan.ids(removal.SUCCESSOR)
     if successors:
         typer.echo(f"    rows carrying a selected row on (clones, successors): {len(successors)}")
@@ -984,7 +984,7 @@ def run_purge_retired(
         typer.echo(
             f"Purged {summary['transactions_deleted']} rows on {summary['accounts']} account(s) "
             f"({summary['correction_rows']} correction rows, {summary['merged_transfers']} "
-            f"merged transfers, {summary['transfers_reverted']} transfers reverted to the rows "
+            f"linked transfers, {summary['transfers_reverted']} transfers reverted to the rows "
             f"they were made from); restored {summary['rows_restored']} outside row(s); "
             f"{summary['matches_released'] + summary['matches_dropped']} match(es) released, "
             f"{summary['matches_rejected']} rejected."

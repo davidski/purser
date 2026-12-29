@@ -9,7 +9,7 @@ from datetime import date, timedelta
 from decimal import Decimal
 
 from fastapi.testclient import TestClient
-from sqlalchemy import Engine, event
+from sqlalchemy import event
 from sqlalchemy.orm import Session
 
 from purser import db, ledger
@@ -256,10 +256,11 @@ class TestScope:
         assert {h.account.id for h in found.holdings} == {taxable.id}
         assert [a.id for a in found.scope.left_out] == [ira.id]
 
-    def test_reads_are_bounded_whatever_the_positions(
-        self, migrated_engine: Engine, db_session: Session
-    ) -> None:
+    def test_reads_are_bounded_whatever_the_positions(self, db_session: Session) -> None:
         account = _manual(db_session)
+        # The engine the session reads through: a test that ran earlier in this
+        # process may have replaced the one the session's fixture made (#1642).
+        engine = db_session.get_bind()
         counts = []
         seen = [0]
 
@@ -271,12 +272,13 @@ class TestScope:
                 _holding(db_session, account, [_lot("A", "1", today() - timedelta(days=50), "10")])
             db_session.flush()
             seen[0] = 0
-            event.listen(migrated_engine, "before_cursor_execute", count)
+            event.listen(engine, "before_cursor_execute", count)
             try:
                 _unsold(db_session, account)
             finally:
-                event.remove(migrated_engine, "before_cursor_execute", count)
+                event.remove(engine, "before_cursor_execute", count)
             counts.append(seen[0])
+        assert counts[0] > 0, "the listener saw no statement"
         assert counts[0] == counts[1], counts
 
 

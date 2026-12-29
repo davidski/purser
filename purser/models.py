@@ -59,6 +59,11 @@ class User(Base):
     oidc_subject: Mapped[str | None]
     password_hash: Mapped[str | None]
     created_at: Mapped[datetime] = mapped_column(server_default=text("now()"))
+    # When an administrator disabled the person (#1711); NULL means enabled.
+    # Nothing of theirs gets in while it is set (``service.token_is_live``).
+    # Decide on a fresh read (``service.is_disabled``, ``service.lock_user``),
+    # never on this attribute of a user loaded earlier.
+    disabled_at: Mapped[datetime | None]
 
 
 class ApiToken(Base):
@@ -585,9 +590,10 @@ class Schedule(Base):
     estimate_basis: Mapped[str | None]
     # Statement-cycle sizing of a card payment (#674, decision 136), used when
     # the counterparty card has a closing day: how much is paid
-    # (statement_balance | minimum_due | fixed | current_balance) and how
+    # (statement_balance | cycle_to_date | minimum_due | fixed |
+    # current_balance) and how
     # payments after the next are estimated (statement_average |
-    # same_cycle_last_year | fixed, the average over ``later_window``
+    # same_cycle_last_year | fixed | none, the average over ``later_window``
     # statements). Both NULL = the estimate basis sizes every payment.
     payment_amount: Mapped[str | None]
     later_estimate: Mapped[str | None]
@@ -800,7 +806,7 @@ class TransactionMemo(Base):
 
 class ClearedMark(Base):
     """A person's, an agent's or a reconcile's "cleared" on one side of a
-    posted register row (#1455, decisions 392-393, migration 0141): keyed by
+    register row (#1455, decisions 392, 393 and 457, migration 0141): keyed by
     the row's public identity (``stable_id``, kept through corrections) and
     the side's account. ``marked_on`` is the ledger day it was marked, the
     date the mark shows. Bank evidence wins over it when it reads
@@ -813,6 +819,21 @@ class ClearedMark(Base):
         ForeignKey("accounts.id", ondelete="CASCADE"), primary_key=True
     )
     marked_on: Mapped[date_type]
+
+
+class CategoryChoice(Base):
+    """The category a person or an agent chose for a register row (#1611,
+    migration 0158): keyed by the row's public identity (``stable_id``, kept
+    through corrections), outside the posted guard, so confirming the category
+    a posted row has writes no correction. It counts only while ``category_id``
+    is the row's current category (``hand_entries.current_choice``)."""
+
+    __tablename__ = "category_choices"
+
+    stable_id: Mapped[uuid.UUID] = mapped_column(primary_key=True)
+    category_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("accounts.id", ondelete="CASCADE"))
+    # The writing transaction's start, as its audit row's ``at``.
+    chosen_at: Mapped[datetime] = mapped_column(server_default=text("now()"))
 
 
 class TransactionVoid(Base):

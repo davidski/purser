@@ -507,7 +507,7 @@ class TestSplitEntries:
             session.commit()
         savings_before, checking_before = _balance(SAVINGS), _balance(CHECKING)
         plan = _plan([batch])
-        assert "merge(s) of split entries" in (
+        assert "match(es) of split entries" in (
             plan.refusal(unlink=True, include_corrections=True) or ""
         )
         with get_sessionmaker()() as session:
@@ -595,7 +595,7 @@ class TestHandEnteredRows:
         assert adjustment is not None
         plan = _plan([], CHECKING, [feed_id, adjustment, uuid.uuid4()])
         refusal = plan.refusal(unlink=True) or ""
-        assert "bank-feed row" in refusal and "purge-feed-rows" in refusal
+        assert "bank transaction" in refusal and "purge-feed-rows" in refusal
         assert "reconciliation's adjustment; void it" in refusal
         assert "not found" in refusal
         assert "does not post to" in (_plan([], CARD, [row]).refusal(unlink=True) or "")

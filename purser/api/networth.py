@@ -261,12 +261,13 @@ def materialize(
 class PortfolioPerformanceOut(BaseModel):
     """A holding's gain and return over the period asked, against the
     benchmark (#1344, the Holdings tab's Performance columns): both count
-    what its shares paid out to cash (``paid_out``); with no total-return
+    the dividends its shares paid (``paid_out``); with no total-return
     data there is no comparison (``reason``)."""
 
     gain: PlainDecimal | None
     paid_out: PlainDecimal | None = Field(
-        default=None, description="what the shares paid out to cash, inside the gain"
+        default=None,
+        description="the dividends the shares paid, reinvested or not, inside the gain",
     )
     return_: PerfRateOut = Field(alias="return")
     basis: PlainDecimal = Field(description="the starting value plus the money added")

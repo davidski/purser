@@ -11,9 +11,9 @@ import { useLiveHighlight } from "../../agent-ui/useLiveHighlight";
  * line under them (#1203), the balance with how it is computed, and
  * "Account options": rename, the account type (checking, savings and cash),
  * the minimum balance, a card's statement closing day, a brokerage account's
- * holdings source and its switches, the bank feed's sign setting, hide or
- * unhide, close or reopen. Each option opens its editor in a panel under the
- * header. */
+ * holdings source and its switches, the bank feed's sign setting, reconcile
+ * (#1612), hide or unhide, close or reopen. Each option opens its editor in a
+ * panel under the header; Reconcile opens a dialog. */
 
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link, useSearchParams } from "react-router-dom";
@@ -47,6 +47,7 @@ import { QueryState } from "../QueryState";
 import { SyncNowButton, SyncResult, connectionScope, connectionsQuery, isLive, useSyncNow } from "../SyncNow";
 import { Hint } from "../Tooltip";
 import { Badge, Button, Card, ErrorText, Input } from "../ui";
+import { RECONCILE_TYPES, ReconcileDialog } from "./ReconcileDialog";
 
 type AccountOut = components["schemas"]["AccountOut"];
 
@@ -119,6 +120,9 @@ export function AccountHeader({
   // The panels' switches say what they do as help text under them (#1114).
   const helpId = useId();
   const [error, setError] = useState<string | null>(null);
+  const [reconciling, setReconciling] = useState(false);
+  // What the last reconcile did, until another option is chosen.
+  const [reconciled, setReconciled] = useState<string | null>(null);
   const connection = useFeedConnection(account);
   // Sync now (#1203): the account's connection, while the account is open
   // and the connection not removed. It syncs every account the connection
@@ -156,6 +160,8 @@ export function AccountHeader({
   };
   const highlight = useLiveHighlight("account", account?.id, fields, panels);
   const openingPanel = useRef(false);
+  // The dialog opens once the menu has closed: the menu holds focus until then.
+  const openingReconcile = useRef(false);
   const hadEditor = useRef(false);
   useEffect(() => {
     if (editor) hadEditor.current = true;
@@ -209,6 +215,7 @@ export function AccountHeader({
   };
   const choose = (next: Editor) => {
     setError(null);
+    setReconciled(null);
     openingPanel.current = true;
     setEditor(next);
   };
@@ -331,6 +338,8 @@ export function AccountHeader({
                   e.preventDefault();
                   firstControl(panels.current)?.focus();
                 }
+                if (openingReconcile.current) setReconciling(true);
+                openingReconcile.current = false;
                 openingPanel.current = false;
               }}
             >
@@ -363,6 +372,16 @@ export function AccountHeader({
                   {brokerage && <MenuItem onSelect={() => choose("investment")}>Kind and tax type…</MenuItem>}
                   {holdingsOptions && <MenuItem onSelect={() => choose("holdings")}>Holdings…</MenuItem>}
                   {feedSettingsShown && <MenuItem onSelect={() => choose("feed")}>Bank feed settings…</MenuItem>}
+                  {RECONCILE_TYPES.has(account.type) && (
+                    <MenuItem
+                      onSelect={() => {
+                        choose(null);
+                        openingReconcile.current = true;
+                      }}
+                    >
+                      Reconcile…
+                    </MenuItem>
+                  )}
                   <MenuSeparator />
                   <MenuItem onSelect={() => patch.mutate({ hidden: !hidden })}>{hidden ? "Unhide" : "Hide"}</MenuItem>
                   <MenuItem destructive onSelect={() => choose("close")}>
@@ -496,7 +515,7 @@ export function AccountHeader({
               <p id={`${helpId}-true-up`} className="max-w-prose pl-5 text-xs text-muted-foreground">
                 After each sync, Purser compares the balance the broker reported with this account's cash plus the
                 holdings from the same sync. When they differ by a cent or more (a buy or sell the broker never sent as
-                a row, say), it posts one 'Balance adjustment (invested cash)' entry for the difference, which is
+                a transaction, say), it posts one 'Balance adjustment (invested cash)' entry for the difference, which is
                 neither spending nor income. Turning this off stops future adjustments; past ones stay.
               </p>
             </div>
@@ -590,6 +609,22 @@ export function AccountHeader({
       )}
       {editor === "close" && !closed && (
         <CloseAccountPanel account={account} onDone={done} onCancel={() => setEditor(null)} onError={setError} />
+      )}
+      {reconciling && !closed && (
+        <ReconcileDialog
+          account={account}
+          trigger={optionsButton.current}
+          onClose={() => setReconciling(false)}
+          onDone={(message) => {
+            setReconciling(false);
+            setReconciled(message);
+          }}
+        />
+      )}
+      {reconciled && (
+        <p role="status" className="text-[13px] text-muted-foreground">
+          {reconciled}
+        </p>
       )}
       <ErrorText>{error}</ErrorText>
     </header>

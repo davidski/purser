@@ -64,7 +64,7 @@ export function AssetPanel({
             <p className="text-sm text-muted-foreground">
               The balance is the register. Record the balance your lender states, or a change the
               register does not show (interest, a fee).
-              {account.connection_id &&
+              {account.feed_provider &&
                 " This loan follows its lender: an entry you make is kept, and the next sync on or " +
                   "after its date brings the balance back to the lender's figure."}
             </p>

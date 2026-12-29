@@ -15,7 +15,7 @@ function renderTips() {
   return render(
     <TooltipProvider>
       <main>
-        <Hint text="Purser linked the two bank rows of this transfer">
+        <Hint text="Purser linked the two bank transactions of this transfer">
           <Button>auto-linked</Button>
         </Hint>
         <Hint text="You edited this occurrence; the rule leaves it alone">
@@ -57,12 +57,12 @@ describe("Tooltip (#1114)", () => {
     act(() => vi.advanceTimersByTime(HOVER_OPEN_MS - 1));
     expect(openTip()).toBeNull();
     act(() => vi.advanceTimersByTime(1));
-    await waitFor(() => expect(openTip()).toHaveTextContent("Purser linked the two bank rows of this transfer"));
+    await waitFor(() => expect(openTip()).toHaveTextContent("Purser linked the two bank transactions of this transfer"));
     // A dark chip: the foreground colour behind the background colour.
     expect(openTip()).toHaveClass("bg-foreground", "text-background", "text-xs", "font-medium", "max-w-60");
     expect(openTip()).toHaveClass("tooltip-in");
     // Its words describe the button while it is open.
-    expect(linked).toHaveAccessibleDescription("Purser linked the two bank rows of this transfer");
+    expect(linked).toHaveAccessibleDescription("Purser linked the two bank transactions of this transfer");
 
     // Moving on to another tooltip soon after opens it with no delay.
     fireEvent.pointerLeave(linked, mouse);
@@ -93,7 +93,7 @@ describe("Tooltip (#1114)", () => {
     renderTips();
     await user.tab();
     expect(screen.getByRole("button", { name: "auto-linked" })).toHaveFocus();
-    await waitFor(() => expect(openTip()).toHaveTextContent("Purser linked the two bank rows of this transfer"));
+    await waitFor(() => expect(openTip()).toHaveTextContent("Purser linked the two bank transactions of this transfer"));
     await user.keyboard("{Escape}");
     await waitFor(() => expect(openTip()).toBeNull());
   });
@@ -154,7 +154,7 @@ describe("Tooltip (#1114)", () => {
   it("shows a switched-off button's reason on hover and on focus; a click does nothing", async () => {
     const onClick = vi.fn();
     const user = userEvent.setup();
-    const reason = "Tick at least one split entry and one bank row";
+    const reason = "Tick at least one split entry and one bank transaction";
     const { rerender } = render(
       <TooltipProvider>
         <Button disabled disabledReason={reason} onClick={onClick}>
@@ -188,14 +188,14 @@ describe("Tooltip (#1114)", () => {
         <Button disabledReason={reason} onClick={onClick}>
           Preview
         </Button>
-        <Button disabled>Merge</Button>
+        <Button disabled>Match</Button>
       </TooltipProvider>,
     );
     const on = screen.getByRole("button", { name: "Preview" });
     expect(on).not.toHaveAttribute("aria-disabled");
     await user.click(on);
     expect(onClick).toHaveBeenCalledTimes(1);
-    expect(screen.getByRole("button", { name: "Merge" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Match" })).toBeDisabled();
   });
 
   it("appears without motion when the person asks for reduced motion", () => {

@@ -29,8 +29,9 @@ each password feature from Overview or the sign-in page, by what is on screen;
 the ones in favorite_journeys.py (#1580): they make an account a favorite; the one
 in payee_journeys.py (#1591): a payee completes as they type it; the one in
 selection_journeys.py (#1590): they add up selected transactions; the one in
-sort_journeys.py (#1589): they sort by a column; and the one in
-schedule_journeys.py (#1622): they see what a scheduled transaction matches.
+sort_journeys.py (#1589): they sort by a column; the one in
+schedule_journeys.py (#1622): they see what a scheduled transaction matches; and
+the ones in reconcile_journeys.py (#1612, #1665): they reconcile an account.
 
 Supported setups, and so the scenarios (decided 2026-11-21):
 
@@ -107,6 +108,7 @@ from typing import Any
 import favorite_journeys
 import password_journeys
 import payee_journeys
+import reconcile_journeys
 import schedule_journeys
 import selection_journeys
 import sort_journeys
@@ -552,7 +554,7 @@ def mcp_call(
     `host` addresses the request to another name of the same machine, as a
     client that resolved that name would."""
     status, body = http_json(
-        base + "/mcp/",
+        base + "/mcp",
         data={
             "jsonrpc": "2.0",
             "id": 1,
@@ -1267,18 +1269,23 @@ class Drill:
         """The token screen must tell the person how to connect each supported
         client, and must not offer a route that cannot reach a home server."""
         seen: dict[str, str] = {}
-        for label in ("Claude Code", "Claude Desktop", "Codex", "Gemini", "OpenClaw", "Other"):
+        labels = (
+            "Claude Code",
+            "Claude Desktop",
+            "Codex",
+            "Gemini",
+            "OpenClaw",
+            "Meta Muse",
+            "Other",
+        )
+        for label in labels:
             tab = page.get_by_role("button", name=label, exact=True)
             if tab.count():
                 tab.first.click()
                 page.wait_for_timeout(150)
                 seen[label] = page.locator("body").inner_text()
         text = "\n".join(seen.values())
-        missing = [
-            label
-            for label in ("Claude Code", "Claude Desktop", "Codex", "Gemini", "OpenClaw", "Other")
-            if label not in seen
-        ]
+        missing = [label for label in labels if label not in seen]
         self.report.add(
             "H4",
             "the token screen has instructions for every supported client",
@@ -1457,7 +1464,7 @@ class Drill:
         self.clients("same machine, after the change", self.local, "L3")
 
         status, body = http_json(
-            self.lan + "/mcp/",
+            self.lan + "/mcp",
             data={"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
             headers={
                 "Authorization": f"Bearer {self.token}",
@@ -1739,7 +1746,7 @@ class Drill:
                     payee_journeys,
                     selection_journeys,
                     sort_journeys,
-                    # It reads the account's bank transactions.
+                    # It needs an account with a bank feed.
                     *(() if self.args.no_feed else (schedule_journeys,)),
                 ):
                     journeys.run(
@@ -1749,6 +1756,14 @@ class Drill:
                         NEW_ADMIN_PASSWORD,
                         self.report.add,
                     )
+                reconcile_journeys.run(
+                    browser,
+                    self.lan or self.local,
+                    ADMIN_EMAIL,
+                    NEW_ADMIN_PASSWORD,
+                    self.report.add,
+                    feed=not self.args.no_feed,
+                )
             finally:
                 browser.close()
         self.report.timings["usability journeys"] = time.time() - started

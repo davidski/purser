@@ -13,15 +13,17 @@ on the wire (guardrail 1).
 
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import dataclass
 from datetime import date, timedelta
-from decimal import ROUND_HALF_UP, Decimal
+from decimal import Decimal
 from typing import Any
 
 from sqlalchemy.orm import Session
 
 from purser import clock, ledger, networth
 from purser.core import forecasting as core_forecasting
+from purser.decimals import whole_percent
 from purser.ledger.accounts import FLOOR_TYPES
 from purser.ledger.reporting import PostingAccountFilters
 from purser.models import Account, Budget
@@ -43,14 +45,6 @@ def shown_change_pct(pct: Decimal | None) -> Decimal | None:
     if pct is None or abs(pct) >= CHANGE_PCT_LIMIT:
         return None
     return pct
-
-
-def whole_percent(part: Decimal, whole: Decimal) -> int | None:
-    """``part`` as a whole percent of ``whole``, half up; null when ``whole``
-    is not positive."""
-    if whole <= 0:
-        return None
-    return int((part * 100 / whole).quantize(Decimal(1), rounding=ROUND_HALF_UP))
 
 
 # ---------------------------------------------------------------------------
@@ -367,9 +361,6 @@ def net_worth_chart(session: Session, range_: str | None) -> dict[str, Any]:
 # Spending by category
 # ---------------------------------------------------------------------------
 
-# The most groups one spending summary lists (the route's cap).
-SPENDING_GROUPS_MAX = 200
-
 
 def spending_chart(
     session: Session,
@@ -387,7 +378,12 @@ def spending_chart(
     ``ledger.spending_summary``'s, as ``/spending/summary`` reports it."""
 
     def summary(
-        window: tuple[date, date], *, category: str | None, count: int, adjustments: bool = False
+        window: tuple[date, date],
+        *,
+        category: str | None,
+        count: int,
+        previous: tuple[date, date] | None = None,
+        adjustments: bool = False,
     ) -> dict[str, Any]:
         return ledger.spending_summary(
             session,
@@ -398,47 +394,34 @@ def spending_chart(
             limit=count,
             rollup=True,
             account_filters=account_filters,
+            previous=previous,
             with_adjustments=adjustments,
         )
 
     # The period's balance adjustments are read once, beside its spending.
-    now = summary((start, end), category=None, count=limit, adjustments=True)
+    now = summary((start, end), category=None, count=limit, previous=previous, adjustments=True)
     income_now = summary((start, end), category="income", count=1)
     total: Decimal = now["grand_total"]
     income = -income_now["grand_total"]
     left = income - total
 
-    before = before_income = None
-    if previous is not None:
-        before = summary(previous, category=None, count=SPENDING_GROUPS_MAX)
-        before_income = summary(previous, category="income", count=1)
-
-    def previous_total(key: str) -> Decimal | None:
-        # Zero when the earlier list was complete and lacks the category;
-        # unknown when it was cut short.
-        if before is None:
-            return None
-        for group in before["groups"]:
-            if group["key"] == key:
-                return Decimal(group["total"])
-        return None if before["truncated"] else ZERO
+    before = now["previous"]
+    before_income = summary(previous, category="income", count=1) if previous is not None else None
 
     labels = ledger.category_labels(session, [g["key"] for g in now["groups"]])
     bars = []
     for g in now["groups"]:
         label = labels.get(g["key"], {})
-        group_total = Decimal(g["total"])
-        earlier = previous_total(g["key"])
         bars.append(
             {
                 "key": g["key"],
                 "name": label.get("name") or path_leaf_label(g["key"]),
                 "has_children": bool(label.get("has_children")),
-                "total": group_total,
-                "share_pct": whole_percent(max(group_total, ZERO), total),
+                "total": g["total"],
+                "share_pct": g["share_pct"],
                 "transaction_count": g["transaction_count"],
-                "previous": earlier,
-                "change": group_total - earlier if earlier is not None else None,
+                "previous": g["previous"],
+                "change": g["change"],
             }
         )
     everything_else = None
@@ -487,6 +470,47 @@ def spending_chart(
 # ---------------------------------------------------------------------------
 
 
+# Between the names of a category's path, as the apps write one.
+PATH_SEPARATOR = " \u203a "
+
+
+def category_names(session: Session, paths: list[str]) -> dict[str, str]:
+    """The names of the categories shown together, by path: each its
+    category's, after as many parents' names as it needs to be unlike every
+    other (decision 467). A name no other has stays as it is, and so does one
+    no parent tells apart. For a budget chart's bars and the lines of the
+    agent's budget and digest widgets."""
+    levels = {
+        path: [".".join(parts[: i + 1]) for i in range(len(parts))]
+        for path in paths
+        for parts in [path.split(".")]
+    }
+    labels = ledger.category_labels(session, sorted({p for up in levels.values() for p in up}))
+    full = {
+        path: tuple(labels.get(p, {}).get("name") or path_leaf_label(p) for p in up)
+        for path, up in levels.items()
+    }
+    # How many categories end in the same last n names, for every n.
+    alike = Counter(names[-n:] for names in full.values() for n in range(1, len(names) + 1))
+    return {
+        path: PATH_SEPARATOR.join(
+            next(names[-n:] for n in range(1, len(names) + 1) if alike[names[-n:]] == alike[names])
+        )
+        for path, names in full.items()
+    }
+
+
+def name_budget_lines(session: Session, status: dict[str, Any]) -> None:
+    """Gives every line of a ``budgets.budget_status`` answer, and the line
+    that covers a filtered view, its ``name`` beside the others
+    (``category_names``)."""
+    covering = status["covering_line"]
+    rows = [*status["lines"], *status["yearly_lines"], *([covering] if covering else [])]
+    names = category_names(session, [row["category"] for row in rows])
+    for row in rows:
+        row["name"] = names[row["category"]]
+
+
 def budget_chart(
     session: Session,
     budget: Budget,
@@ -510,13 +534,12 @@ def budget_chart(
         ("yearly", "Yearly lines, year to date", yearly),
     ]
     shown = [line for _, _, lines in groups_in for line in lines]
-    labels = ledger.category_labels(session, [line["category"] for line in shown])
+    names = category_names(session, [line["category"] for line in shown])
 
     def bar(line: dict[str, Any]) -> dict[str, Any]:
         return {
             "category": line["category"],
-            "name": labels.get(line["category"], {}).get("name")
-            or path_leaf_label(line["category"]),
+            "name": names[line["category"]],
             "kind": line["kind"],
             "period": line["period"],
             "budget": line["budget"],

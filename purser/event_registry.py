@@ -157,7 +157,6 @@ def _t(
 _TRANSFER_MERGE = (
     "outgoing_id incoming_id outgoing_status incoming_status pair_key remainder_category signal"
 )
-_SPLIT_BACKING = "seq transaction_id line"
 
 TYPES: tuple[EventType, ...] = (
     _t("agent_request.queued", "request_id mode kinds[] follow_up"),
@@ -185,12 +184,10 @@ TYPES: tuple[EventType, ...] = (
     ),
     _t(
         "account.balance_adjusted",
-        "path currency account_id as_of transaction_id raw_fetch_id split_entries "
-        "split_cards suspect_sign[]",
+        "path currency account_id as_of transaction_id raw_fetch_id split_entries suspect_sign[]",
         # held_for_split_entries is one entry's leg when one entry waits
-        # (#977, #1042); held_for_split_cards / split_cards are its
-        # deprecated aliases (decision 180's names), kept for one release.
-        amounts="amount held_for_split_entries held_for_split_cards",
+        # (#977, #1042).
+        amounts="amount held_for_split_entries",
         decimals={
             "reported": BALANCE,
             "holdings_value": "the account's holdings, valued: an aggregate",
@@ -283,20 +280,14 @@ TYPES: tuple[EventType, ...] = (
         amounts="amount lines[].amount",
     ),
     _t("transaction.unsplit", "transaction_id replaces_id account category restored_ids[]"),
-    _t(
-        "transaction.split_backing_added",
-        f"{_SPLIT_BACKING} to_id to_status date automatic suggestion_id",
-        amounts="line_amount amount",
-    ),
+    # A row released from a line matched before merges (its bank rows voided
+    # into the split). A merge's end is merge.removed.
     _t(
         "transaction.split_backing_removed",
-        f"{_SPLIT_BACKING} from_id restored_id status reason",
+        "seq transaction_id line from_id restored_id status reason",
         amounts="line_amount",
     ),
     # -- merges: bank rows settle split entries (#1042, decision 185) -----------
-    # The transaction.split_backing_* types above are decision 180's names,
-    # emitted beside these for a one-to-one settlement for one release
-    # (A11's deprecation plan), then retired.
     _t(
         "merge.created",
         "merge_id account_id account kind automatic converted date split_ids[] row_ids[]",

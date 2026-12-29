@@ -116,8 +116,9 @@ Recommend, a target account with its own feed waits instead, and the pair is
 offered as a card when that account's row arrives). When that account is
 closed, the rule files nothing (a closed account takes no new entry): the
 rows it matches stay as if no rule matched, and Needs attention lists the rule
-under **Rules to closed accounts** until you reopen the account or change or
-pause the rule.
+under **Rules to closed accounts** until you
+[reopen the account](../../explanation/ledger/#closed-and-reopened-accounts) or
+change or pause the rule.
 
 Rules are the only automatic mapping from payee text that you configure, and
 they come first. Payee memory and the AI classifier (next section) only fill in
@@ -263,7 +264,7 @@ points the scope's payee at a friendlier one, or points other descriptors at
 it, rows under any payee in that group are covered and the rule shows the
 payee under its current name. A rename only merges payees through
 apply-history, and apply-history only aliases the payees of live rows. A
-payee whose rows have all been merged into transfers is not aliased, and
+payee whose rows have all been linked into transfers is not aliased, and
 neither is one whose rename only ever ran on new rows. Rows under the new name
 then fall outside the scope; link one of those pairs and Purser offers a
 rule for the new name.
@@ -334,13 +335,13 @@ curl -sX POST https://purser.example.com/rules/$RULE_ID/state \
 ```
 
 The count is computed by the same selection the sweep runs, so it is the
-number that links: pairs of one-sided rows merged into a transfer, rows
+number that links: pairs of one-sided rows linked as a transfer, rows
 absorbed into an existing transfer that was waiting for its other side, and
 split entries it matches (below). It equals what the preview above reported
 for the same history (`split_entries` says how many of them are split
 entries).
 
-The confirmation is not ceremony. Merging two rows is balance-neutral, so the
+The confirmation is not ceremony. Linking two rows is balance-neutral, so the
 post-sync balance check that catches most mistakes cannot see a wrong one —
 every balance stays correct while two unrelated rows are silently one. The
 count is your check instead. Use `effective_from` to bound it, or narrow
@@ -364,7 +365,7 @@ the rule at once; the links it made stay.
 
 ### Split entries a pair rule covers
 
-A split's `[Account]` line (a split entry) and the bank row that matches it
+A split's `[Account]` line (a split entry) and the bank transaction that matches it
 on that account are a link too. A pair rule whose two accounts are the
 split's own account and the line's account covers such an entry and a row,
 by its payee test (on the split or the row), amount, start date and window
@@ -386,7 +387,7 @@ are not deleted. A link to one rule (`/settings/rules?rule=<id>`, as
 rule reads as a sentence, says how many times it has
 linked and when it last did, and its **⋯** menu offers Edit…, Pause (or
 Resume), Delete… and **Show its links**: the links it made that still stand, newest first, each with
-Unlink (or Unmerge, for a split entry); `GET /rules/{id}/links` over REST.
+Unlink (or Undo match, for a split entry); `GET /rules/{id}/links` over REST.
 A draft rule keeps its **Activate** button beside the menu: that is the
 decision it waits for. Categorize and rename rules read as words with account and category names —
 for example *On Checking, payee contains "acme"*, then *Category Fitness*; a
@@ -396,7 +397,7 @@ matching a rule against an audit row.
 
 The **Applied** column on the Rules page (`applied_count` on `GET /rules`,
 `applied` in the MCP `list_rules` tool) counts how many times a rule has
-fired. A pair rule counts each link it makes, merged pairs and absorbed rows
+fired. A pair rule counts each link it makes, linked pairs and absorbed rows
 alike, including the links the nightly sweep makes after you activate it. A
 categorize or rename rule counts each new row it shapes, and a run over
 history counts once. Previews and the confirmation count above never add to
@@ -441,8 +442,8 @@ the other side of a pair you said is not a transfer, a row whose pair is not
 the only candidate of both its sides (the row, or its counterpart or waiting
 transfer, has another candidate inside the transfer window: the pairs wait as
 cards), or, while matching is set to **Recommend**, a row it would link with
-another bank row or join to a transfer. Under either option a row waits
-when the synced `[account]` still needs to supply its own bank row.
+another bank transaction or join to a transfer. Under either option a row waits
+when the synced `[account]` still needs to supply its own bank transaction.
 Apply-history reports these skips as `skipped_not_a_transfer` and leaves
 rows held for scheduled transfers out of the run. The transfer skip count can
 differ from its dry run: when an earlier row of the same run takes the
@@ -479,5 +480,3 @@ person's yes the link takes `create_rule=true`.
 - [Manage transfers](../../how-to/transfers/) — the bracket sugar and manual linking
 - [Categories](../../explanation/categories/) — why a category is an account
 - [Link these automatically from now on](../../how-to/transfers/#link-these-automatically-from-now-on) — the rule a link offers as you make it
-- [`DESIGN.md`](https://github.com/mlamoure/purser/blob/main/DESIGN.md)
-  sections 5 (matching), 7.1 (import order) and 11 (optional AI)

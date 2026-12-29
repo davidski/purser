@@ -673,10 +673,6 @@ class _Skip(Exception):
     """A card a person holds or decided meanwhile: leave the pair."""
 
 
-# Decision 180's name for the automatic step, kept for its callers.
-attach_arrivals = settle_arrivals
-
-
 def _current(session: Session, row_id: uuid.UUID) -> Transaction:
     now = bank_lineage.current_rows(session, [row_id])[row_id]
     found = merges._load(session, [now])
@@ -1002,8 +998,9 @@ def accept_card(session: Session, card: Suggestion, *, token: ApiToken) -> Trans
             session, card, actor_token_id=token.id, reason="no_longer_eligible"
         )
         raise suggestions_service.SuggestionWithdrawn(
-            "this row no longer fits the split entry — the entry was matched or changed, or a "
-            "row was linked, matched, corrected or voided; the suggestion is withdrawn"
+            "this bank transaction no longer fits the split entry — the entry was matched or "
+            "changed, or a bank transaction was linked, matched, corrected or voided; the "
+            "suggestion is withdrawn"
         )
     try:
         made = merges.merge(
@@ -1019,7 +1016,8 @@ def accept_card(session: Session, card: Suggestion, *, token: ApiToken) -> Trans
             session, card, actor_token_id=token.id, reason="no_longer_eligible"
         )
         raise suggestions_service.SuggestionWithdrawn(
-            f"this row no longer fits the split entry ({exc}); the suggestion is withdrawn"
+            f"this bank transaction no longer fits the split entry ({exc}); the suggestion is "
+            "withdrawn"
         ) from exc
     # The card last (A10), read afresh: a reject committed meanwhile stands.
     _lock_card(session, card, skip_locked=False)
@@ -1175,7 +1173,7 @@ def undo_card(session: Session, card: Suggestion, *, token: ApiToken) -> Suggest
         record = _merge_of_card(session, card)
         if record is None:
             raise suggestions_service.SuggestionError(
-                "these rows are no longer matched to that split entry; nothing to undo"
+                "these bank transactions are no longer matched to that split entry; nothing to undo"
             )
         try:
             merges.unmerge(session, merge_id=record.id, token=token, reason=merges.REASON_UNDO)
@@ -1193,7 +1191,7 @@ def undo_card(session: Session, card: Suggestion, *, token: ApiToken) -> Suggest
     elif card.status == suggestions_service.STATUS_REJECTED:
         if resolve(session, card) is None:
             raise suggestions_service.SuggestionError(
-                "these rows no longer fit that split entry; nothing to undo"
+                "these bank transactions no longer fit that split entry; nothing to undo"
             )
         card.status = suggestions_service.STATUS_OPEN
         card.reject_scope = None
@@ -1367,55 +1365,3 @@ def unbacked_waiting(
                 out.add(t.id)
                 break
     return out
-
-
-# ---------------------------------------------------------------------------
-# The upgrade's conversion (A9)
-# ---------------------------------------------------------------------------
-
-
-def was_automatic(
-    session: Session, head: Transaction, line: dict[str, Any], rows: list[Transaction]
-) -> bool:
-    """Whether the old automatic step attached these rows: an accepted
-    split_backing card of source ``automatic`` names them."""
-    names = {str(r.id) for r in rows}
-    for card in session.execute(
-        select(Suggestion).where(
-            Suggestion.kind == KIND,
-            Suggestion.status == suggestions_service.STATUS_ACCEPTED,
-            Suggestion.source == suggestions_service.SOURCE_AUTOMATIC,
-            Suggestion.subject_account_id == uuid.UUID(str(line["account_id"])),
-        )
-    ).scalars():
-        drafted = {str(r.get("id")) for r in (card.draft or {}).get("rows") or []}
-        if drafted & names:
-            return True
-    return False
-
-
-def convert_card(
-    session: Session,
-    head: Transaction,
-    line: dict[str, Any],
-    rows: list[Transaction],
-    merge_id: uuid.UUID,
-) -> None:
-    """An accepted card of the old model that named these rows now records
-    the merge that replaced the attach, so its Undo unmerges."""
-    names = {str(r.id) for r in rows}
-    for card in session.execute(
-        select(Suggestion).where(
-            Suggestion.kind == KIND,
-            Suggestion.status == suggestions_service.STATUS_ACCEPTED,
-            Suggestion.subject_account_id == uuid.UUID(str(line["account_id"])),
-        )
-    ).scalars():
-        drafted = {str(r.get("id")) for r in (card.draft or {}).get("rows") or []}
-        if not drafted & names:
-            continue
-        card.draft = {**card.draft, "merge_id": str(merge_id)}
-        record = session.get(Merge, merge_id)
-        if record is not None:
-            record.suggestion_id = card.id
-    session.flush()

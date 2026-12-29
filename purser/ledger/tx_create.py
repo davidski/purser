@@ -4,6 +4,7 @@ one persist funnel (closed-account guard, balances, audit, events)."""
 import uuid
 from collections.abc import Sequence
 from datetime import date as date_type
+from datetime import datetime
 from decimal import Decimal
 from typing import Any
 
@@ -327,6 +328,7 @@ def _persist_transaction(
     stable_id: uuid.UUID | None = None,
     stage_posted: bool = False,
     correction: dict[str, str] | None = None,
+    schedule_pinned_at: datetime | None = None,
 ) -> Transaction:
     if not core.is_balanced(specs):
         raise LedgerError("postings do not balance")  # unreachable via public forms
@@ -360,6 +362,7 @@ def _persist_transaction(
         origin=(origin or _actor_origin(token)).value,
         schedule_id=schedule_id,
         occurrence_date=occurrence_date,
+        schedule_pinned_at=schedule_pinned_at,
         source_fetch_id=source_fetch_id,
         content_hash=content_hash,
         reverses_id=reverses_id,

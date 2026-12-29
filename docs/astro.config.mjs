@@ -52,7 +52,10 @@ export default defineConfig({
       sidebar: [
         {
           label: 'Get started',
-          items: ['tutorials/quickstart', 'tutorials/ai-setup', 'how-to/clients', 'how-to/connect-an-agent'],
+          items: [
+            'tutorials/quickstart', 'tutorials/ai-setup', 'how-to/clients', 'how-to/connect-an-agent',
+            'how-to/connect-muse',
+          ],
         },
         {
           label: 'Accounts and imports',
@@ -89,7 +92,8 @@ export default defineConfig({
           collapsed: true,
           items: [
             'how-to/docker-compose', 'how-to/macos-uvx', 'how-to/kubernetes-helm',
-            'how-to/reverse-proxy', 'how-to/oidc', 'how-to/forgot-password',
+            'how-to/reverse-proxy', 'how-to/tailscale', 'how-to/oidc', 'how-to/forgot-password',
+            'how-to/disable-a-user',
             'how-to/backup-restore', 'how-to/local-model', 'how-to/grafana',
           ],
         },

@@ -1,6 +1,6 @@
 """Card payments sized from the statement cycle (#674, DESIGN §6, decision 136).
 
-The I/O side of :mod:`purser.core.cycles`: it reads a credit card's posted
+The I/O side of :mod:`purser.core.cycles`: it reads a credit card's
 history and closing day, and sizes each payment slot of a card-payment
 schedule. A schedule is *cycle-sized* when it is a transfer to a credit card
 that has a closing day and the schedule sets ``payment_amount``; every other
@@ -8,11 +8,13 @@ schedule keeps its estimate basis, as before.
 
 The statement balance is the balance on the closing day counted over POSTED
 rows (a statement leaves pendings out), using the register's chain heads
-(decision 37): a reversed row and its reversal both drop out.
+(decision 37): a reversed row and its reversal both drop out. What remains to
+be paid of it is less every credit since, PENDING ones too: the card's current
+balance, which the next payment is sized from, already shows them (#1789).
 """
 
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date as date_type
 from datetime import timedelta
 from decimal import Decimal
@@ -30,8 +32,8 @@ from purser.models import Account, Schedule
 # How far back a plan reads: a year for same-cycle-last-year, the widest
 # later window, and a cycle of slack.
 HISTORY_DAYS = 31 * (core_cycles.MAX_LATER_WINDOW + 2)
-# A planned slot's predecessor is found within this many days before it.
-_PREVIOUS_LOOKBACK_DAYS = 400
+# A planned slot's neighbours in the rule are found within this many days of it.
+_NEIGHBOUR_DAYS = 400
 # A cycle-sized instance whose close has not passed is moved only when the
 # plan differs by at least this share (or the slot's close has just passed):
 # the projection drifts a little with every charge, and an audit row per card
@@ -43,9 +45,9 @@ REFRESH_FLOOR = Decimal("1.00")
 _HISTORY_SQL = text(
     """
 WITH heads AS (
-    SELECT t.id, t.date
+    SELECT t.id, t.date, t.status
     FROM transactions t
-    WHERE t.status = 'posted'
+    WHERE t.status IN ('posted', 'pending')
       AND NOT EXISTS (SELECT 1 FROM transactions r WHERE r.reverses_id = t.id)
 )
 SELECT h.date,
@@ -55,11 +57,13 @@ SELECT h.date,
            WHERE o.transaction_id = h.id AND o.account_id <> p.account_id
              AND NOT oa.is_virtual
        )) AS is_payment,
-       h.date < CAST(:start AS DATE) AS before_start
+       h.date < CAST(:start AS DATE) AS before_start,
+       h.status = 'pending' AS is_pending
 FROM postings p
 JOIN heads h ON h.id = p.transaction_id
 WHERE p.account_id = CAST(:card AS UUID)
-GROUP BY h.id, h.date
+GROUP BY h.id, h.date, h.status
+HAVING h.status = 'posted' OR SUM(p.amount) > 0
 ORDER BY h.date
 """
 )
@@ -67,20 +71,28 @@ ORDER BY h.date
 
 def card_history(session: Session, card: Account, *, start: date_type) -> core_cycles.CardHistory:
     """The card's posted history from ``start`` on, with its balance before
-    ``start`` and the day its history begins."""
+    ``start`` and the day its history begins, and its pending credits."""
     opening = Decimal(0)
     rows: list[tuple[date_type, Decimal, bool]] = []
+    pending: list[tuple[date_type, Decimal]] = []
     first: date_type | None = None
-    for day, amount, is_payment, before_start in session.execute(
+    for day, amount, is_payment, before_start, is_pending in session.execute(
         _HISTORY_SQL, {"card": str(card.id), "start": start}
     ):
+        if is_pending:
+            pending.append((day, Decimal(amount)))
+            continue
         first = day if first is None else min(first, day)
         if before_start:
             opening += Decimal(amount)
         else:
             rows.append((day, Decimal(amount), bool(is_payment)))
     return core_cycles.CardHistory(
-        start=start, opening=opening, rows=tuple(rows), first_activity=first
+        start=start,
+        opening=opening,
+        rows=tuple(rows),
+        first_activity=first,
+        pending_credits=tuple(pending),
     )
 
 
@@ -140,6 +152,11 @@ class SchedulePlan:
         figure = self.figures.get(slot)
         return None if figure is None else figure.basis
 
+    def paid(self, slot: date_type) -> bool:
+        """Whether the slot is zero because its closed statement was paid."""
+        figure = self.figures.get(slot)
+        return figure is not None and figure.paid
+
     def band_actuals(self) -> tuple[Decimal, ...]:
         """Past statement balances in the schedule account's sign, newest
         first: the range band of the later estimates (decision 85)."""
@@ -150,6 +167,116 @@ def _rule_slots(schedule: Schedule, start: date_type, end: date_type) -> list[da
     return core_forecasting.expand_rrule(
         schedule.rrule, dtstart=schedule.dtstart, start=start, end=end
     )
+
+
+def _answered_slots(session: Session, schedule: Schedule) -> frozenset[date_type]:
+    """The slots whose payment is no longer only planned: entered, matched or
+    skipped, or planned with a bank row proposed for it. A slot one live plan
+    still waits on is not among them, whatever older rows it has."""
+    from purser.matching import LIVE_MATCH_STATES
+
+    rows = session.execute(
+        text(
+            "SELECT t.occurrence_date, bool_or(t.status = 'expected' AND t.superseded_by IS NULL"
+            " AND NOT EXISTS (SELECT 1 FROM matches m WHERE m.expected_id = t.id"
+            " AND m.state = ANY(:states))) AS waiting"
+            " FROM transactions t WHERE t.schedule_id = CAST(:s AS UUID)"
+            " AND t.occurrence_date IS NOT NULL GROUP BY t.occurrence_date"
+        ),
+        {"s": str(schedule.id), "states": list(LIVE_MATCH_STATES)},
+    )
+    return frozenset(slot for slot, waiting in rows if not waiting)
+
+
+def _held_slots(session: Session, schedule: Schedule) -> dict[date_type, Decimal]:
+    """The planned slots with a bank transaction proposed for them, and that
+    transaction's size (the same on the card and the paying account)."""
+    from purser.matching import LIVE_MATCH_STATES
+
+    rows = session.execute(
+        text(
+            "SELECT t.occurrence_date, MAX(ABS(p.amount)) FROM transactions t"
+            " JOIN matches m ON m.expected_id = t.id AND m.state = ANY(:states)"
+            " JOIN postings p ON p.transaction_id = m.posted_id"
+            " AND p.account_id IN (CAST(:account AS UUID), CAST(:card AS UUID))"
+            " WHERE t.schedule_id = CAST(:s AS UUID) AND t.status = 'expected'"
+            " AND t.superseded_by IS NULL AND t.occurrence_date IS NOT NULL"
+            " GROUP BY t.occurrence_date"
+        ),
+        {
+            "s": str(schedule.id),
+            "states": list(LIVE_MATCH_STATES),
+            "account": str(schedule.account_id),
+            "card": str(schedule.counterparty_account_id),
+        },
+    )
+    return {slot: Decimal(amount) for slot, amount in rows}
+
+
+def _not_on_the_card_yet(
+    session: Session, schedule: Schedule, card: Account, today: date_type
+) -> tuple[tuple[date_type, Decimal], ...]:
+    """The payments of this schedule that left the paying account and are not
+    in the card's balance yet, as (date, size) (#1800).
+
+    A match names one bank transaction, often the paying account's; the card's
+    own can come days later. It has come when the named transaction posts to
+    the card (one linked transfer), or when it pairs as a transfer with a
+    transaction on the card (DESIGN 5.11). A match still proposed waits as
+    long as it is open. A confirmed one waits for the transfer window: after
+    that the card's balance is taken as it stands."""
+    from purser import appsettings, lineage, transfers
+
+    named = {
+        row
+        for (row,) in session.execute(
+            text(
+                "SELECT m.posted_id FROM matches m"
+                " JOIN transactions t ON t.id = m.expected_id"
+                " JOIN transactions b ON b.id = m.posted_id"
+                " WHERE t.schedule_id = CAST(:s AS UUID)"
+                " AND ((m.state = 'proposed' AND t.status = 'expected' AND t.superseded_by IS NULL)"
+                " OR (m.state = 'confirmed' AND b.date >= CAST(:since AS DATE)))"
+            ),
+            {
+                "s": str(schedule.id),
+                "since": today - timedelta(days=appsettings.transfer_window_days()),
+            },
+        )
+    }
+    if not named:
+        return ()
+    heads = sorted(set(lineage.current_rows(session, named).values()))
+    waiting = session.execute(
+        text(
+            "SELECT t.id, t.date, -SUM(p.amount) FROM transactions t"
+            " JOIN postings p ON p.transaction_id = t.id"
+            " AND p.account_id = CAST(:account AS UUID)"
+            " WHERE t.id = ANY(:heads) AND t.status IN ('pending', 'posted')"
+            " AND t.superseded_by IS NULL"
+            " AND NOT EXISTS (SELECT 1 FROM postings c WHERE c.transaction_id = t.id"
+            " AND c.account_id = CAST(:card AS UUID))"
+            " GROUP BY t.id, t.date HAVING SUM(p.amount) < 0 ORDER BY t.date, t.id"
+        ),
+        {"heads": heads, "account": str(schedule.account_id), "card": str(card.id)},
+    ).all()
+    if not waiting:
+        return ()
+    sides: dict[uuid.UUID, list[uuid.UUID]] = {}
+    for _, outgoing, incoming in transfers.candidate_pairs(
+        session, amounts={Decimal(amount) for _, _, amount in waiting}
+    ):
+        if any(leg.account_id == card.id for leg in incoming.postings):
+            sides.setdefault(outgoing.id, []).append(incoming.id)
+    taken: set[uuid.UUID] = set()
+    out: list[tuple[date_type, Decimal]] = []
+    for row, day, amount in waiting:
+        side = next((s for s in sides.get(row, []) if s not in taken), None)
+        if side is None:
+            out.append((day, Decimal(amount)))
+        else:
+            taken.add(side)
+    return tuple(out)
 
 
 def plan_schedule(
@@ -181,12 +308,21 @@ def plan_schedule(
             {"s": str(schedule.id)},
         )
     ]
+    answered = _answered_slots(session, schedule)
     first = min([today, *live, *extra_slots])
     end = max([end, *extra_slots])
-    window = _rule_slots(schedule, first - timedelta(days=_PREVIOUS_LOOKBACK_DAYS), end)
+    window = _rule_slots(
+        schedule,
+        first - timedelta(days=_NEIGHBOUR_DAYS),
+        end + timedelta(days=_NEIGHBOUR_DAYS),
+    )
     planned: list[tuple[date_type, date_type | None]] = []
     previous: date_type | None = None
+    next_slot: date_type | None = None
     for slot in window:
+        if slot > end:
+            next_slot = slot
+            break
         if slot >= first:
             planned.append((slot, previous))
         previous = slot
@@ -195,12 +331,19 @@ def plan_schedule(
     from purser import networth as networth_service
 
     balance = networth_service.reported_balances(session, [card.id])[card.id].balance
+    # Read the card as it stands once the payments on their way have reached it.
+    on_the_way = _not_on_the_card_yet(session, schedule, card, today)
+    history = replace(history, pending_credits=(*history.pending_credits, *on_the_way))
+    balance += sum((amount for _, amount in on_the_way), Decimal(0))
     figures = core_cycles.plan_payments(
         planned,
         plan=settings,
         history=history,
         current_owed=max(Decimal(0), -balance),
         today=today,
+        answered=answered,
+        held=_held_slots(session, schedule),
+        next_slot=next_slot,
     )
     statements = core_cycles.statement_balances(
         history, settings.close_day, today, settings.later_window

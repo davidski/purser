@@ -113,8 +113,7 @@ def _live_sides() -> Select[*tuple[Any, ...]]:
         .join(Account, Account.id == Posting.account_id)
         .where(
             Transaction.status != "void",
-            Account.is_virtual.is_(False),
-            Account.connection_id.is_not(None),
+            clearing.keeps_marks_clause(),
             lineage.chain_head_clause(),
         )
     )
@@ -214,7 +213,7 @@ def _settled_in_sql(session: Session) -> dict[clearing.SideKey, int]:
         .where(
             Posting.transaction_id == ClearingOpen.transaction_id,
             Posting.account_id == ClearingOpen.account_id,
-            Account.connection_id.is_not(None),
+            clearing.keeps_marks_clause(),
             Transaction.status != "void",
             lineage.chain_head_clause(),
             ~settled,
@@ -234,13 +233,15 @@ def _settled_by_evidence(
     session: Session, sides: Collection[clearing.SideKey]
 ) -> set[clearing.SideKey]:
     """The sides of posted rows the bank cleared, a person marked, or that
-    never get a mark for a reason of the row's own."""
+    never get a mark for a reason of the row's own. On an account no bank
+    feeds also the pending ones a person marked: nothing else is coming, and
+    a write that changes one reopens it."""
     from purser.ledger.accounts import BALANCE_ADJUSTMENTS_PATH, OPENING_PATH, is_securities_trade
 
     rows = {
         row_id: row
         for row_id, row in clearing._rows(session, {row_id for row_id, _ in sides}).items()
-        if row.status == "posted"
+        if row.status in clearing.COUNTED
     }
     marks, file_sides = clearing._bank_evidence(session, list(rows.values()))
     marked = {
@@ -255,18 +256,27 @@ def _settled_by_evidence(
         session, [row for row in rows.values() if row.stable_id in {key[0] for key in marked}]
     )
 
+    by_hand = {
+        (row.id, posting.account_id)
+        for row in rows.values()
+        for posting in row.postings
+        if clearing._marked_by_hand(posting.account)
+    }
+    vouched = (file_sides.keys() - by_hand) | clearing._file_vouches(
+        session, {side: row_id for side, row_id in file_sides.items() if side in by_hand}, rows
+    )
+
     def settled(side: clearing.SideKey) -> bool:
         if (row := rows.get(side[0])) is None:
             return False
+        marked_alone = row.id in alone and (row.stable_id, side[1]) in marked
+        if row.status != "posted":
+            return side in by_hand and marked_alone
         if any(p.account.path in (OPENING_PATH, BALANCE_ADJUSTMENTS_PATH) for p in row.postings):
             return True
         if (mark := marks.get(side)) is not None:
-            return mark.status == "cleared"
-        return (
-            side in file_sides
-            or is_securities_trade(row.postings)
-            or (row.id in alone and (row.stable_id, side[1]) in marked)
-        )
+            return mark.status == "cleared" or (side in by_hand and marked_alone)
+        return side in vouched or is_securities_trade(row.postings) or marked_alone
 
     return {side for side in sides if settled(side)}
 

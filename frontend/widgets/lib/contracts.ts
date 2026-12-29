@@ -203,7 +203,7 @@ export interface SpendingClassicResult {
   filter: SpendingAccountFilters & { start: string | null; end: string | null; category: string | null };
   grand_total: string | null;
   truncated: boolean;
-  rows: { key: string; total: string | null; transactions: number }[];
+  rows: { key: string; total: string | null; share_pct: number | null; transactions: number }[];
 }
 
 export type SpendingResult = SpendingBaselineResult | SpendingClassicResult;
@@ -285,6 +285,9 @@ export type BudgetState = "on_track" | "over" | "projected_over" | "above_plan";
 
 export interface BudgetStatusLine {
   category: string;
+  /** What to call the line, unlike every other's (decision 467). Absent
+   * inline when it is only the category's last part. */
+  name?: string;
   /** "income" for an income line; absent (or "expense") otherwise. */
   kind?: string;
   /** Present outside the month view (and always in the full table). */
@@ -344,6 +347,7 @@ export interface BudgetStatusResult {
   unbudgeted: { total: string; categories: { category: string; actual: string }[]; category_count: number };
   covering_line?: {
     category: string;
+    name?: string;
     kind?: string;
     period: string;
     budget?: string;

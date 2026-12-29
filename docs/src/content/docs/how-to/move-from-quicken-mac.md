@@ -403,9 +403,9 @@ without it, or with another, imports nothing twice.
 Set a `cutoff` for an account a feed already covers, so the import brings
 only what is older. The preview suggests the date of the first row Purser
 holds on the account from any source but a file import: usually the first
-feed row, earlier when you entered a row by hand before the feed began.
-Quicken stores downloaded rows on the bank's date, the date the feed gives
-them, so a cutoff any earlier leaves out rows that no feed will deliver, and
+bank transaction, earlier when you entered a row by hand before the feed began.
+Quicken stores downloaded transactions on the bank's date, the date the feed gives
+them, so a cutoff any earlier leaves out transactions that no feed will deliver, and
 one any later books the file's rows beside rows Purser already has. The
 investment half suggests the same date for an investment account's cash.
 `cutoff_check` puts numbers on the choice:
@@ -426,12 +426,12 @@ investment half suggests the same date for an investment account's cash.
 }
 ```
 
-`file_balance` is Quicken's balance on the day before the first feed row and
+`file_balance` is Quicken's balance on the day before the first bank transaction and
 `ledger_balance` Purser's on that day, before this import (a starting balance
-from the bank, for example). When they agree, the first feed row's date
+from the bank, for example). When they agree, the first bank transaction's date
 leaves nothing out. Per candidate, `left_out` is what lies between that
-cutoff and the first feed row, booked by neither the import nor the feed,
-and `overlap` is what the import would book beside the feed's own rows.
+cutoff and the first bank transaction, booked by neither the import nor the feed,
+and `overlap` is what the import would book beside the feed's own transactions.
 
 ### Importing in stages
 
@@ -450,7 +450,7 @@ that is `expected` (Quicken marked it uncleared), that the matcher holds, or
 that sits on a closed account is left as it is, and the other side is then
 not booked: the preview counts that leg `transfers_left_one_leg` on the
 account that misses it. Post or void the row, then run the import again. A
-one-leg row the auto-link pass has since joined with the bank's own row is
+one-leg row the auto-link pass has since joined with the bank's own transaction is
 already a transfer; nothing more is booked for it.
 
 The same goes for investment accounts: the transfers into one left out of
@@ -515,7 +515,7 @@ date also carries Purser's balance and the difference.
 | `file_balance` | what Quicken's register shows on that date |
 | `ledger_balance` | Purser's balance on that date |
 | `difference` | ledger minus file; `0.0000` is a match |
-| `uncleared` | rows Quicken marks uncleared: imported as `expected`, they wait outside the balance until they clear or you post them |
+| `uncleared` | rows Quicken marks uncleared: imported as `expected`, they wait outside the balance until they clear or you post them (on an account with no bank feed, ticking one when you [reconcile](../reconcile-an-account/#an-account-with-no-bank-feed) posts it) |
 | `transfer_timing` | transfers Purser has booked by that date whose row in this register is dated later |
 | `skipped_uncleared` | old uncleared rows you chose to leave out (step 3), up to that date |
 | `starting_balance` | the account's [starting balance from the bank](../starting-balance/), when it is dated on or before that date |
@@ -541,7 +541,7 @@ joined with the other account's row: the transfer it makes is booked on the
 earlier of the two rows' dates (see [Transfers](../transfers/)).
 
 **A feed account's starting balance.** An account that starts from the bank's
-balance holds one entry standing for everything before its first feed row.
+balance holds one entry standing for everything before its first bank transaction.
 The import's older history takes its place, and the entry shrinks to what the
 file's rows from the cutoff up to the feed's first row hold: those rows are
 not imported (the cutoff hands them to the feed), but the bank's balance
@@ -552,7 +552,7 @@ balance counts every row up to that day, the cutoff's included. A difference
 on that date is one between Quicken and the bank, and makes the account
 `differs`.
 
-Rows Purser absorbs or merges after the import never take money the file
+Rows Purser absorbs or links after the import never take money the file
 holds: a row the import created is never absorbed into a transfer the same
 import created, because both are rows of the file and its balance counts
 both.
@@ -719,7 +719,7 @@ above on its own: `account_map`, `security_map`, `category_map`,
 | --- | --- |
 | The shares an account held of a security, on every day the count changed | The position's share count on that day |
 | A stock split entered in Quicken | A split on the position |
-| Shares Added or Shares Removed (shares that came or went with no cash) | Shares added from outside (a buy funded from outside, with no price) or shares transferred out, before that day's count, so [investment performance](../../explanation/performance/) counts them as money added or taken out |
+| Shares Added or Shares Removed (shares that came or went with no cash) | Shares added from outside (a buy funded from outside, with no price) or shares transferred out, before that day's count, so [investment performance](../../explanation/performance/) counts them as money added or taken out. On the day of a stock split they are counted in shares after the split |
 | The file's closing prices for the securities held | Prices you recorded, on those dates |
 | The cash side of a day's buys and sells | One transaction that day, "Securities trades", outside spending and income |
 | A dividend or interest payment | An income transaction, one per Quicken row |
@@ -907,16 +907,32 @@ already made right against the rows Purser held. So that the file's cash does
 not carry into them, the commit records one "Cash before the feed"
 transaction on the cash cutoff, outside spending and income, that takes it
 back out: what file imports (both halves, this run and earlier ones) booked
-before the cutoff. A row you entered by hand, the feed's own rows and a
+before the cutoff. A row you entered by hand, the feed's own transactions and a
 starting balance stay as they are, so from the cutoff on the account's cash
 is exactly what it was before the import. The plan shows the amount as
 `cash.handover`; in one request it counts the register half's transfers. Run
 the import again after a separate register import has brought its
-transfers, and the handover follows. If you correct or void the "Cash before
-the feed" row yourself, the next run of the same request records the
-difference again. The preview shows that amount as `cash.handover` before
-anything is written, so you can decide: if your correction is the figure you
-want, do not commit that request again.
+transfers, and the handover follows.
+
+A transaction from the file counts once, at the file's amount, also after you
+corrected or voided it, linked it as a transfer with its other side, or
+unlinked it again: the next run of the same request adds no "Cash before the
+feed" row for it. Your change itself does move the account's cash, from the
+cutoff on: raise a deposit from 100.00 to 120.00 and the cash is 20.00 higher,
+void it and it is 100.00 lower.
+
+One case does add a row: the account already had the money before the import,
+as a manual transaction or because you had made the checking transaction a
+transfer to it. Once the file's transaction is linked into the same transfer,
+that second record of the money is gone, and the next run gives back what was
+taken out for it. If the account synced between the link and that run, the
+sync has already made up for the money, so the run puts the cash off by
+that amount until the next sync.
+
+If you correct or void the "Cash before the feed" row yourself, the next run
+of the same request records the difference again. The preview shows that
+amount as `cash.handover` before anything is written, so you can decide: if
+your correction is the figure you want, do not commit that request again.
 
 An account whose holdings are entered in Purser gets no handover. When it
 already holds cash rows of its own after the file's cash ends, the plan says
@@ -949,7 +965,7 @@ reconciliation repeats them, in the preview and after the commit):
   Purser's first count from it (`file_quantity` against `purser_quantity`
   on `purser_on`), so the value steps by the difference there. When Purser's
   first entry after the cutoff is a buy or a sale, it continues from the
-  file's count and there is no note; a feed row with no share count is not
+  file's count and there is no note; a bank transaction with no share count is not
   compared. Counts are
   compared exactly: shares reinvested on the cutoff day show as a
   difference, which they are. An "Add Shares" entry standing in for
@@ -975,9 +991,33 @@ curl -sS -H "Authorization: Bearer $PURSER_TOKEN" \
 with what it recorded and the reconciliation report after the import. Net
 worth for every past day is brought up to date in the background.
 
-Running it again is safe: positions, prices and transactions already recorded
-as the file has them are left alone, so a second run records nothing. Map an
-account the first run created by its path the second time.
+Running the same request again is safe: positions, prices and transactions
+already recorded as the file has them are left alone, so a second run records
+nothing, except a difference in the cash of an
+[account that has a feed](#investment-accounts-that-have-a-feed) that its
+preview shows as `cash.handover`. Send the first request's own cutoffs, not
+those of a later preview or its `suggested_request`: an earlier cutoff takes
+the file's cash out twice. Map an account the first run created by its path
+the second time.
+
+Purser 2026.12.9 and earlier could add a "Cash before the feed" row on a
+second run after one of the file's transactions had been linked as a transfer.
+Running the same request again takes it back out; the preview shows the amount
+as `cash.handover`. Look at two things first:
+
+- **Has the account synced since the row was added?** Where the feed keeps the
+  balance in step, that sync has already made up for the row, and today's
+  balance is right. Running the request again corrects the days from the cutoff
+  to that sync, but moves the balance from that sync on by the same amount. The
+  next sync makes today's balance right again; the days between the two syncs
+  stay off.
+- **Did you offset the row with a transaction of your own?** The run takes the
+  row out as well, so remove your own transaction or do not run the request.
+
+Purser 2026.12.9 and earlier could record too few shares added or removed on
+the day of a stock split, which performance showed as a gain or loss, or leave
+the position out. Run the import again to correct it. A closed account is
+reported, not changed: reopen it first.
 
 ### Prices
 
@@ -1112,7 +1152,7 @@ both hold. This depends on how the CSV was imported:
   first.
 - A transfer whose two sides carry different dates was two transfers in the
   CSV import, one per date, because CSV names only the other account. The
-  data file adds nothing on top of them, and does not merge them; remove the
+  data file adds nothing on top of them, and does not join them; remove the
   CSV import first to get one transfer.
 
 To replace that import with the data file instead, together with the
@@ -1120,6 +1160,4 @@ corrections, transfers and reconciliations made on top of it, follow
 [Replace an earlier import](../../how-to/import-qif-csv/#replace-an-earlier-import).
 
 Always preview first: `would_import` near zero and `skipped_dedup` near the
-row count is what a matching earlier import looks like. The authoritative
-spec is [`DESIGN.md`](https://github.com/mlamoure/purser/blob/main/DESIGN.md)
-section 7.2.
+row count is what a matching earlier import looks like.

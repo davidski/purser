@@ -12,6 +12,7 @@ from fastapi.responses import JSONResponse, PlainTextResponse, RedirectResponse
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.exc import TimeoutError as PoolTimeout
+from starlette.routing import Route
 
 import purser
 from purser.config import get_settings
@@ -91,6 +92,13 @@ async def inert_handler(request: Request, exc: Exception) -> JSONResponse:
     )
 
 
+async def signed_out_handler(request: Request, exc: Exception) -> JSONResponse:
+    """An administrator's sign-in that ended while their request was under way
+    (``service.lock_people``, #1711): the 401 any dead token gets. The route's
+    transaction is rolled back, so nothing changed."""
+    return JSONResponse(status_code=401, content={"detail": str(exc)})
+
+
 async def pool_busy_handler(request: Request, exc: Exception) -> JSONResponse:
     """Every database connection stayed in use for ``db.POOL_TIMEOUT``
     seconds (#941): answer 503 "try again" promptly instead of a 500.
@@ -134,7 +142,7 @@ def create_app() -> FastAPI:
     from purser.agent_ui.live_listener import Listener
     from purser.agent_ui.live_routes import SocketQueryGuard
     from purser.agent_ui.live_routes import router as live_router
-    from purser.mcp.mount import McpAuthWrapper
+    from purser.mcp.mount import BareMount, McpAuthWrapper
 
     mcp_wrapper = McpAuthWrapper()
     live_listener = Listener()
@@ -231,8 +239,10 @@ def create_app() -> FastAPI:
     app.add_middleware(SocketQueryGuard)
     app.add_exception_handler(DBAPIError, ltree_refusal_handler)
     app.add_exception_handler(PoolTimeout, pool_busy_handler)
+    from purser.admin.service import CallerSignedOut
     from purser.inert import InertError
 
+    app.add_exception_handler(CallerSignedOut, signed_out_handler)
     app.add_exception_handler(InertError, inert_handler)
     app.add_exception_handler(RequestValidationError, validation_handler)
     from purser import expected as expected_service
@@ -333,12 +343,10 @@ def create_app() -> FastAPI:
     app.include_router(clock_router)
     app.include_router(connect_router)
 
-    @app.api_route("/mcp", methods=["GET", "POST", "DELETE"], include_in_schema=False)
-    async def mcp_no_slash() -> RedirectResponse:
-        # Bare /mcp only matches the mount via a trailing-slash redirect;
-        # the SPA catch-all would otherwise shadow it with a 405.
-        return RedirectResponse("/mcp/", status_code=307)
-
+    # The mount matches only /mcp/ and below, and /mcp is the address people
+    # are given: it answers itself, since not every MCP client follows a
+    # redirect on a POST with its token (#1715).
+    app.router.routes.append(Route("/mcp", BareMount(mcp_wrapper), include_in_schema=False))
     app.mount("/mcp", mcp_wrapper)
 
     @app.get("/llms.txt", tags=["meta"], response_class=PlainTextResponse)
@@ -406,6 +414,7 @@ def create_app() -> FastAPI:
 def _mount_spa(app: FastAPI) -> None:
     """Serve the built Purser UI (issue #12). The bundle is a build artifact
     (no Node at runtime); client-side routes fall back to index.html."""
+    import mimetypes
     import os
     from pathlib import Path
 
@@ -421,6 +430,9 @@ def _mount_spa(app: FastAPI) -> None:
             return
     static_dir = static_dir.resolve()
     app.mount("/assets", StaticFiles(directory=static_dir / "assets"), name="assets")
+    # Python's own table: the module's functions add the host's mime.types
+    # files, so a file's type would differ from one machine to the next (#1712).
+    media_types = mimetypes.MimeTypes()
 
     @app.get("/", include_in_schema=False)
     @app.get("/{spa_path:path}", include_in_schema=False)
@@ -430,5 +442,6 @@ def _mount_spa(app: FastAPI) -> None:
         # outside the bundle — unknown paths fall back to the SPA shell.
         candidate = (static_dir / spa_path).resolve()
         if spa_path and candidate.is_relative_to(static_dir) and candidate.is_file():
-            return FileResponse(candidate)
+            media_type = media_types.guess_type(candidate.name)[0] or "application/octet-stream"
+            return FileResponse(candidate, media_type=media_type)
         return FileResponse(static_dir / "index.html")

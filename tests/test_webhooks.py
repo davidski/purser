@@ -394,6 +394,9 @@ class TestBillLate:
     ) -> None:
         # An expected bill entered by hand dated 8 days ago, never matched:
         # past the matcher's 5-day date window plus 2 days, so it is late (#824).
+        from tests.test_attention import _connect
+
+        _connect("assets.checking")
         resp = client.post(
             "/transactions",
             json={

@@ -42,6 +42,10 @@ function amountKind(f: Pick<FormState, "amount_type" | "payment_amount">): "fixe
   return f.amount_type;
 }
 
+/** Whether later payments read past statements. */
+const averagesStatements = (f: Pick<FormState, "later_estimate">) =>
+  f.later_estimate !== "fixed" && f.later_estimate !== "none";
+
 /** Each kind's starting option: the server's DEFAULT_AMOUNT_MATCH. */
 function defaultAmountMatch(f: Pick<FormState, "amount_type" | "payment_amount">): FormState["amount_match"] {
   return amountKind(f) === "fixed" ? "exact" : "any";
@@ -69,8 +73,8 @@ type FormState = Criteria & {
   amount: string;
   // A payment to a credit card sized from its statement cycle (#674); "" = by the
   // estimate basis, as before.
-  payment_amount: "" | "statement_balance" | "minimum_due" | "fixed" | "current_balance";
-  later_estimate: "statement_average" | "same_cycle_last_year" | "fixed";
+  payment_amount: "" | "statement_balance" | "cycle_to_date" | "minimum_due" | "fixed" | "current_balance";
+  later_estimate: "statement_average" | "same_cycle_last_year" | "fixed" | "none";
   later_window: number;
 };
 
@@ -219,6 +223,12 @@ export default function ScheduleForm({
   const set = <K extends keyof FormState>(key: K, value: FormState[K]) =>
     setForm((f) => {
       const next = { ...f, [key]: value };
+      // A payment of what is owed so far plans nothing after it unless asked
+      // (#1675); any other needs an estimate again.
+      if (key === "payment_amount" && value !== f.payment_amount) {
+        if (value === "cycle_to_date") next.later_estimate = "none";
+        else if (f.later_estimate === "none") next.later_estimate = "statement_average";
+      }
       // Switching the amount's kind proposes the new kind's option (decision
       // 197): fixed matches only its amount on its own, estimated any amount.
       if ((key === "amount_type" || key === "payment_amount") && amountKind(next) !== amountKind(f))
@@ -267,7 +277,7 @@ export default function ScheduleForm({
       ? {
           payment_amount: form.payment_amount,
           later_estimate: form.later_estimate,
-          later_window: form.later_window,
+          ...(form.later_estimate === "none" ? {} : { later_window: form.later_window }),
         }
       : null;
   const previewRule = existing && rrule === opened.rrule ? existing.rrule : editedRule;
@@ -446,6 +456,7 @@ export default function ScheduleForm({
               >
                 <option value="">By the amount settings</option>
                 <option value="statement_balance">Statement balance</option>
+                <option value="cycle_to_date">Spending so far</option>
                 <option value="minimum_due">Minimum due</option>
                 <option value="fixed">Fixed amount</option>
                 <option value="current_balance">Current balance</option>
@@ -468,10 +479,11 @@ export default function ScheduleForm({
                   <option value="statement_average">Average of past statements</option>
                   <option value="same_cycle_last_year">Same statement last year</option>
                   <option value="fixed">Fixed amount</option>
+                  <option value="none">No estimate</option>
                 </select>
               </div>
             )}
-            {form.payment_amount !== "" && form.later_estimate !== "fixed" && (
+            {form.payment_amount !== "" && averagesStatements(form) && (
               <div>
                 <Label htmlFor={field("later_window")}>Statements to average</Label>
                 <Input

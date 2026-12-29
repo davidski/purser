@@ -5,8 +5,9 @@ its statement covered (issue #1455, decisions 392 and 393).
 A posted row no bank row will ever back (rebuilt from a statement after a feed
 gap, a refund restored by hand) stayed "not cleared" for good: the balance
 summary kept an unexplained difference and the Not cleared view never emptied.
-A stored mark clears a posted side; the bank's own evidence still wins; a
-pending or manual transaction keeps waiting for its bank row (decision 247).
+A stored mark clears a side no bank row backs, a manual transaction's included
+(decision 457); the bank's own evidence still wins, a pending one too. Choosing
+what a reconcile clears is in tests/test_reconcile_included.py.
 
 Synthetic data only, dated from the pinned clock.
 """
@@ -22,7 +23,7 @@ from sqlalchemy import select
 
 from purser import db, ledger
 from purser.core import ledger as core
-from purser.models import Account, AuditLog, ClearedMark, Transaction
+from purser.models import Account, AuditLog
 from tests import test_mcp
 from tests.conftest import now, today
 from tests.test_bank_snapshot import (
@@ -37,6 +38,7 @@ from tests.test_bank_snapshot import (
 live_server = test_mcp.live_server
 OTHER = "assets.other_fed"
 WALLET = "assets.wallet"
+LOAN = "liabilities.loan"
 GROCERIES = "expenses.groceries"
 
 
@@ -163,64 +165,96 @@ def test_the_mark_survives_a_correction_of_the_posted_row(
     assert corrected["clearing_marked"] is True
 
 
-@pytest.mark.parametrize("status", ["pending", "expected"])
-def test_a_pending_or_manual_transaction_is_not_marked(
-    connected: tuple[uuid.UUID, uuid.UUID], admin_client: TestClient, status: str
+def test_a_manual_transaction_waiting_for_its_bank_row_is_marked(
+    connected: tuple[uuid.UUID, uuid.UUID], admin_client: TestClient
 ) -> None:
-    """Decision 247: a waiting manual transaction clears when its bank row
-    matches it; the answer says so."""
-    _, _ = connected
-    row = _row(admin_client, "-19.00", status, days=-1)
+    """It stays pending and still waits for its bank row (decision 457)."""
+    account_id, connection_id = connected
+    _archive(connection_id, [_bank(balance="-19.00", **{"balance-date": today().isoformat()})])
+    row = _row(admin_client, "-19.00", "pending", days=-1)
+    before = _summary(admin_client, account_id)
+    assert Decimal(before["unexplained_difference"]) == Decimal("19.00")
+    marked = _ok(_mark(admin_client, row))
+    assert (marked["status"], marked["clearing_status"]) == ("pending", "cleared")
+    assert marked["clearing_marked"] is True
+    assert row not in _not_cleared(admin_client)
+    (listed,) = _ok(admin_client.get("/transactions", params={"account": PATH}))["items"]
+    assert (listed["clearing_status"], listed["unmatched"]) == ("cleared", "hand_entry")
+    after = _summary(admin_client, account_id)
+    assert (after["not_cleared_count"], Decimal(after["unexplained_difference"])) == (0, 0)
+    assert Decimal(after["cleared_balance"]) == Decimal("-19.00")
+    _ok(_mark(admin_client, row, cleared=False))
+    assert _summary(admin_client, account_id) == before
+    assert len(_actions("transaction.unmark_cleared")) == 1
+
+
+def test_a_transfer_still_expected_is_entered_when_marked(
+    connected: tuple[uuid.UUID, uuid.UUID], admin_client: TestClient
+) -> None:
+    _, connection_id = connected
+    _other_fed(connection_id)
+
+    def transfer(days: int) -> str:
+        return str(
+            _ok(
+                admin_client.post(
+                    "/transactions/transfer",
+                    json={
+                        "from_account": PATH,
+                        "to_account": OTHER,
+                        "amount": "60.00",
+                        "date": (today() + timedelta(days=days)).isoformat(),
+                        "status": "expected",
+                    },
+                )
+            )["id"]
+        )
+
+    row = transfer(-1)
+    marked = _ok(_mark(admin_client, row, account=OTHER))
+    assert (marked["status"], marked["clearing_status"]) == ("pending", "cleared")
+    assert row not in _not_cleared(admin_client, OTHER)
+    assert row in _not_cleared(admin_client, PATH)
+    assert len(_actions("transaction.enter")) == 1
+    # One dated ahead is a plan: no bank's balance has it.
+    planned = _mark(admin_client, transfer(3), account=OTHER)
+    assert planned.status_code == 422 and "no clearing mark" in planned.json()["detail"]
+
+
+def test_a_bank_pending_is_not_marked(
+    connected: tuple[uuid.UUID, uuid.UUID], admin_client: TestClient
+) -> None:
+    _, connection_id = connected
+    row = _feed_transaction("-10", core.Status.PENDING, _archive(connection_id, [_bank()]))
     refused = _mark(admin_client, row)
     assert refused.status_code == 422, refused.text
-    assert "bank row matches it" in refused.json()["detail"]
-    assert row in _not_cleared(admin_client)
+    assert "clears when the bank posts it" in refused.json()["detail"]
     # Unmarking is always allowed: nothing is stored, nothing changes.
     _ok(_mark(admin_client, row, cleared=False))
     assert _actions("transaction.unmark_cleared") == []
-
-
-def test_a_stored_mark_is_read_only_on_a_posted_row(
-    connected: tuple[uuid.UUID, uuid.UUID], admin_client: TestClient
-) -> None:
-    """An undone match leaves a pending copy with the manual row's stable id;
-    a mark stored under that id gives it no check."""
-    _, _ = connected
-    row = _row(admin_client, "-19.00", "pending", days=-1)
-    with db.get_sessionmaker().begin() as session:
-        tx = session.scalars(select(Transaction).where(Transaction.stable_id == row)).one()
-        session.add(
-            ClearedMark(
-                stable_id=tx.stable_id, account_id=tx.postings[0].account_id, marked_on=today()
-            )
-        )
-    detail = _ok(admin_client.get(f"/transactions/{row}"))
-    assert detail["clearing_status"] == "not_cleared"
-    assert detail["clearing_marked"] is False
-    assert row in _not_cleared(admin_client)
 
 
 def test_sides_with_no_clearing_mark_are_refused(
     connected: tuple[uuid.UUID, uuid.UUID], admin_client: TestClient
 ) -> None:
     _, _ = connected
-    _ok(admin_client.post("/accounts", json={"name": "Wallet", "type": "cash", "path": WALLET}))
+    _ok(admin_client.post("/accounts", json={"name": "Loan", "type": "loan", "path": LOAN}))
     for row in (
-        _row(admin_client, "-5.00", account=WALLET, days=-1),  # no bank feed
+        _row(admin_client, "-5.00", account=LOAN, days=-1),  # follows its balance
         _row(admin_client, "-7.00", days=2),  # a future row
     ):
         refused = _mark(admin_client, row)
         assert refused.status_code == 422, refused.text
         assert "no clearing mark" in refused.json()["detail"]
-    other = _mark(admin_client, _row(admin_client, "-8.00", days=-1), account=WALLET)
+    other = _mark(admin_client, _row(admin_client, "-8.00", days=-1), account=LOAN)
     assert other.status_code == 422, other.text
-    # The default side of a transfer from the wallet is the wallet's: the
+    # The default side of a transfer from the loan is the loan's: the
     # answer names it and says how to mark the other side.
     transfer = _ok(
         admin_client.post(
             "/transactions/transfer",
             json={
-                "from_account": WALLET,
+                "from_account": LOAN,
                 "to_account": PATH,
                 "amount": "9.00",
                 "date": (today() - timedelta(days=1)).isoformat(),
@@ -230,7 +264,7 @@ def test_sides_with_no_clearing_mark_are_refused(
     )["id"]
     refused = _mark(admin_client, transfer)
     assert refused.status_code == 422, refused.text
-    assert WALLET in refused.json()["detail"] and "Pass account" in refused.json()["detail"]
+    assert LOAN in refused.json()["detail"] and "Pass account" in refused.json()["detail"]
     _ok(_mark(admin_client, transfer, account=PATH))
     assert len(_actions("transaction.mark_cleared")) == 1
 
@@ -251,18 +285,88 @@ def test_a_closed_account_is_read_only(
 def test_bank_evidence_wins_over_a_stored_mark(
     connected: tuple[uuid.UUID, uuid.UUID], admin_client: TestClient
 ) -> None:
-    """A bank pending posted locally keeps its half ring; a bank-posted row
-    keeps the bank's check. Each mark is stored, harmlessly."""
+    """A bank-posted row keeps the bank's check: the mark is stored,
+    harmlessly. A bank pending posted locally is still pending at the bank,
+    so it is not marked."""
     _, connection_id = connected
     raw_id = _archive(connection_id, [_bank()])
+    posted = _feed_transaction("-11", core.Status.POSTED, raw_id)
+    detail = _ok(_mark(admin_client, posted))
+    assert (detail["clearing_status"], detail["clearing_marked"]) == ("cleared", False)
     pending = _feed_transaction("-10", core.Status.PENDING, raw_id)
     _ok(admin_client.post(f"/transactions/{pending}/post"))
-    posted = _feed_transaction("-11", core.Status.POSTED, raw_id)
-    for row, status in ((pending, "pending"), (posted, "cleared")):
-        detail = _ok(_mark(admin_client, row))
-        assert detail["clearing_status"] == status
-        assert detail["clearing_marked"] is False
-    assert len(_actions("transaction.mark_cleared")) == 2
+    refused = _mark(admin_client, pending)
+    assert refused.status_code == 422 and "lists this transaction as pending" in refused.text
+    assert len(_actions("transaction.mark_cleared")) == 1
+
+
+def test_a_line_of_an_edited_file_split_shows_its_mark(
+    connected: tuple[uuid.UUID, uuid.UUID], admin_client: TestClient
+) -> None:
+    """A file's row has no clearing mark, but a line a person added to it
+    waits for its bank row like any other."""
+    account_id, connection_id = connected
+    _archive(connection_id, [_bank(balance="200.00", **{"balance-date": today().isoformat()})])
+    _ok(admin_client.post("/accounts", json={"name": "Wallet", "type": "cash", "path": WALLET}))
+    on = today() - timedelta(days=5)
+    _ok(
+        admin_client.post(
+            "/import/qif",
+            json={
+                "content": "!Account\nNFile Wallet\nTCash\n^\n!Type:Cash\n"
+                f"D{on:%m/%d/%Y}\nT700.00\nCX\nPExample File Deposit\n^\n",
+                "account_map": {"File Wallet": WALLET},
+            },
+        )
+    )
+    (deposit,) = _ok(admin_client.get("/transactions", params={"account": WALLET}))["items"]
+    split = _ok(
+        admin_client.put(
+            f"/transactions/{deposit['id']}/split",
+            json={
+                "lines": [
+                    {"category": GROCERIES, "amount": "900.00"},
+                    {"category": f"[{PATH}]", "amount": "-200.00"},
+                ]
+            },
+        )
+    )["transaction_id"]
+
+    def listed() -> tuple[Any, ...]:
+        (row,) = _ok(admin_client.get("/transactions", params={"account": PATH}))["items"]
+        return row["clearing_status"], row["clearing_marked"]
+
+    assert listed() == (None, False)
+    before = _summary(admin_client, account_id)
+    assert Decimal(before["cleared_balance"]) == 0
+    for _ in range(2):  # repeating it changes nothing
+        marked = _ok(_mark(admin_client, split, account=PATH))
+        assert (marked["clearing_status"], marked["clearing_marked"]) == ("cleared", True)
+        assert marked["clearing_date"] == today().isoformat()
+        assert listed() == ("cleared", True)
+        assert split not in _not_cleared(admin_client)
+        assert Decimal(_summary(admin_client, account_id)["cleared_balance"]) == Decimal("200.00")
+    assert len(_actions("transaction.mark_cleared")) == 1
+    _ok(_mark(admin_client, split, cleared=False, account=PATH))
+    assert listed() == (None, False)
+    assert _summary(admin_client, account_id) == before
+
+
+def test_an_entry_dated_before_the_feed_shows_its_mark(
+    connected: tuple[uuid.UUID, uuid.UUID], admin_client: TestClient
+) -> None:
+    """Not cleared lists it though its side has no mark of its own."""
+    account_id, _ = connected
+    with db.get_sessionmaker().begin() as session:
+        session.get_one(Account, account_id).feed_start = today() - timedelta(days=5)
+    row = _row(admin_client, "-19.00", "pending", days=-9)
+    assert row in _not_cleared(admin_client)
+    assert _ok(admin_client.get(f"/transactions/{row}"))["clearing_status"] is None
+    for _ in range(2):
+        marked = _ok(_mark(admin_client, row))
+        assert (marked["clearing_status"], marked["clearing_marked"]) == ("cleared", True)
+    assert row not in _not_cleared(admin_client)
+    assert len(_actions("transaction.mark_cleared")) == 1
 
 
 def test_each_side_of_a_transfer_is_marked_on_its_own(
@@ -337,11 +441,11 @@ def test_a_reconcile_clears_the_posted_rows_its_statement_covered(
     assert covered in _not_cleared(admin_client)
 
 
-def test_a_reconcile_leaves_a_waiting_split_entry_waiting(
+def test_a_reconcile_that_names_nothing_leaves_a_waiting_split_entry_waiting(
     connected: tuple[uuid.UUID, uuid.UUID], admin_client: TestClient
 ) -> None:
-    """A split's line waiting for the destination's receipt is settled by a
-    merge or Keep (decision 306): neither a reconcile nor a click marks it."""
+    """A split's line waits for the destination's receipt (decision 306) until
+    a person says the bank's balance has it."""
     account_id, _ = connected
     _ok(admin_client.post("/accounts", json={"name": "Wallet", "type": "cash", "path": WALLET}))
     _ok(
@@ -371,10 +475,9 @@ def test_a_reconcile_leaves_a_waiting_split_entry_waiting(
         )
     )
     assert done["rows_cleared"] == 0
-    refused = _mark(admin_client, split_id, account=PATH)
-    assert refused.status_code == 422, refused.text
-    assert "waits for its bank row" in refused.json()["detail"]
-    assert split_id in _not_cleared(admin_client)
+    marked = _ok(_mark(admin_client, split_id, account=PATH))
+    assert (marked["clearing_status"], marked["clearing_marked"]) == ("cleared", True)
+    assert split_id not in _not_cleared(admin_client)
 
 
 class TestMcp:
@@ -387,9 +490,11 @@ class TestMcp:
         admin_client: TestClient,
         live_server: test_mcp.LiveServer,
     ) -> None:
-        _, _ = connected
         row = _row(admin_client, "-30.00", days=-2)
-        waiting = _row(admin_client, "-31.00", "pending", days=-2)
+        _, connection_id = connected
+        waiting = _feed_transaction(
+            "-31.00", core.Status.PENDING, _archive(connection_id, [_bank()])
+        )
         marked, repeated, listed, refused, unmarked = test_mcp._mcp_call(
             live_server.url,
             _token(admin_client, ["read", "write"]),
@@ -408,5 +513,5 @@ class TestMcp:
         assert len(_actions("transaction.mark_cleared")) == 1
         (item,) = listed["items"]
         assert item["clearing_marked"] is True
-        assert "bank row matches it" in refused["error"]
+        assert "clears when the bank posts it" in refused["error"]
         assert unmarked["clearing_status"] == "not_cleared" and "clearing_marked" not in unmarked

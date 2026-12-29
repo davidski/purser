@@ -79,8 +79,31 @@ export function chartDefaults(account: { type: string; closed_at?: string | null
 export const isHistory = (v: string | null | undefined): v is HistoryRange => HISTORY_RANGES.includes(v as HistoryRange);
 const isForecast = (v: string | null): v is ForecastRange => FORECAST_RANGES.includes(v as ForecastRange);
 
-/** The ranges the page's query string asks for (`history`, `forecast`), the
- * type's default where a value is absent or unknown. A closed account's
+/** The forecast a person last chose, kept in this browser (#1673): one choice
+ * for the accounts that open with a forecast, one for the rest, so Off on a
+ * loan leaves checking's as it is. */
+const forecastKey = (account: { type: string }) =>
+  `purser-account-forecast.${chartDefaults({ type: account.type }).forecast === "off" ? "other" : "cash"}`;
+
+function rememberedForecast(account: { type: string }): ForecastRange | null {
+  try {
+    const stored = window.localStorage.getItem(forecastKey(account));
+    return isForecast(stored) ? stored : null;
+  } catch {
+    return null;
+  }
+}
+
+export function rememberForecast(account: { type: string }, range: ForecastRange): void {
+  try {
+    window.localStorage.setItem(forecastKey(account), range);
+  } catch {
+    // No storage: the choice still lives in the address.
+  }
+}
+
+/** The ranges the page's query string asks for (`history`, `forecast`), else
+ * the forecast last chosen, else the type's default. A closed account's
  * forecast is off whatever the address says. */
 export function readRanges(
   params: URLSearchParams,
@@ -91,12 +114,13 @@ export function readRanges(
   const forecast = params.get("forecast");
   return {
     history: isHistory(history) ? history : defaults.history,
-    forecast: account.closed_at ? "off" : isForecast(forecast) ? forecast : defaults.forecast,
+    forecast: account.closed_at ? "off" : isForecast(forecast) ? forecast : (rememberedForecast(account) ?? defaults.forecast),
   };
 }
 
-/** `params` with the ranges written in, each absent when at its default, the
- * register's own parameters kept. */
+/** `params` with the ranges written in, the register's own parameters kept.
+ * A range is absent only when it is both the type's default and what the page
+ * opens at here, so a copied link opens the same on another device. */
 export function writeRanges(
   params: URLSearchParams,
   ranges: ChartRanges,
@@ -104,8 +128,9 @@ export function writeRanges(
 ): URLSearchParams {
   const next = new URLSearchParams(params);
   const defaults = chartDefaults(account);
+  const opens = readRanges(new URLSearchParams(), account);
   for (const key of ["history", "forecast"] as const) {
-    if (ranges[key] === defaults[key]) next.delete(key);
+    if (ranges[key] === defaults[key] && ranges[key] === opens[key]) next.delete(key);
     else next.set(key, ranges[key]);
   }
   return next;

@@ -31,6 +31,20 @@ projected payoff. **Edit terms** opens the same form as **Loan terms…**.
 Use **+ Rate change** after saving the initial terms. **Record balance**
 and **Change balance** still write to the register as usual.
 
+To record a payment yourself, enter it as a transfer or a split on the
+account that pays it, or with **Add transaction** on the loan. On a loan with
+a bank connection the payment counts at once and stays pending: some lenders
+send a transaction of their own for it, which then takes its place, and some send only
+the balance. Each
+sync brings the loan to the balance your lender reports, so a payment the
+lender has booked is counted once.
+
+If a sync still brings the old balance, because the lender has not booked the
+payment yet, the loan goes back to that balance. Your payment stays in the
+register, with a row labelled **Balance the lender reported** that takes its
+amount off again. Once the lender books the payment, a second such row
+cancels the first.
+
 ## Compare your payments
 
 The **Payoff** chart shows the loan's balance and cumulative interest in
@@ -59,7 +73,7 @@ To calculate the principal and interest lines each time a split payment
 enters, mark both lines **From the loan's terms** in
 [Bills & income](../../how-to/schedules-and-bills/#loan-payment-lines-from-terms).
 Their amounts together set your payment toward the loan. The amounts
-saved at entry are applied when the occurrence matches a bank row.
+saved at entry are applied when the occurrence matches a bank transaction.
 
 Try an extra payment amount each period or a dated one-time payment in
 **What-if**. **Recast after it** works out a lower required payment over

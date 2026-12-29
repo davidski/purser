@@ -21,6 +21,7 @@ import { accountNamesQuery } from "../../lib/names";
 import type { SortKey, SortOrder } from "../../lib/registerSort";
 import { cn } from "../../lib/utils";
 import { Button, ErrorText, Table, Th } from "../ui";
+import { staysPending } from "./AddTransaction";
 import type { EditReceipt } from "./EditPosted";
 import BankTextOffer from "../BankTextOffer";
 import { type MatchedText, RegisterRow } from "./RegisterRow";
@@ -106,9 +107,10 @@ export function RegisterTable({
   currency?: string | null;
   /** A brokerage register whose holdings come from the feed (#591). */
   brokerageFeed?: boolean;
-  /** The register's account has no bank feed: Mark paid posts an expected
-   * row as entered (#1186). In a list across every account each row's own
-   * account says it. */
+  /** The register's account has no bank feed (`feed_provider` is null): Mark
+   * paid posts an expected row as entered (#1186) and the rows' words name no
+   * sync (#1665). In a list across every account each row's own account says
+   * it. */
   noFeed?: boolean;
   showClearing?: boolean;
   /** The row whose own edit form is open when the list is first shown: a
@@ -221,6 +223,7 @@ export function RegisterTable({
           const t = prepare ? prepare(raw) : raw;
           const seenFrom = accountPath ?? t.account_path ?? "";
           const account = acrossAccounts ? accountByPath.get(seenFrom) : undefined;
+          const own = accountByPath.get(t.split_account_path ?? seenFrom);
           return (
             <RegisterRow
               key={t.id}
@@ -231,8 +234,9 @@ export function RegisterTable({
               threadPin={pins?.get(t.id)?.id}
               agentFilters={agentFilters}
               brokerageFeed={brokerageFeed}
-              noFeed={acrossAccounts ? !!account && !account.connection_id : noFeed}
-              otherSideFed={!!accountByPath.get(t.transfer_account_path ?? "")?.connection_id}
+              noFeed={acrossAccounts ? !!account && !account.feed_provider : noFeed}
+              otherSideFed={!!accountByPath.get(t.transfer_account_path ?? "")?.feed_provider}
+              staysPending={!!own && staysPending(own)}
               startEditing={editing === t.id}
               currency={acrossAccounts ? (account?.currency ?? currency) : currency}
               savedPairs={saved}

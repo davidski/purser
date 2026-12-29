@@ -28,8 +28,9 @@ function SsoCard({ initial }: { initial: ConfigOut }) {
       </CardTitle>
       <p className="mb-4 text-sm text-muted-foreground">
         Log in via an OpenID Provider (e.g. Authentik). Enabled once issuer, client ID, and
-        client secret are all set. Password login always keeps working, so a bad value here
-        can't lock you out. The redirect URI is {"{public URL}"}/auth/oidc/callback.
+        client secret are all set. Logging in with a password keeps working whatever is set here.
+        People who log in only through single sign-on cannot log in while a setting here is wrong
+        or missing. The redirect URI is {"{public URL}"}/auth/oidc/callback.
       </p>
       <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
         <div className="space-y-1">

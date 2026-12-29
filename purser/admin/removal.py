@@ -674,7 +674,7 @@ def _stays(
         )
     if verdict.made_by == "converted_bank_row":
         return (
-            "it is its other side's own bank row, converted to a transfer while pending; "
+            "it is its other side's own bank transaction, converted to a transfer while pending; "
             f"unlink it (POST /transactions/{holder.id}/unlink-transfer), give it a category, "
             "then run this again"
         )
@@ -810,7 +810,7 @@ def plan_removal(
     held = _merges_holding(session, ids)
     if held:
         plan.blocked.append(
-            f"{len(held)} merge(s) of split entries hold rows of the selection; unmerge them "
+            f"{len(held)} match(es) of split entries hold rows of the selection; undo them "
             "first (DELETE /merges/<id>, or the unmerge tool), then run this again: " + sample(held)
         )
     _guard(session, plan, allowed_equity)
@@ -1272,7 +1272,7 @@ def execute_removal(
         unexpected = sorted({row_id for row_id, _column in set(links) - set(plan.unlinked)})
         raise RemovalRefused(
             f"{len(unexpected)} row(s) the plan did not list name rows it removes (a "
-            "correction, a merge or a match written after the plan); nothing was committed, "
+            "correction, a link or a match written after the plan); nothing was committed, "
             "run it again: " + sample(unexpected)
         )
     suggestions_deleted = _rowcount(

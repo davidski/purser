@@ -791,7 +791,7 @@ describe("Dashboard links issued before #750", () => {
   });
 });
 
-describe("Needs attention card — split entries to merge (#1042)", () => {
+describe("Needs attention card — split entries to match (#1042)", () => {
   it("shows one small card per account with a supported combination, with Review opening the page on it", async () => {
     // Entries and rows that form no combination: the register's, not listed here (#1186).
     const waitingOnly = splitEntriesOut({ account_id: "acct-quiet", account_name: "Quiet Plan" });

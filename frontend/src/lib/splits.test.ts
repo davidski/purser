@@ -161,9 +161,9 @@ describe("the split card (#1114)", () => {
     expect(splitCard({ split_account_path: "assets.checking" }, name)).toBeNull();
   });
 
-  it("tells a screen reader which account line is still waiting for its bank row", () => {
+  it("tells a screen reader which account line is still waiting for its bank transaction", () => {
     const summary = splitSummary({ amount: "2100.00", split_lines: 5, split_brief: paycheck }, name);
-    expect(summary.lines).toContain("To Example 401(k) -$600.00 (waiting for its bank row)");
+    expect(summary.lines).toContain("To Example 401(k) -$600.00 (waiting for its bank transaction)");
     expect(summary.lines).toMatch(/To Example HSA -\$150\.00$/);
   });
 });

@@ -85,7 +85,7 @@ from sqlalchemy import cast as sql_cast
 from sqlalchemy.dialects.postgresql import ARRAY, TEXT
 from sqlalchemy.orm import Session, selectinload
 
-from purser import audit, balances, crypto, events
+from purser import audit, balances, clearing, clock, crypto, events
 from purser import ledger as ledger_service
 from purser.admin import security
 from purser.config import get_settings
@@ -96,7 +96,7 @@ from purser.core import qif as core_qif
 from purser.core.nearest import NearestByDay
 from purser.core.numkey import number_key
 from purser.db import id_in
-from purser.ledger import LedgerError, NotFoundError
+from purser.ledger import AccountClosedError, LedgerError, NotFoundError
 from purser.models import Account, ApiToken, LtreeType, Posting, RawFetch, Transaction
 
 # Where opening balances were booked before issue #860: a category, so each
@@ -2371,7 +2371,7 @@ def preview(
     written = _written_accounts(_actions)
     for qif_name, target in mapped.items():
         if target.closed_at is not None and not target.is_virtual and qif_name in written:
-            raise LedgerError(f"account {target.path} is closed (read-only)")
+            raise AccountClosedError(target.path)
     # What each override would decide, and each file category's lines before
     # and after: the numbers the commit reports for the same request (#812).
     decisions = _override_decisions(collected, matcher)
@@ -3098,6 +3098,11 @@ def _promote_cleared(
         raise LedgerError(f"transaction {tx.id} changed during the import; run it again")
     tx.status = core.Status.POSTED.value
     session.flush()
+    # The file says cleared, as it does of a row that lands posted. This one
+    # was posted later, so on an account no bank feeds the mark says it.
+    marked = [p.account_id for p in tx.postings if clearing.kept_by_hand(p.account)]
+    for account_id in marked:
+        clearing.store_marks(session, account_id, [tx.stable_id], clock.ledger_today())
     # expected -> posted joins the balances (decision 38).
     balances.mark_dirty(session, tx.date)
     audit.record(
@@ -3111,6 +3116,7 @@ def _promote_cleared(
             "status": core.Status.POSTED.value,
             "reason": "cleared_in_file",
             "source": f"{fmt}.import",
+            **({"marked_cleared": [str(i) for i in marked]} if marked else {}),
         },
     )
     events.emit(

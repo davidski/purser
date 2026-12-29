@@ -401,16 +401,16 @@ describe("AccountHoldings: choosing and customizing columns (#1347)", () => {
     await user.click(screen.getByRole("menuitem", { name: "New set…" }));
     const dialog = within(screen.getByRole("dialog", { name: "New column set" }));
     await user.type(dialog.getByLabelText("Name"), "Income");
-    await user.click(dialog.getByRole("checkbox", { name: /Paid out/ }));
-    await user.click(dialog.getByRole("button", { name: "Move Paid out up" }));
+    await user.click(dialog.getByRole("checkbox", { name: /Dividends paid/ }));
+    await user.click(dialog.getByRole("button", { name: "Move Dividends paid up" }));
     await user.click(dialog.getByRole("button", { name: "Save" }));
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(pills()).toEqual([["Simple", "false"], ["Performance", "false"], ["Tax", "false"]]);
     await user.click(screen.getByRole("button", { name: "Income" }));
     expect(screen.getByRole("menuitemradio", { name: "Income" })).toHaveAttribute("aria-checked", "true");
     await user.keyboard("{Escape}");
-    // Simple's five, with Paid out moved above Weight.
-    await vi.waitFor(() => expect(heads()).toEqual(["Holding", "Shares", "Price", "Value", "Total gain", "Paid out", "Weight"]));
+    // Simple's five, with Dividends paid moved above Weight.
+    await vi.waitFor(() => expect(heads()).toEqual(["Holding", "Shares", "Price", "Value", "Total gain", "Dividends paid", "Weight"]));
     expect(lastQuery()).toEqual({ account: "a-1", period: "1y" });
     expect(screen.getByRole("group", { name: "Period" })).toBeInTheDocument();
     const [stored] = JSON.parse(window.localStorage.getItem(COLUMN_SETS_KEY)!);

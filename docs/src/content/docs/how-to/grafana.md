@@ -90,8 +90,3 @@ responses with `links.grafana` deep links into the matching dashboard — so an
 agent's answer about net worth can offer the chart. When it is unset, links are
 omitted entirely. `PURSER_GRAFANA_URL` is runtime-editable in **Settings ->
 General**; see [Configuration](../../reference/configuration/).
-
-The design rationale for a shared read schema, built-in visualizations and
-external dashboard templates is
-[`DESIGN.md`](https://github.com/mlamoure/purser/blob/main/DESIGN.md)
-principle 7 and section 8 (net worth).

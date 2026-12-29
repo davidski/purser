@@ -52,7 +52,7 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import ARRAY, UUID, distinct_on
 from sqlalchemy.orm import Session, aliased, selectinload
 
-from purser import ai_providers, appsettings, audit, clock, inert, lineage, voids
+from purser import ai_providers, appsettings, audit, clock, hand_entries, inert, lineage, voids
 from purser import rules as rules_service
 from purser.config import Settings
 from purser.core import rules as core_rules
@@ -129,16 +129,19 @@ def _choice_time() -> ColumnElement[Any]:
     corrected since (origin ``import``, no fetch, not a replacement): the
     file's category was chosen whenever the file's owner chose it, so the
     row counts by its date. History imported after a person's correction
-    then never outranks the correction by its import time (#1134)."""
+    then never outranks the correction by its import time (#1134). A choice
+    recorded since for the category it still has counts from then (#1611)."""
     file_row = and_(
         Transaction.origin == "import",
         Transaction.source_fetch_id.is_(None),
         Transaction.reverses_id.is_(None),
     )
-    return case(
+    written = case(
         (file_row, cast(Transaction.date, DateTime(timezone=True))),
         else_=Transaction.created_at,
     )
+    # GREATEST ignores the NULL of a row with no recorded choice.
+    return func.greatest(written, hand_entries.current_choice().scalar_subquery())
 
 
 def _remembered() -> tuple[ColumnElement[bool], ...]:
@@ -1133,7 +1136,7 @@ def _not_for_ai(session: Session, tx: Transaction) -> str | None:
     from purser import matching
 
     return (
-        "the bank row is waiting for the other side of a scheduled transfer"
+        "the bank transaction is waiting for the other side of a scheduled transfer"
         if matching.scheduled_transfer_holds(session, only=[tx.id])
         else _not_categorizable(session, tx)
     )
@@ -1151,7 +1154,7 @@ def _not_categorizable(session: Session, tx: Transaction) -> str | None:
     if tx.status not in ("pending", "posted"):
         return f"the transaction is {tx.status}: only pending and posted transactions apply"
     if tx.id in due_entries.waiting_for_bank(session, [tx]):
-        return "the entry is waiting for its bank row; edit the entry's category directly"
+        return "the entry is waiting for its bank transaction; edit the entry's category directly"
     replaced = session.execute(
         select(Transaction.id).where(Transaction.reverses_id == tx.id).limit(1)
     ).first()
@@ -1164,7 +1167,7 @@ def _not_categorizable(session: Session, tx: Transaction) -> str | None:
     real = [p for p in tx.postings if not p.account.is_virtual]
     virtual = [p for p in tx.postings if p.account.is_virtual]
     if any(p.account.closed_at is not None for p in real):
-        return "its account is closed"
+        return "its account is closed (reopen it first)"
     if trueup.true_up_ids(session, [tx.id]):
         return "a balance adjustment Purser posted, not spending or income"
     if ledger_service.is_starting_balance(tx.postings):
@@ -1527,10 +1530,11 @@ def set_categories(
 
     Each row answers ``changed`` (with ``id``, the row that carries the
     category now; none on a dry run), ``unchanged`` (it already has that
-    category) or ``refused`` with the reason: an unknown id or category, a
-    transfer target (``[account]`` restructures the row: one at a time with
-    update_transaction), a row listed twice, and every row
-    ``_not_categorizable`` names (split, transfer, closed account, not the
+    category, which is recorded as the caller's choice without rewriting the
+    row, ``hand_entries.confirm_choices``) or ``refused`` with the reason: an
+    unknown id or category, a transfer target (``[account]`` restructures the
+    row: one at a time with update_transaction), a row listed twice, and every
+    row ``_not_categorizable`` names (split, transfer, closed account, not the
     current row, voided, Purser's own entries). A row is written in its own
     savepoint, so one refusal never undoes the others.
 
@@ -1571,6 +1575,7 @@ def set_categories(
 
     results: list[dict[str, Any]] = []
     seen: set[uuid.UUID] = set()
+    confirmed: list[Transaction] = []
 
     def refuse(ref: str, reason: str) -> None:
         results.append({"transaction_id": ref, "result": SET_REFUSED, "reason": reason})
@@ -1614,6 +1619,7 @@ def set_categories(
         current = next(p.account for p in tx.postings if p.account.is_virtual)
         if current.id == category.id:
             results.append({"transaction_id": ref, "result": SET_UNCHANGED})
+            confirmed.append(tx)
             return
         try:
             with session.begin_nested():
@@ -1648,6 +1654,9 @@ def set_categories(
         with balances.defer_marks(session):
             for raw_ref, category_ref in rows:
                 one(str(raw_ref).strip(), str(category_ref).strip())
+        # Together, each still under the lock ``one`` took: whose choice they
+        # are is read once for all of them.
+        hand_entries.confirm_choices(session, confirmed, token=token)
     counts = {key: sum(r["result"] == key for r in results) for key in SET_RESULTS}
     request_id = audit.current_request_id.get()
     return {

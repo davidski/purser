@@ -370,9 +370,15 @@ def import_fetch(
     stats.update(transfers.auto_link_pass(session))
     # The reported-balance row of an asset or a loan is worked out after
     # this import's own passes (vanished pendings, carried merge records,
-    # settled split entries, absorbed transfer sides), so a row one of them
-    # changes is never counted twice (decision 190). The row has a system
-    # leg, so no later pass takes it.
+    # settled split entries, absorbed transfer sides, and the entries a
+    # lender's row settles), so a row one of them changes is never counted
+    # twice (decisions 190 and 469). The row has a system leg, so no later
+    # pass takes it.
+    from purser import assets, matching
+
+    matching.settle_counted_entries(
+        session, [a.id for _, a in reported if a.type in assets.VALUE_CHANGE_TYPES]
+    )
     for sf_account, account in reported:
         _record_reported_balance(session, raw_fetch, sf_account, account)
     # A brokerage account's first rows are in, and so are this import's own
@@ -694,10 +700,11 @@ def _record_reported_balance(
     the reported balance differs from the register on the fetch's ledger
     day, one value change for the difference. Entries a person or a schedule
     makes on the account are kept; the row covers whatever the feed's figure
-    does not agree with, at every fetch. An open manual transaction or bill
-    can still settle against a bank row after the fetch. Exclude its amount
-    from the value-change input. Re-importing a fetch posts nothing."""
-    from purser import assets, clock, due_entries
+    does not agree with, at every fetch. The whole register is compared,
+    entries no bank row settled included: leaving one out would count it a
+    second time in the difference (decision 469). Re-importing a fetch posts
+    nothing."""
+    from purser import assets, clock, reconciliation
 
     if account.type not in assets.VALUE_CHANGE_TYPES or sf_account.get("balance") is None:
         return
@@ -705,7 +712,10 @@ def _record_reported_balance(
         return
     reported = core.quantize(Decimal(str(sf_account["balance"])))
     on = clock.ledger_date(raw_fetch.fetched_at)
-    held, _, _ = due_entries.feed_adjustment_balance(session, account.id, on)
+    session.flush()  # the balance is read by plain SQL, which does not flush
+    held = reconciliation.ledger_balance(
+        session, account.id, on, reconciliation.BASIS_PENDING_INCLUSIVE
+    )
     if reported != held:
         assets.record_value_change(
             session,

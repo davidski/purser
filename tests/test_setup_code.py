@@ -521,9 +521,6 @@ UNAUTHENTICATED_ROUTES = {
     ("GET", "/llms.txt"),
     ("GET", "/source"),
     ("GET", "/healthz"),
-    ("GET", "/mcp"),  # redirects to the mount, which checks the bearer token
-    ("POST", "/mcp"),
-    ("DELETE", "/mcp"),
 }
 
 

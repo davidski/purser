@@ -656,6 +656,33 @@ class TestStartingBalance:
         assert out["status"] == "unchanged" and repeat.questions == []
 
 
+@pytest.mark.parametrize("handler", [Script(), None], ids=["can ask", "cannot ask"])
+def test_reopening_an_account_asks_nothing(
+    world: dict[str, Any], live_server: LiveServer, handler: Script | None
+) -> None:
+    """#1714: reopening posts nothing, sets no figure and is undone by closing
+    the account again, so like the other ordinary writes it goes ahead with
+    every setting. It never reopens an account picked from a question: the
+    choices are the open accounts, and an open account is refused."""
+    client = world["client"]
+    made = client.post(
+        "/accounts", json={"name": "Joint", "type": "savings", "path": "assets.old.joint"}
+    ).json()
+    assert client.post(f"/accounts/{made['id']}/close", json={}).status_code == 200
+    _set(client, "always")
+    target = (live_server.url, world["token"])
+    pick = Script(lambda schema: {"value": schema["properties"]["value"]["oneOf"][0]["const"]})
+    by_name = _payload(_call(target, "reopen_account", {"account": "Joint"}, handler=pick))
+    assert len(pick.questions) == 1 and "is not closed" in by_name["error"], by_name
+    assert client.get(f"/accounts/{made['id']}").json()["closed_at"] is not None
+
+    out = _payload(
+        _call(target, "reopen_account", {"account": "assets.old.joint"}, handler=handler)
+    )
+    assert out["closed"] is False
+    assert handler is None or handler.questions == []
+
+
 def test_the_asking_tools_are_declared_in_one_place() -> None:
     """The writes that ask are visible on their registrations (#722)."""
     import purser.mcp.server  # noqa: F401  (registers every tool)

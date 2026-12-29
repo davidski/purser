@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 import { apiMock, fail, mockApi, ok } from "../../test/api";
 import { configOut, networkOut } from "../../test/fixtures";
 import { renderWithProviders } from "../../test/render";
-import AttentionWindowCard, { parseDays } from "./AttentionWindow";
+import AttentionWindowCard, { ScheduleWindowCard, parseDays } from "./AttentionWindow";
 import General from "./General";
 
 const LABEL = "Count uncategorized transactions from the last";
@@ -55,7 +55,7 @@ describe("Settings, General: the Needs attention window", () => {
     expect(await screen.findByText(/out of range/)).toBeInTheDocument();
   });
 
-  it("sits on General after the matching option and before Links, and saves from there", async () => {
+  it("sits on General after the matching option and before Scheduled transactions, and saves from there", async () => {
     mockApi({
       "GET /config": ok(configOut()),
       "GET /config/network": ok(networkOut()),
@@ -66,9 +66,9 @@ describe("Settings, General: the Needs attention window", () => {
     const headings = screen.getAllByRole("heading").map((h) => h.textContent);
     const at = headings.indexOf("Needs attention");
     expect(headings.slice(at - 1, at + 2)).toEqual([
-      "When a bank row arrives for something Purser already recorded",
+      "When a bank transaction arrives for something Purser already recorded",
       "Needs attention",
-      "Links",
+      "Scheduled transactions",
     ]);
     await user.clear(input);
     await user.type(input, "30");
@@ -80,11 +80,40 @@ describe("Settings, General: the Needs attention window", () => {
   });
 
   it("parses whole days in range only", () => {
-    expect(parseDays("1")).toBe(1);
-    expect(parseDays(" 3650 ")).toBe(3650);
-    expect(parseDays("0")).toBeNull();
-    expect(parseDays("3651")).toBeNull();
-    expect(parseDays("-5")).toBeNull();
-    expect(parseDays("7e1")).toBeNull();
+    expect(parseDays("1", 1, 3650)).toBe(1);
+    expect(parseDays(" 3650 ", 1, 3650)).toBe(3650);
+    expect(parseDays("0", 1, 3650)).toBeNull();
+    expect(parseDays("3651", 1, 3650)).toBeNull();
+    expect(parseDays("-5", 1, 3650)).toBeNull();
+    expect(parseDays("7e1", 1, 3650)).toBeNull();
+  });
+});
+
+describe("Settings, General: how far ahead scheduled transactions are created (#1674)", () => {
+  const WINDOW = "Create scheduled transactions for the next";
+
+  it("saves the days and refreshes every page that lists them", async () => {
+    mockApi({ "PUT /config": ok(configOut({ schedule_materialize_days: 90 })) });
+    const { user, queryClient } = renderWithProviders(<ScheduleWindowCard initial={configOut()} />);
+    const invalidate = vi.spyOn(queryClient, "invalidateQueries");
+    const input = await screen.findByLabelText(WINDOW);
+    expect(input).toHaveValue(60);
+    await user.clear(input);
+    await user.type(input, "90");
+    await user.click(saveDays());
+    await waitFor(() =>
+      expect(apiMock.PUT).toHaveBeenCalledWith("/config", { body: { schedule_materialize_days: 90 } }),
+    );
+    expect(await screen.findByText("Saved.")).toBeInTheDocument();
+    expect(invalidate).toHaveBeenCalledWith();
+  });
+
+  it.each(["29", "366"])("refuses %j before sending it", async (typed) => {
+    const { user } = renderWithProviders(<ScheduleWindowCard initial={configOut()} />);
+    const input = await screen.findByLabelText(WINDOW);
+    await user.clear(input);
+    await user.type(input, typed);
+    expect(saveDays()).toBeDisabled();
+    expect(screen.getByText("Enter a whole number of days from 30 to 365.")).toBeInTheDocument();
   });
 });

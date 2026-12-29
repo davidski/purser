@@ -158,7 +158,7 @@ export const CATALOG: Record<ColumnKey, Column> = {
     account: (account, context) => PERIOD.period_gain(account.performance, context),
   },
   paid_out: {
-    label: "Paid out",
+    label: "Dividends paid",
     period: true,
     holding: (row, context) => PERIOD.paid_out(row.performance, context),
     account: (account, context) => PERIOD.paid_out(account.performance, context),

@@ -496,13 +496,14 @@ async def _budget_status_body(budget: str, period: str, category: str | None) ->
     label, start, end = _parse_budget_view(period)
 
     def op(session: Session) -> dict[str, Any]:
-        from purser import budgets
+        from purser import budgets, charts
 
         _require(security.can_read, "read")
         found = budgets.resolve_budget(session, budget)
         out = budgets.budget_status(
             session, found, period=label, start=start, end=end, category=category
         )
+        charts.name_budget_lines(session, out)
         return jsonable(out)  # type: ignore[no-any-return]
 
     return json.dumps(await disclose(await _run(op), BUDGET_STATUS_SERIES_EMITS))
@@ -513,7 +514,8 @@ _BUDGET_STATUS_DOC = (
     "(budget, actual, variance, expected_to_date, vs_expected, "
     "scheduled_remaining, left, per_day, state, ytd and everything_else), "
     "the yearly lines, exact totals, unbudgeted spending and warnings, as "
-    "GET /budgets/{id}/status returns them. budget_status hands this out as "
+    "GET /budgets/{id}/status returns them, each line with its name. "
+    "budget_status hands this out as "
     "status_uri; period is YYYY-MM, YYYY or START_END ISO dates (a prorated "
     "range)."
 )

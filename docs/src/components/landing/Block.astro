@@ -1,10 +1,15 @@
 ---
 // A styled wrapper around Markdown children (a grid of cards, a list of
 // questions, two columns); several kinds may be given, separated by spaces. The styles are in src/styles/landing.css.
+import Logo from './Logo.astro';
+import type logos from './logos.json';
+
 interface Props {
 	kind: string;
+	// A mark from logos.json shown before the children (the native apps).
+	logo?: keyof typeof logos;
 }
-const { kind } = Astro.props;
+const { kind, logo } = Astro.props;
 ---
 
-<div class={kind.split(' ').map((k) => `lp-${k}`).join(' ')}><slot /></div>
+<div class={kind.split(' ').map((k) => `lp-${k}`).join(' ')}>{logo && <Logo name={logo} />}<slot /></div>

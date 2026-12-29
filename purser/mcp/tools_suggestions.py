@@ -79,13 +79,13 @@ async def list_suggestions(
     """What Purser thinks you should decide. kind='schedule': detected
     recurring bills and transfers, agent-proposed schedules, payments for a
     newly added card. kind='match': an open match
-    proposal — an expected bill paired with a bank row (draft = both rows'
+    proposal — an expected bill paired with a bank transaction (draft = both rows'
     dates and amounts on `account`, and the variance; confidence = the match
-    score). kind='transfer_pair': two bank rows of exactly opposite amounts
+    score). kind='transfer_pair': two bank transactions of exactly opposite amounts
     on two accounts, close in date, that nothing links automatically — is it
     one transfer? (draft = both rows, from_account/to_account, amount, the
     dates and both bank texts). kind='split': a recommended split — a new
-    bank row from a payee with a split a person or agent made for a close
+    bank transaction from a payee with a split a person or agent made for a close
     amount (draft = the row, the template split, and the lines to apply: the
     template's, with the amount difference on its largest category line, and
     an account line's one exact backing row when there is exactly one).
@@ -93,15 +93,15 @@ async def list_suggestions(
     a rule proposed because a row was marked a securities trade — it would
     mark rows like it on that brokerage account the same way (draft =
     account, match_field, match_mode, match_text, direction).
-    kind='sign_change': a problem, not an offer — the bank re-sent rows the
+    kind='sign_change': a problem, not an offer — the bank re-sent transactions the
     ledger holds with the opposite sign, so it may have changed how it signs
     amounts on that account (draft = account, count, skipped, imported and
     pairs: date, was, now as the bank sent them); tell the person, never
     change a setting yourself; accept acknowledges it.
-    kind='split_backing': a bank row (or one day's rows from one fetch) that
+    kind='split_backing': a bank transaction (or one day's from one fetch) that
     may match a split entry, a split's waiting account line (draft =
     split_transaction_id, line_target, line_amount, account, rows); accept
-    merges them. Omit kind for all. Each row carries a
+    matches them. Omit kind for all. Each row carries a
     one-line headline naming accounts as people know them (the draft keeps
     their paths, which other tools take), the typed draft accept would apply
     unchanged, an
@@ -182,7 +182,7 @@ async def decide_suggestion(
     good — the matcher never proposes that pair again; it has nothing to
     edit, and a proposal already gone withdraws the suggestion with an error.
     A transfer_pair suggestion:
-    accept confirms the two rows as one transfer (or joins the bank row to the
+    accept confirms the two bank transactions as one transfer (or joins the bank transaction to the
     transfer waiting for it), as confirm_transfer does
     (transfer{merged_transaction_id, and its rule or repeats}), and reject
     means "not a transfer": nothing ever links that pair automatically; it has nothing to
@@ -196,11 +196,11 @@ async def decide_suggestion(
     counterparty: never for this payee on this account). A sign_change
     suggestion: accept acknowledges it once the person has seen it (nothing
     else changes; only a newly re-sent row opens it again). A split_backing
-    suggestion: accept merges its rows with the split entry (the rows become
+    suggestion: accept matches its bank transactions to the split entry (they become
     the record on the account; split_backing{transaction_id, backing_ids,
-    and its rule or repeats}); reject means they are not its rows,
+    and its rule or repeats}); reject means they are not its own,
     remembered (exact only); nothing to edit — merge_split_entries chooses
-    other rows. Accepting a transfer_pair or split_backing card takes
+    others. Accepting a transfer_pair or split_backing card takes
     create_rule, link_earlier and confirm_links as confirm_transfer does.
     reject is durable — reject_scope=counterparty means never suggest this
     payee/counterparty on this account again (for a trade_rule: any trade

@@ -246,7 +246,7 @@ puts the net proceeds on the account, booked against the system account
    `force_cash=true` (audited).
 3. `proceeds_to="none"` is for a sale with no cash (shares withheld for tax).
 
-If the broker's row of that cash arrives after you recorded the sale, the
+If the broker's transaction for that cash arrives after you recorded the sale, the
 import links it in place of Purser's own row by itself; do not reverse or
 re-record the sale for it. Until a sale's cash lands, `list_holdings` shows it
 as `in_transit` inside the position's `market_value` (a line with quantity 0

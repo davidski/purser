@@ -544,7 +544,7 @@ CATALOG: tuple[EventType, ...] = (
     EventType(
         name="bill.late",
         description="An expected bill or payment passed its date without a matching bank "
-        "row; a purchase entered by hand after the fact waits the household's entry match "
+        "transaction; a purchase entered by hand after the fact waits the household's entry match "
         f"window plus {hand_entries.HAND_ENTRY_LAG_DAYS} days past its date first "
         "(checked every two minutes; once per transaction).",
         properties={
@@ -797,7 +797,7 @@ CATALOG: tuple[EventType, ...] = (
     ),
     EventType(
         name="transaction.posted",
-        description="A transaction reached posted: a bank row cleared, an import, or one "
+        description="A transaction reached posted: a bank transaction cleared, an import, or one "
         "entered as posted.",
         properties={
             "transaction_id": UUID_N,

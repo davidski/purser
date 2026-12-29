@@ -37,7 +37,7 @@ from purser.ledger.errors import LedgerError, NotFoundError, check_path
 from purser.ledger.reporting import PostingAccountFilters, category_legs
 from purser.ledger.tx_sort import RegisterOrder, SortDirection, SortKey, register_order
 from purser.lineage import chain_head_clause
-from purser.models import Account, Payee, Posting, Transaction, TransactionMemo
+from purser.models import Account, ClearedMark, Payee, Posting, Transaction, TransactionMemo
 
 if TYPE_CHECKING:
     from purser import merges
@@ -370,7 +370,9 @@ def _actual_hand_entry_clause(today: date_type) -> Any:
     # Pending transfers already have their own per-account waiting test.
     # Treating the whole transfer as a hand entry would list its cleared side.
     flat_on_feed = (
-        select(and_(func.count(Posting.id) == 1, func.bool_or(Account.connection_id.is_not(None))))
+        select(
+            and_(func.count(Posting.id) == 1, func.bool_or(hand_entries.sends_own_rows_clause()))
+        )
         .join(Account, Account.id == Posting.account_id)
         .where(Posting.transaction_id == Transaction.id, Account.is_virtual.is_(False))
         .correlate(Transaction)
@@ -403,6 +405,12 @@ def _status_clause(
             # hand entries add is the open ones (#1434). Without both stored
             # statuses the waiting set below lists every actual hand entry.
             clauses.append(and_(hand_entries.open_hand_entry_clause(), Transaction.date <= today))
+            # And the rows a file left uncleared where no bank row can come.
+            from purser import clearing
+
+            left = clearing.uncleared_in_file(session, today, _register_account(perspective))
+            if left:
+                clauses.append(id_in(Transaction.id, left))
         if UPCOMING in wanted:
             clauses.append(
                 and_(
@@ -426,22 +434,20 @@ def _status_clause(
             else list(
                 session.scalars(
                     select(Account).where(
-                        Account.connection_id.is_not(None),
-                        Account.external_id.is_not(None),
-                        Account.closed_at.is_(None),
+                        clearing.keeps_marks_clause(), Account.closed_at.is_(None)
                     )
                 )
             )
         )
-        synced = [a for a in scope if clearing.synced_account(a)]
-        sides = clearing.balance_sides(session, synced, today)
+        marking = [a for a in scope if clearing.keeps_marks(a)]
+        sides = clearing.balance_sides(session, marking, today)
         waiting, _ = register_waiting(session, today, account)
         pending_accounts = {
             account_id for (_, account_id), side in sides.items() if side.mark.status == "pending"
         }
         bases = {
             a.id: register_basis(session, a, today, sides)
-            for a in synced
+            for a in marking
             if a.id in pending_accounts
         }
         waiting.update(
@@ -457,21 +463,49 @@ def _status_clause(
 def register_waiting(
     session: Session, today: date_type, account: Account | None
 ) -> tuple[set[uuid.UUID], dict[uuid.UUID, Decimal]]:
-    """Waiting row IDs and signed totals of the waiting split legs on those rows."""
-    from purser import merges, transfers
+    """The rows Not cleared lists as waiting, and the signed totals of the
+    waiting split legs on them.
+
+    A side a person marked cleared (DESIGN §5.21) is left out: it is in the
+    cleared balance. It still waits for its bank row, as ``unmatched_kinds``,
+    the late rows and matching say."""
+    from purser import clearing, merges, transfers
 
     account_id = account.id if account is not None else None
-    waiting = set(transfers.waiting_fed_sides(session, account_id=account_id))
+    fed_sides = transfers.waiting_fed_sides(session, account_id=account_id)
+    entries = [
+        entry
+        for entry in merges.waiting_entries(
+            session, account_ids=None if account_id is None else [account_id]
+        )
+        if entry.head.date <= today
+    ]
+    marked = clearing.marked_sides(session, {*fed_sides, *(e.head.id for e in entries)})
+    waiting = {
+        row_id
+        for row_id, sides in fed_sides.items()
+        if any((row_id, side) not in marked for side in sides)
+    }
     split_legs: dict[uuid.UUID, Decimal] = defaultdict(Decimal)
-    for entry in merges.waiting_entries(
-        session, account_ids=None if account_id is None else [account_id]
-    ):
-        if entry.head.date <= today:
+    for entry in entries:
+        if (entry.head.id, entry.account.id) not in marked:
             split_legs[entry.head.id] += entry.leg
     waiting.update(split_legs)
+    # Such a pending row has one real account, so any mark is on its side. One
+    # still ``expected`` counts nowhere, so its mark is not read.
+    marked_flat_row = and_(
+        Transaction.status == "pending",
+        select(ClearedMark.account_id)
+        .where(ClearedMark.stable_id == Transaction.stable_id)
+        .correlate(Transaction)
+        .exists(),
+    )
     stmt = select(Transaction.id).where(
         Transaction.date <= today,
-        or_(_actual_hand_entry_clause(today), id_in(Transaction.id, waiting)),
+        or_(
+            and_(_actual_hand_entry_clause(today), ~marked_flat_row),
+            id_in(Transaction.id, waiting),
+        ),
     )
     if account is not None:
         stmt = stmt.where(
@@ -504,7 +538,15 @@ def unmatched_kinds(
         for t in rows
         if hand_entries.is_hand_entry(t)
         and t.date <= today
-        and (t.status == "expected" or any(p.account.connection_id is not None for p in t.postings))
+        and (
+            t.status == "expected"
+            # In an account's own register, that account's feed.
+            or any(
+                hand_entries.sends_own_rows(p.account)
+                for p in t.postings
+                if account_id is None or p.account_id == account_id
+            )
+        )
     }
     for transfer_id in transfers.waiting_fed_sides(session, account_id=account_id, rows=rows):
         kinds[transfer_id] = UNMATCHED_TRANSFER_SIDE

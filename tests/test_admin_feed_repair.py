@@ -653,7 +653,7 @@ class TestPurgeAfterFeedReplaced:
             (today() - timedelta(days=15)).isoformat(),
         ]
         message = self._refused("assets.card")
-        assert "3 feed row(s)" in message and "--include-earlier-feeds" in message
+        assert "3 bank transaction(s)" in message and "--include-earlier-feeds" in message
         assert all(sample in message for sample in plan["earlier_feed_sample"])
         assert _ledger("assets.card") == before  # nothing deleted
 
@@ -698,7 +698,7 @@ class TestPurgeAfterFeedReplaced:
         before = _ledger("assets.card")
         inside = today() - timedelta(days=19)
         assert self._plan("assets.card", inside)["earlier_feed_rows"] == 2
-        assert "2 feed row(s)" in self._refused("assets.card", inside)
+        assert "2 bank transaction(s)" in self._refused("assets.card", inside)
         after = today() - timedelta(days=10)
         plan = self._plan("assets.card", after)
         assert (plan["doomed_count"], plan["earlier_feed_rows"]) == (2, 0)

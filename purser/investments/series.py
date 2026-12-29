@@ -43,7 +43,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 from decimal import Decimal
-from typing import Any, Literal
+from typing import Any, Literal, NamedTuple
 
 from sqlalchemy import func, or_, select, text
 from sqlalchemy.orm import Session, aliased
@@ -359,6 +359,16 @@ LEFT JOIN holdings_snapshots h
 )
 
 
+class _ShareFlow(NamedTuple):
+    """What a day's share events moved: ``put``, the money they put in (+)
+    or took out (-), and ``at_close``, the value of the shares themselves at
+    the price the projection used. They differ only for a trade that counts
+    at what was paid or received."""
+
+    put: Decimal
+    at_close: Decimal
+
+
 def _share_flows(
     session: Session,
     accounts: list[Account],
@@ -366,9 +376,9 @@ def _share_flows(
     end: date,
     *,
     every_move: bool = False,
-) -> dict[tuple[uuid.UUID, str, date], Decimal]:
-    """Per (account, symbol, day), the value of shares that arrived (+) or
-    left (-) with no cash, from hand-tracked events (decision 323). With
+) -> dict[tuple[uuid.UUID, str, date], _ShareFlow]:
+    """Per (account, symbol, day), the shares that arrived (+) or left (-)
+    with no cash, from hand-tracked events (decision 323). With
     ``every_move``, every event that changes the share count (trades from
     cash and imported recounts too, a split never): at a holding's scope,
     any share bought or sold is money into or out of the holding."""
@@ -380,13 +390,13 @@ def _share_flows(
         return {}
     events = projection.position_events(session, [p.id for p in positions])
     by_id = {p.id: p for p in positions}
-    # What each kept event moved, before valuing: (position, day, delta), and
-    # the recounts that need the count of the set in effect the day before.
-    moved: list[tuple[uuid.UUID, date, Decimal | None, Decimal]] = []
-    # At a holding's scope, a trade with the account's own cash at a
-    # recorded price moved what was paid or received, not its shares at the
-    # close (owner, #1344 D2); shares from or to outside stay at the close.
-    paid: dict[tuple[uuid.UUID, date], Decimal] = defaultdict(lambda: ZERO)
+    # What each kept event moved, before valuing: (position, day, delta, count
+    # after it, cash), and the recounts that need the count of the set in
+    # effect the day before. ``cash``: at a holding's scope, a trade with the
+    # account's own cash at a recorded price put in what was paid or
+    # received, not its shares at the close (owner, #1344 D2); shares from or
+    # to outside stay at the close (None).
+    moved: list[tuple[uuid.UUID, date, Decimal | None, Decimal, Decimal | None]] = []
     before_needed: set[tuple[uuid.UUID, str, date]] = set()
     facts_of: dict[uuid.UUID, list[core.Event]] = {}
     for position_id, rows in events.items():
@@ -407,7 +417,7 @@ def _share_flows(
                 same_day = previous is not None and previous[0] == event.occurred_on
                 if event.kind == core.SET_QUANTITY and not same_day:
                     before_needed.add((position.account_id, position.symbol, event.occurred_on))
-                    moved.append((position_id, event.occurred_on, None, point.quantity))
+                    moved.append((position_id, event.occurred_on, None, point.quantity, None))
                     previous = (event.occurred_on, point.quantity)
                     continue
                 delta = point.quantity - (previous[1] if previous is not None else ZERO)
@@ -416,10 +426,8 @@ def _share_flows(
                 )
                 if with_cash and row.price is not None and delta:
                     amount = cash_amount(event.kind, event.quantity, row.price, row.fees)
-                    paid[(position_id, event.occurred_on)] += (
-                        amount if event.kind == core.BUY else -amount
-                    )
-                    moved.append((position_id, event.occurred_on, ZERO, point.quantity))
+                    signed = amount if event.kind == core.BUY else -amount
+                    moved.append((position_id, event.occurred_on, delta, point.quantity, signed))
                     previous = (event.occurred_on, point.quantity)
                     continue
             elif opening < event.occurred_on <= end:
@@ -438,11 +446,11 @@ def _share_flows(
                         delta = point.quantity - previous[1]
                     else:
                         before_needed.add((position.account_id, position.symbol, event.occurred_on))
-                        moved.append((position_id, event.occurred_on, None, point.quantity))
+                        moved.append((position_id, event.occurred_on, None, point.quantity, None))
                         previous = (event.occurred_on, point.quantity)
                         continue
             if delta is not None and delta != 0:
-                moved.append((position_id, event.occurred_on, delta, point.quantity))
+                moved.append((position_id, event.occurred_on, delta, point.quantity, None))
             previous = (event.occurred_on, point.quantity)
     if not moved:
         return {}
@@ -460,9 +468,7 @@ def _share_flows(
             before[(account_id, symbol, day)] = Decimal(quantity) if quantity is not None else ZERO
     # The price the projection used for each (position, day), and only where
     # that day's set is the account's own manual projection.
-    # A day that leaves the position with no shares has no price, and no
-    # value to price: a trade with cash then moved what it paid or received.
-    days = sorted({d for _p, d, _delta, _q in moved})
+    days = sorted({d for _p, d, _delta, _q, _cash in moved})
     prices: dict[tuple[uuid.UUID | None, date], Decimal | None] = {}
     sold_out: set[tuple[uuid.UUID | None, date]] = set()
     for row_position, as_of, price, quantity in session.execute(
@@ -475,7 +481,7 @@ def _share_flows(
             HoldingsSnapshot.account_id.in_(account_ids),
             HoldingsSnapshot.source == "manual",
             HoldingsSnapshot.as_of.in_(days),
-            HoldingsSnapshot.position_id.in_([p for p, _d, _x, _q in moved]),
+            HoldingsSnapshot.position_id.in_([p for p, _d, _x, _q, _cash in moved]),
         )
     ):
         prices[(row_position, as_of)] = price
@@ -485,39 +491,35 @@ def _share_flows(
         session,
         {
             (p, d)
-            for p, d, delta, _q in moved
-            if delta != ZERO and (p, d) in sold_out and prices.get((p, d)) is None
+            for p, d, _delta, _q, _cash in moved
+            if (p, d) in sold_out and prices.get((p, d)) is None
         },
         by_id,
         facts_of,
     )
-    # A sold-out row has no price: shares that left with no cash that day
-    # count at the close in effect then, as on a day some remain.
-    out: dict[tuple[uuid.UUID, str, date], Decimal] = defaultdict(lambda: ZERO)
-    for position_id, day, delta, quantity in moved:
+    # A sold-out row has no price: shares that left that day count at the
+    # close in effect then, as on a day some remain.
+    out: dict[tuple[uuid.UUID, str, date], _ShareFlow] = defaultdict(lambda: _ShareFlow(ZERO, ZERO))
+    for position_id, day, delta, quantity, cash in moved:
         if (position_id, day) not in prices:
             continue  # a feed period's day: the feed's set is the value
         price = prices[(position_id, day)]
         if price is None and (position_id, day) in sold_out:
             price = closes.get((position_id, day))
+            if price is None and cash is not None:
+                price = ZERO  # no close at all: the cash still moved
         if price is None:
             continue  # unpriced: it added no value, so no flow
         position = by_id[position_id]
-        if delta == ZERO:
-            continue  # a priced trade: what was paid, below
+        key = (position.account_id, position.symbol, day)
         if delta is None:
-            delta = quantity - before.get((position.account_id, position.symbol, day), ZERO)
+            delta = quantity - before.get(key, ZERO)
         if delta:
-            out[(position.account_id, position.symbol, day)] += (delta * Decimal(price)).quantize(
-                MONEY
+            at_close = (delta * Decimal(price)).quantize(MONEY)
+            so_far = out[key]
+            out[key] = _ShareFlow(
+                so_far.put + (at_close if cash is None else cash), so_far.at_close + at_close
             )
-    for (position_id, day), amount in paid.items():
-        if (position_id, day) not in prices:
-            continue  # a feed period's day, as above
-        if prices[(position_id, day)] is None and (position_id, day) not in sold_out:
-            continue  # unpriced shares, as above
-        position = by_id[position_id]
-        out[(position.account_id, position.symbol, day)] += amount
     return out
 
 
@@ -901,9 +903,9 @@ def account_series(
     for (account_id, on), classes in cash.items():
         cash_of[account_id][on] = classes
     in_kind_of: dict[uuid.UUID, dict[date, Decimal]] = defaultdict(dict)
-    for (account_id, _symbol, on), amount in shares.items():
+    for (account_id, _symbol, on), shares_moved in shares.items():
         mine = in_kind_of[account_id]
-        mine[on] = mine.get(on, ZERO) + amount
+        mine[on] = mine.get(on, ZERO) + shares_moved.put
     for (account_id, on), amount in moved.items():
         mine = in_kind_of[account_id]
         mine[on] = mine.get(on, ZERO) + amount
@@ -1048,13 +1050,14 @@ def sum_series(per_account: list[AccountSeries], start: date, end: date) -> perf
 class HoldingSeries:
     """One security across the scope's accounts over a period.
 
-    Its value is its row in each account's set in effect (so a holding's
-    rows add up to the account's holdings). ``flows``: the money put in or
-    taken out on the days its share count changed (and the steps of an
-    account joining or leaving, or switching source), by day.
-    ``paid_out``: what the shares paid out to the account's cash on the
-    other days (positive: the value the security's own total return says
-    they earned and the holding no longer carries), None without
+    Its value is its shares' in each account's set in effect: a trade's cash
+    in transit, which the set's row carries until it lands, is left to the
+    account's cash. ``flows``: the money put in or taken out on the days its
+    share count changed (and the steps of an account joining or leaving, or
+    switching source), by day.
+    ``paid_out``: what the shares paid out to the account's cash (positive:
+    the value the security's own total return says they earned and the
+    holding does not carry, shares that arrived or left aside), None without
     total-return data. ``reason``: why the money put in is unknown on a day
     the count changed (``no_total_return``), else None. ``series``: the
     daily series, only when asked for (a holding's own page, its chart)."""
@@ -1079,13 +1082,16 @@ class HoldingSeries:
 
 IndexOf = Callable[[list[str]], Callable[[str], tuple[perf.ReturnIndex | None, bool]]]
 
+# A holding is worth its shares: a trade's cash in transit, which its row
+# carries until it lands (decision 104), is the account's cash (decision 466).
 _HOLDING_ROWS = text(
     """
 WITH floors AS (
     SELECT account_id, max(as_of) AS floor FROM holdings_snapshots
     WHERE account_id = ANY(:ids) AND as_of <= :opening GROUP BY account_id
 )
-SELECT h.account_id, h.as_of, h.symbol, h.source, h.quantity, h.market_value,
+SELECT h.account_id, h.as_of, h.symbol, h.source, h.quantity,
+       h.market_value - COALESCE(h.in_transit, 0) AS market_value,
        (h.source = 'feed' AND h.quantity > 0
         AND (h.market_value IS NULL OR h.market_value = 0)) AS zero_valued
 FROM holdings_snapshots h
@@ -1124,7 +1130,7 @@ def _walk(
     by_day: dict[date, dict[str, tuple[Decimal, Decimal | None]]],
     dates_held: list[date],
     overlaid: dict[tuple[uuid.UUID, date, str], Decimal | None],
-    events: dict[tuple[uuid.UUID, str, date], Decimal],
+    events: dict[tuple[uuid.UUID, str, date], _ShareFlow],
     index: perf.ReturnIndex | None,
     price_only: bool,
 ) -> _Walked:
@@ -1181,7 +1187,7 @@ def _walk(
             and q == q_prev
             and feed_now == feed_prev
             and level == level_prev
-            and not moved
+            and (moved is None or not moved.put)
         ):
             # Nothing moved, not even the security's own return, and no
             # trade (shares bought and sold out the same day still paid).
@@ -1194,36 +1200,48 @@ def _walk(
         else:
             rho = None
         hand_tracked = feed_now is False
+        # The value of the shares that arrived or left, on a day whose paid
+        # out is read (below); None on a day it is not.
+        shares_moved: Decimal | None = None
         if day in (starts_on, closed_on):
+            # The whole step joins or leaves: no market move and nothing
+            # paid out is read from this day.
             out.joined += v - v_prev
             out.flows[day] += v - v_prev
         elif feed_prev is not None and feed_now != feed_prev:
-            out.added += moved or ZERO
-            out.joined += v - v_prev - (moved or ZERO)
+            # As when an account joins: the two records may differ in count
+            # and in price, so what the step is made of cannot be told.
+            put = moved.put if moved is not None else ZERO
+            out.added += put
+            out.joined += v - v_prev - put
             out.flows[day] += v - v_prev
         elif hand_tracked and moved is not None:
-            out.added += moved  # the events' own value at the projection's price
-            out.flows[day] += moved
+            out.added += moved.put
+            out.flows[day] += moved.put
+            if v_prev and walker is not None:
+                # The shares at the close, not what was paid for them: a
+                # trade's own price is the holding's gain, never a dividend.
+                shares_moved = moved.at_close
         elif q != q_prev and (
             hand_tracked or _split(q_prev, q, v_prev, v, rho if walker is not None else None)
         ):
             # A split (hand-tracked: a count change with no event; a feed's:
-            # the count moved while the value moved as the security did): the
-            # residual against the security's own return is what was put in
-            # or taken out (a plan fund's own price moved with the split, so
-            # its value is taken as flat across it).
-            market = rho if walker is not None else None
-            put = v - v_prev * market if market is not None else v - v_prev
-            if market is None and walker is not None:
-                out.reason = perf.NO_TOTAL_RETURN
-            out.added += put
-            out.flows[day] += put
+            # the count moved while the value moved as the security did):
+            # nothing was put in or taken out. With no total return for the
+            # day (none at all, or a plan fund's own price, which moved with
+            # the split), its value is taken as flat across it.
+            if walker is not None and rho is not None:
+                shares_moved = ZERO
+            else:
+                if walker is not None:
+                    out.reason = perf.NO_TOTAL_RETURN
+                out.added += v - v_prev
+                out.flows[day] += v - v_prev
         elif q != q_prev:
             # A feed's count change: the shares that arrived or left, at the
             # day's price per share (the gone price when none are left), so
             # whatever the market did while the bank's figures stood still is
-            # not money added; the rest of the day's residual is paid out as
-            # on any other day.
+            # not money added.
             if q > 0:
                 price = v / q
             elif q_prev > 0:
@@ -1233,15 +1251,17 @@ def _walk(
             put = (q - q_prev) * price
             out.added += put
             out.flows[day] += put
-            if rho is None:
-                out.paid_out = None
-            elif out.paid_out is not None:
-                out.paid_out -= (v - v_prev * rho) - put
+            shares_moved = put
         elif v_prev:
+            shares_moved = ZERO
+        if shares_moved is not None:
+            # On every kind of day, what the security paid out is the day's
+            # residual against its own total return, less the value of the
+            # shares that arrived or left (decision 466).
             if rho is None:
                 out.paid_out = None
             elif out.paid_out is not None:
-                out.paid_out -= v - v_prev * rho
+                out.paid_out -= v - v_prev * rho - shares_moved
         v_prev, q_prev, feed_prev, level_prev = v, q, feed_now, level
     out.end_value = v_prev
     return out
@@ -1284,11 +1304,14 @@ def holding_series(
 
     Each account's part is walked over the days the holding can move
     (``_walk``): a hand-tracked position's share-moving events count at the
-    projection's price (a split moves no value); a feed holding whose count
-    changed puts in or takes out ``V(d) - V(prev) * rho``, rho the
-    security's total return since the previous visit (split-neutral);
-    otherwise that residual is what the shares paid out. The day an account
-    joins or leaves, or its holdings switch source, the step is joined."""
+    projection's price, a trade with cash at what it paid or received (a
+    split moves no value); a feed holding whose count changed puts in or
+    takes out the shares at the day's price. What is left of
+    ``V(d) - V(prev) * rho``, rho the security's total return since the
+    previous visit (split-neutral), once the shares that arrived or left are
+    taken out of it, is what the shares paid out. The day an account joins
+    or leaves, or its holdings switch source, the step is joined and nothing
+    is read as paid out."""
     opening = start - timedelta(days=1)
     ids = [a.id for a in accounts]
     starts = start_days(session, ids)

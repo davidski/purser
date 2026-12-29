@@ -1,19 +1,20 @@
 ---
 title: Choose a Purser app
-description: Use Purser in your browser or install Purser for Linux and connect it to your server.
+description: Use Purser in your browser, install Purser for Linux and connect it to your server, or try the Purser for Mac beta.
 ---
 
 Start in your browser to [set up Purser](../../tutorials/quickstart/).
-After setup, choose the app you want to use each day. The web and Linux apps work with
+After setup, choose the app you want to use each day. Every Purser app works with
 the same accounts on your server. A change you make in one is visible in
-the other, so you can switch without copying or importing your records.
+the others, so you can switch without copying or importing your records.
 
 | App | Where to start |
 | --- | --- |
 | **Web** | Open your Purser address in a browser. The web app comes with the server and gives you access to every feature. |
 | **Linux** | [Install Purser for Linux](https://github.com/mlamoure/purser-desktop-linux/releases) for a keyboard-friendly desktop app. It covers every page of the web app. |
-| **Mac** | **Coming soon.** Use the web app for now. You can already [run the server on a Mac](../macos-uvx/). |
+| **Mac** | **In beta.** [Install the beta](#install-the-purser-for-mac-beta), or use the web app in any browser. You can also [run the server on a Mac](../macos-uvx/). |
 | **Windows** | **Coming soon.** Use the web app for now. |
+| **iPhone and iPad** | **Coming soon.** Use the web app in the browser on your phone or tablet for now. |
 
 ## Install Purser for Linux
 
@@ -21,9 +22,14 @@ the other, so you can switch without copying or importing your records.
 your Linux desktop. Sign-in requires a certificate that both your desktop
 and browser trust. The app can verify Purser's built-in certificate by
 fingerprint, but that verification doesn't carry over to the browser.
-If you use the built-in certificate, [set up an HTTPS reverse proxy](../reverse-proxy/)
-with a trusted certificate and set `PURSER_PUBLIC_URL` to the proxy's HTTPS
-address. Never bypass a certificate warning. You can keep using the web app
+If you use the built-in certificate, give Purser a trusted `https://` address
+in one of two ways, and set `PURSER_PUBLIC_URL` to it:
+
+- [your own HTTPS reverse proxy](../reverse-proxy/), with a trusted certificate;
+- [Tailscale](../tailscale/#connect-the-purser-apps), a private network of your
+  own devices, which gives Purser the address and the certificate.
+
+Never bypass a certificate warning. You can keep using the web app
 while you set this up.
 
 You'll need a Linux desktop with Wayland or X11, a Vulkan driver and
@@ -41,6 +47,18 @@ such as GNOME Keyring lets you stay signed in between sessions.
    flatpak install --user ./purser.flatpak
    flatpak run io.github.mlamoure.Purser
    ```
+
+## Install the Purser for Mac beta
+
+Purser for Mac is in beta. It is a signed download from
+[Purser for Mac releases](https://github.com/mlamoure/purser-desktop-mac/releases):
+choose the release with the same version as your server. Report problems in its
+[GitHub issues](https://github.com/mlamoure/purser-desktop-mac/issues).
+
+You'll need a Mac with Apple silicon and macOS 26 or later, and a server the
+Mac can reach over [HTTPS](../docker-compose/#https-for-the-purser-apps). You
+connect it with the same **Copy link** as Purser for Linux, below, and sign in
+with your browser. You don't need an agent token.
 
 ## Connect to your server
 
@@ -81,8 +99,8 @@ web app and choose **Revoke**.
   then copy a new link.
 - **The web app works but the desktop app can't reach Purser.** The desktop
   app requires [HTTPS](../docker-compose/#https-for-the-purser-apps).
-  Check that the desktop can reach your HTTPS reverse proxy and that
-  the link uses the same trusted address you opened in your browser.
+  Check that the desktop can reach your HTTPS reverse proxy, or is connected
+  to your Tailscale network, and that the link uses the same trusted address you opened in your browser.
 - **The versions don't match.** Update the server first, then the app.
   The server accepts its own version and the previous release's app. A
   newer app can't connect to an older server.

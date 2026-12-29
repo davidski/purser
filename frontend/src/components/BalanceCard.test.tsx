@@ -3,7 +3,7 @@ import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import type { components } from "../api/schema";
-import { chartDefaults, type ChartRanges } from "../lib/accountChart";
+import { chartDefaults, readRanges, type ChartRanges } from "../lib/accountChart";
 import { apiMock, fail, mockApi, ok, type CallInit } from "../test/api";
 import { accountOut, balanceChartOut, chartEvent } from "../test/fixtures";
 import { shownText, spokenText } from "../test/a11y";
@@ -806,5 +806,24 @@ describe("BalanceCard on a brokerage account (#1344)", () => {
     expect(await screen.findByText("In 30 days")).toBeInTheDocument();
     expect(screen.queryByText("Starting value plus money added")).not.toBeInTheDocument();
     expect(screen.queryByTestId("chart-gap")).not.toBeInTheDocument();
+  });
+});
+
+describe("the remembered forecast (#1673)", () => {
+  it("saves a picked forecast, and nothing when the history changes", async () => {
+    mockApi({ [ROUTE]: (init) => answer(init) });
+    const account = accountOut();
+    const user = userEvent.setup();
+    renderWithProviders(<Harness account={account} initial={{ history: "3m", forecast: "90" }} />);
+    const pick = async (group: string, name: string) =>
+      user.click(within(await screen.findByRole("group", { name: group })).getByRole("button", { name }));
+    const reopened = () => readRanges(new URLSearchParams(), account).forecast;
+
+    await pick("History", "1M");
+    expect(reopened()).toBe("30");
+    await pick("Forecast", "1Y");
+    expect(reopened()).toBe("365");
+    await pick("Forecast", "Off");
+    expect(reopened()).toBe("off");
   });
 });

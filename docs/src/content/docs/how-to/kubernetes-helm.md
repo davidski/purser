@@ -68,7 +68,7 @@ kubectl logs deploy/purser-api | grep setup_code
 ```
 
 Once setup is complete, [choose a Purser app](../clients/). To use
-Purser for Linux, make sure your desktop can reach the server over
+Purser for Linux or Purser for Mac, make sure your desktop can reach the server over
 HTTPS. The port-forward above provides browser access only.
 
 ## Postgres: external or bundled
@@ -266,6 +266,18 @@ not restricted: Purser calls your bank feed, OIDC provider, AI provider and
 webhook targets. A network policy does something only when the cluster's
 network plugin enforces policies; most do, but check yours.
 
+## Upgrade
+
+Take a backup first; there is no downgrade.
+[Upgrade and roll back](../backup-restore/#upgrade-and-roll-back) has the full
+procedure, with a step to take first if you run a version older than
+2026.12.1.
+
+Then clone the repository at the new release's tag, as for the install, and
+run `helm upgrade` for your release from that clone, with the values you
+installed with. Migrations run when the new pods start, as
+[Probes and migrations](#probes-and-migrations) describes.
+
 ## What each release is tested on
 
 Before a release, the chart is installed from the candidate image on a real
@@ -293,7 +305,3 @@ The test does not cover an ingress controller or TLS, a managed cluster and its
 storage classes, a database operator such as CloudNativePG, or `api.replicas`
 above 1. The chart supports them through its values, and they follow ordinary
 Kubernetes practice, but try them in your own cluster first.
-
-The authoritative deployment topology is
-[`DESIGN.md`](https://github.com/mlamoure/purser/blob/main/DESIGN.md)
-section 2.

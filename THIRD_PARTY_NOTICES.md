@@ -60,37 +60,37 @@ Native code bundled inside these wheels:
 
 | Package | Version | Licence | Source |
 | --- | --- | --- | --- |
-| aiofile | 3.12.3 | Apache-2.0 | https://github.com/mosquito/aiofile |
+| aiofile | 3.14.0 | Apache-2.0 | https://github.com/mosquito/aiofile |
 | alembic | 1.20.1 | MIT | https://github.com/sqlalchemy/alembic/ |
 | annotated-doc | 0.0.7 | MIT | https://github.com/fastapi/annotated-doc |
-| annotated-types | 0.8.0 | MIT | https://github.com/annotated-types/annotated-types |
+| annotated-types | 0.9.0 | MIT | https://github.com/annotated-types/annotated-types |
 | anyio | 4.16.0 | MIT | https://github.com/agronholm/anyio |
-| apscheduler | 3.11.3 | MIT | https://github.com/agronholm/apscheduler |
+| apscheduler | 3.11.4 | MIT | https://github.com/agronholm/apscheduler |
 | argon2-cffi | 25.1.0 | MIT | https://github.com/hynek/argon2-cffi |
 | argon2-cffi-bindings | 26.2.0 | MIT | https://github.com/hynek/argon2-cffi-bindings |
 | attrs | 26.1.0 | MIT | https://github.com/python-attrs/attrs |
 | beartype | 0.23.1 | MIT | https://github.com/beartype/beartype |
 | cachetools | 8.0.5 | MIT | https://github.com/tkem/cachetools/ |
-| caio | 0.12.10 | Apache-2.0 | https://github.com/mosquito/caio/ |
+| caio | 1.0.1 | Apache-2.0 | https://github.com/mosquito/caio/ |
 | certifi | 2026.11.20 | MPL-2.0 | https://github.com/certifi/python-certifi |
 | cffi | 2.1.1 | MIT-0 | https://github.com/python-cffi/cffi |
 | click | 8.5.1 | BSD-3-Clause | https://github.com/pallets/click/ |
 | cryptography | 51.0.1 | Apache-2.0 OR BSD-3-Clause | https://github.com/pyca/cryptography/ |
-| cyclopts | 5.7.5 | Apache-2.0 | https://github.com/BrianPugh/cyclopts |
+| cyclopts | 5.10.0 | Apache-2.0 | https://github.com/BrianPugh/cyclopts |
 | dnspython | 2.9.2 | ISC | https://github.com/rthalley/dnspython |
 | docstring-parser | 0.18.0 | MIT | https://github.com/rr-/docstring_parser |
 | email-validator | 2.4.0 | Unlicense | https://github.com/JoshData/python-email-validator |
 | exceptiongroup | 1.3.2 | MIT | https://github.com/agronholm/exceptiongroup |
-| fastapi | 0.168.0 | MIT | https://github.com/fastapi/fastapi |
-| fastmcp | 4.2.9 | Apache-2.0 | https://github.com/PrefectHQ/fastmcp |
-| fastmcp-slim | 4.2.9 | Apache-2.0 | https://github.com/PrefectHQ/fastmcp |
-| griffelib | 2.4.1 | ISC | https://github.com/mkdocstrings/griffe |
+| fastapi | 0.169.1 | MIT | https://github.com/fastapi/fastapi |
+| fastmcp | 4.2.11 | Apache-2.0 | https://github.com/PrefectHQ/fastmcp |
+| fastmcp-slim | 4.2.11 | Apache-2.0 | https://github.com/PrefectHQ/fastmcp |
+| griffelib | 2.5.0 | ISC | https://github.com/mkdocstrings/griffe |
 | h11 | 0.16.0 | MIT | https://github.com/python-hyper/h11 |
 | httpcore | 1.0.9 | BSD-3-Clause | https://github.com/encode/httpcore |
-| httpcore2 | 2.18.1 | BSD-3-Clause | https://github.com/pydantic/httpx2/blob/main/src/httpcore2 |
+| httpcore2 | 2.18.2 | BSD-3-Clause | https://github.com/pydantic/httpx2/blob/main/src/httpcore2 |
 | httptools | 0.9.0 | MIT | https://github.com/MagicStack/httptools |
 | httpx | 0.29.0 | BSD-3-Clause | https://github.com/encode/httpx |
-| httpx2 | 2.18.1 | BSD-3-Clause | https://github.com/pydantic/httpx2 |
+| httpx2 | 2.18.2 | BSD-3-Clause | https://github.com/pydantic/httpx2 |
 | idna | 3.22 | BSD-3-Clause | https://github.com/kjd/idna |
 | joserfc | 1.8.0 | BSD-3-Clause | https://github.com/authlib/joserfc |
 | jsonref | 1.1.0 | MIT | https://github.com/gazpachoking/jsonref |
@@ -98,48 +98,48 @@ Native code bundled inside these wheels:
 | jsonschema-path | 0.5.0 | Apache-2.0 | https://github.com/p1c2u/jsonschema-path |
 | jsonschema-specifications | 2025.9.1 | MIT | https://github.com/python-jsonschema/jsonschema-specifications |
 | mako | 1.4.3 | MIT | https://www.makotemplates.org/ |
-| markdown-it-py | 4.3.0 | MIT | https://github.com/executablebooks/markdown-it-py |
+| markdown-it-py | 4.4.0 | MIT | https://github.com/executablebooks/markdown-it-py |
 | markupsafe | 3.0.4 | BSD-3-Clause | https://github.com/pallets/markupsafe/ |
-| mcp | 2.3.0 | MIT | https://github.com/modelcontextprotocol/python-sdk |
-| mcp-types | 2.3.0 | MIT | https://github.com/modelcontextprotocol/python-sdk |
+| mcp | 2.4.1 | MIT | https://github.com/modelcontextprotocol/python-sdk |
+| mcp-types | 2.4.1 | MIT | https://github.com/modelcontextprotocol/python-sdk |
 | mdurl | 0.1.2 | MIT | https://github.com/executablebooks/mdurl |
 | openapi-pydantic | 0.6.0 | MIT | https://github.com/mike-oakley/openapi-pydantic |
-| opentelemetry-api | 1.46.1 | Apache-2.0 | https://github.com/open-telemetry/opentelemetry-python |
+| opentelemetry-api | 1.46.2 | Apache-2.0 | https://github.com/open-telemetry/opentelemetry-python |
 | packaging | 26.4 | Apache-2.0 OR BSD-2-Clause | https://github.com/pypa/packaging |
 | pathable | 0.6.0 | Apache-2.0 | https://github.com/p1c2u/pathable |
-| platformdirs | 4.14.10 | MIT | https://github.com/tox-dev/platformdirs |
-| psycopg | 3.3.10 | LGPL-3.0-only | https://github.com/psycopg/psycopg |
-| psycopg-binary | 3.3.10 | LGPL-3.0-only | https://github.com/psycopg/psycopg |
+| platformdirs | 4.16.0 | MIT | https://github.com/tox-dev/platformdirs |
+| psycopg | 3.3.11 | LGPL-3.0-only | https://github.com/psycopg/psycopg |
+| psycopg-binary | 3.3.11 | LGPL-3.0-only | https://github.com/psycopg/psycopg |
 | py-key-value-aio | 0.5.0 | Apache-2.0 | https://pypi.org/project/py-key-value-aio/ |
 | pycparser | 3.12 | BSD-3-Clause | https://github.com/eliben/pycparser |
 | pydantic | 2.14.4 | MIT | https://github.com/pydantic/pydantic |
 | pydantic-core | 2.50.5 | MIT | https://github.com/pydantic/pydantic/tree/main/pydantic-core |
 | pydantic-settings | 2.16.4 | MIT | https://github.com/pydantic/pydantic-settings |
-| pygments | 2.21.0 | BSD-2-Clause | https://github.com/pygments/pygments |
+| pygments | 2.21.1 | BSD-2-Clause | https://github.com/pygments/pygments |
 | pyjwt | 2.15.1 | MIT | https://github.com/jpadilla/pyjwt |
 | pyperclip | 1.11.0 | BSD-3-Clause | https://github.com/asweigart/pyperclip |
 | python-dateutil | 4.0.0 | Apache-2.0 AND BSD-3-Clause | https://github.com/dateutil/dateutil |
-| python-dotenv | 1.2.4 | BSD-3-Clause | https://github.com/theskumar/python-dotenv |
-| python-multipart | 0.0.34 | Apache-2.0 | https://github.com/Kludex/python-multipart |
-| pyyaml | 6.0.4 | MIT | https://github.com/yaml/pyyaml |
+| python-dotenv | 1.2.5 | BSD-3-Clause | https://github.com/theskumar/python-dotenv |
+| python-multipart | 0.0.37 | Apache-2.0 | https://github.com/Kludex/python-multipart |
+| pyyaml | 6.0.5 | MIT | https://github.com/yaml/pyyaml |
 | referencing | 0.37.0 | MIT | https://github.com/python-jsonschema/referencing |
 | rich | 15.0.0 | MIT | https://github.com/Textualize/rich |
 | rich-rst | 2.2.0 | MIT | https://github.com/wasi-master/rich-rst |
-| rpds-py | 2026.9.1 | MIT | https://github.com/crate-py/rpds |
+| rpds-py | 2026.12.2 | MIT | https://github.com/crate-py/rpds |
 | segno | 1.6.6 | BSD-3-Clause | https://github.com/heuer/segno/ |
 | shellingham | 1.5.4 | ISC | https://github.com/sarugaku/shellingham |
 | sqlalchemy | 2.1.10 | MIT | https://github.com/sqlalchemy/sqlalchemy |
-| sse-starlette | 3.7.1 | BSD-3-Clause | https://github.com/sysid/sse-starlette |
-| starlette | 1.10.0 | BSD-3-Clause | https://github.com/Kludex/starlette |
+| sse-starlette | 3.8.0 | BSD-3-Clause | https://github.com/sysid/sse-starlette |
+| starlette | 1.11.2 | BSD-3-Clause | https://github.com/Kludex/starlette |
 | structlog | 26.1.0 | MIT OR Apache-2.0 | https://github.com/hynek/structlog |
 | truststore | 0.10.5 | MIT | https://github.com/sethmlarson/truststore |
-| typer | 0.29.3 | MIT | https://github.com/fastapi/typer |
+| typer | 0.30.1 | MIT | https://github.com/fastapi/typer |
 | typing-extensions | 4.16.0 | PSF-2.0 | https://github.com/python/typing_extensions |
 | typing-inspection | 0.4.5 | MIT | https://github.com/pydantic/typing-inspection |
 | tzdata | 2026.6 | Apache-2.0 | https://github.com/python/tzdata |
 | tzlocal | 5.4.5 | MIT | https://github.com/regebro/tzlocal |
-| uncalled-for | 0.6.4 | MIT | https://github.com/chrisguidry/uncalled-for |
-| uvicorn | 0.56.0 | BSD-3-Clause | https://github.com/Kludex/uvicorn |
+| uncalled-for | 0.7.0 | MIT | https://github.com/chrisguidry/uncalled-for |
+| uvicorn | 0.58.0 | BSD-3-Clause | https://github.com/Kludex/uvicorn |
 | uvloop | 0.24.0 | MIT OR Apache-2.0 | https://github.com/MagicStack/uvloop |
 | watchfiles | 1.3.0 | MIT | https://github.com/samuelcolvin/watchfiles |
 | websockets | 17.4 | BSD-3-Clause | https://github.com/python-websockets/websockets |
@@ -155,57 +155,57 @@ because the lockfile marks them as production dependencies.
 
 | Package | Version | Licence | Source |
 | --- | --- | --- | --- |
-| @floating-ui/core | 1.8.0 | MIT | https://github.com/floating-ui/floating-ui |
-| @floating-ui/dom | 1.8.0 | MIT | https://github.com/floating-ui/floating-ui |
-| @floating-ui/react-dom | 2.1.9 | MIT | https://github.com/floating-ui/floating-ui |
-| @floating-ui/utils | 0.2.12 | MIT | https://github.com/floating-ui/floating-ui |
-| @fontsource-variable/inter | 5.3.1 | OFL-1.1 | https://github.com/fontsource/font-files |
-| @modelcontextprotocol/client | 2.5.0 | Apache-2.0 | https://github.com/modelcontextprotocol/typescript-sdk |
-| @modelcontextprotocol/core | 2.5.0 | Apache-2.0 | https://github.com/modelcontextprotocol/typescript-sdk |
-| @modelcontextprotocol/ext-apps | 2.0.4 | MIT | https://github.com/modelcontextprotocol/ext-apps |
+| @floating-ui/core | 1.8.1 | MIT | https://github.com/floating-ui/floating-ui |
+| @floating-ui/dom | 1.8.1 | MIT | https://github.com/floating-ui/floating-ui |
+| @floating-ui/react-dom | 2.1.10 | MIT | https://github.com/floating-ui/floating-ui |
+| @floating-ui/utils | 0.2.13 | MIT | https://github.com/floating-ui/floating-ui |
+| @fontsource-variable/inter | 5.3.2 | OFL-1.1 | https://github.com/fontsource/font-files |
+| @modelcontextprotocol/client | 2.6.0 | Apache-2.0 | https://github.com/modelcontextprotocol/typescript-sdk |
+| @modelcontextprotocol/core | 2.6.0 | Apache-2.0 | https://github.com/modelcontextprotocol/typescript-sdk |
+| @modelcontextprotocol/ext-apps | 2.2.0 | MIT | https://github.com/modelcontextprotocol/ext-apps |
 | @opentelemetry/api | 1.9.1 | Apache-2.0 | https://github.com/open-telemetry/opentelemetry-js |
-| @radix-ui/react-arrow | 1.1.20 | MIT | https://github.com/radix-ui/primitives |
-| @radix-ui/react-collection | 1.2.3 | MIT | https://github.com/radix-ui/primitives |
+| @radix-ui/react-arrow | 1.1.23 | MIT | https://github.com/radix-ui/primitives |
+| @radix-ui/react-collection | 1.2.6 | MIT | https://github.com/radix-ui/primitives |
 | @radix-ui/react-compose-refs | 1.1.7 | MIT | https://github.com/radix-ui/primitives |
 | @radix-ui/react-context | 1.3.2 | MIT | https://github.com/radix-ui/primitives |
 | @radix-ui/react-direction | 1.2.2 | MIT | https://github.com/radix-ui/primitives |
-| @radix-ui/react-dismissable-layer | 1.2.4 | MIT | https://github.com/radix-ui/primitives |
-| @radix-ui/react-dropdown-menu | 2.2.4 | MIT | https://github.com/radix-ui/primitives |
-| @radix-ui/react-focus-guards | 1.2.2 | MIT | https://github.com/radix-ui/primitives |
-| @radix-ui/react-focus-scope | 1.3.4 | MIT | https://github.com/radix-ui/primitives |
-| @radix-ui/react-id | 1.1.6 | MIT | https://github.com/radix-ui/primitives |
-| @radix-ui/react-menu | 2.2.4 | MIT | https://github.com/radix-ui/primitives |
-| @radix-ui/react-popover | 1.3.4 | MIT | https://github.com/radix-ui/primitives |
-| @radix-ui/react-popper | 1.4.3 | MIT | https://github.com/radix-ui/primitives |
-| @radix-ui/react-portal | 1.2.3 | MIT | https://github.com/radix-ui/primitives |
-| @radix-ui/react-presence | 1.1.13 | MIT | https://github.com/radix-ui/primitives |
-| @radix-ui/react-primitive | 2.2.3 | MIT | https://github.com/radix-ui/primitives |
-| @radix-ui/react-roving-focus | 1.2.4 | MIT | https://github.com/radix-ui/primitives |
-| @radix-ui/react-slot | 1.5.3 | MIT | https://github.com/radix-ui/primitives |
-| @radix-ui/react-tooltip | 1.4.4 | MIT | https://github.com/radix-ui/primitives |
-| @radix-ui/react-use-callback-ref | 1.1.7 | MIT | https://github.com/radix-ui/primitives |
-| @radix-ui/react-use-controllable-state | 1.3.3 | MIT | https://github.com/radix-ui/primitives |
-| @radix-ui/react-use-effect-event | 0.0.7 | MIT | https://github.com/radix-ui/primitives |
+| @radix-ui/react-dismissable-layer | 1.3.1 | MIT | https://github.com/radix-ui/primitives |
+| @radix-ui/react-dropdown-menu | 2.3.3 | MIT | https://github.com/radix-ui/primitives |
+| @radix-ui/react-focus-guards | 1.2.4 | MIT | https://github.com/radix-ui/primitives |
+| @radix-ui/react-focus-scope | 1.4.1 | MIT | https://github.com/radix-ui/primitives |
+| @radix-ui/react-id | 1.1.9 | MIT | https://github.com/radix-ui/primitives |
+| @radix-ui/react-menu | 2.3.3 | MIT | https://github.com/radix-ui/primitives |
+| @radix-ui/react-popover | 1.5.1 | MIT | https://github.com/radix-ui/primitives |
+| @radix-ui/react-popper | 1.5.3 | MIT | https://github.com/radix-ui/primitives |
+| @radix-ui/react-portal | 1.3.3 | MIT | https://github.com/radix-ui/primitives |
+| @radix-ui/react-presence | 1.1.17 | MIT | https://github.com/radix-ui/primitives |
+| @radix-ui/react-primitive | 2.2.6 | MIT | https://github.com/radix-ui/primitives |
+| @radix-ui/react-roving-focus | 1.3.1 | MIT | https://github.com/radix-ui/primitives |
+| @radix-ui/react-slot | 1.5.6 | MIT | https://github.com/radix-ui/primitives |
+| @radix-ui/react-tooltip | 1.5.3 | MIT | https://github.com/radix-ui/primitives |
+| @radix-ui/react-use-callback-ref | 1.1.9 | MIT | https://github.com/radix-ui/primitives |
+| @radix-ui/react-use-controllable-state | 1.3.6 | MIT | https://github.com/radix-ui/primitives |
+| @radix-ui/react-use-effect-event | 0.0.9 | MIT | https://github.com/radix-ui/primitives |
 | @radix-ui/react-use-is-hydrated | 0.1.5 | MIT | https://github.com/radix-ui/primitives |
-| @radix-ui/react-use-layout-effect | 1.1.6 | MIT | https://github.com/radix-ui/primitives |
-| @radix-ui/react-use-size | 1.1.7 | MIT | https://github.com/radix-ui/primitives |
-| @radix-ui/react-visually-hidden | 1.2.16 | MIT | https://github.com/radix-ui/primitives |
-| @radix-ui/utils | 0.0.5 | MIT | https://github.com/radix-ui/primitives |
+| @radix-ui/react-use-layout-effect | 1.1.8 | MIT | https://github.com/radix-ui/primitives |
+| @radix-ui/react-use-size | 1.1.10 | MIT | https://github.com/radix-ui/primitives |
+| @radix-ui/react-visually-hidden | 1.2.19 | MIT | https://github.com/radix-ui/primitives |
+| @radix-ui/utils | 0.0.8 | MIT | https://github.com/radix-ui/primitives |
 | @standard-schema/spec | 1.1.0 | MIT | https://github.com/standard-schema/standard-schema |
-| @tanstack/query-core | 5.108.7 | MIT | https://github.com/TanStack/query |
-| @tanstack/react-query | 5.108.7 | MIT | https://github.com/TanStack/query |
+| @tanstack/query-core | 5.109.0 | MIT | https://github.com/TanStack/query |
+| @tanstack/react-query | 5.109.0 | MIT | https://github.com/TanStack/query |
 | class-variance-authority | 0.7.1 | Apache-2.0 | https://github.com/joe-bell/cva |
 | clsx | 2.1.1 | MIT | https://github.com/lukeed/clsx |
 | cookie | 1.1.1 | MIT | https://github.com/jshttp/cookie |
 | cross-spawn | 7.1.2 | MIT | https://github.com/moxystudio/node-cross-spawn |
 | detect-node-es | 1.1.0 | MIT | https://github.com/thekashey/detect-node |
 | eventsource | 3.0.7 | MIT | https://github.com/EventSource/eventsource |
-| eventsource-parser | 3.1.1 | MIT | https://github.com/rexxars/eventsource-parser |
+| eventsource-parser | 3.1.2 | MIT | https://github.com/rexxars/eventsource-parser |
 | get-nonce | 1.0.1 | MIT | https://github.com/theKashey/get-nonce |
 | isexe | 2.0.0 | ISC | https://github.com/isaacs/isexe |
 | jose | 6.3.1 | MIT | https://github.com/panva/jose |
-| lucide-react | 1.90.0 | ISC | https://github.com/lucide-icons/lucide |
-| marked | 18.4.1 | MIT | https://github.com/markedjs/marked |
+| lucide-react | 1.96.0 | ISC | https://github.com/lucide-icons/lucide |
+| marked | 18.4.4 | MIT | https://github.com/markedjs/marked |
 | openapi-fetch | 0.17.0 | MIT | https://github.com/openapi-ts/openapi-typescript |
 | openapi-typescript-helpers | 0.1.0 | MIT | https://github.com/openapi-ts/openapi-typescript |
 | path-key | 3.1.1 | MIT | https://github.com/sindresorhus/path-key |
@@ -214,8 +214,8 @@ because the lockfile marks them as production dependencies.
 | react-dom | 19.3.1 | MIT | https://github.com/react/react |
 | react-remove-scroll | 2.7.2 | MIT | https://github.com/theKashey/react-remove-scroll |
 | react-remove-scroll-bar | 2.3.9 | MIT | https://github.com/theKashey/react-remove-scroll-bar |
-| react-router | 7.18.7 | MIT | https://github.com/remix-run/react-router |
-| react-router-dom | 7.18.7 | MIT | https://github.com/remix-run/react-router |
+| react-router | 7.18.8 | MIT | https://github.com/remix-run/react-router |
+| react-router-dom | 7.18.8 | MIT | https://github.com/remix-run/react-router |
 | react-style-singleton | 2.2.3 | MIT | https://github.com/theKashey/react-style-singleton |
 | scheduler | 0.28.0 | MIT | https://github.com/react/react |
 | set-cookie-parser | 2.7.3 | MIT | https://github.com/nfriedly/set-cookie-parser |
@@ -237,12 +237,12 @@ Client-side code emitted into the static docs site (`docs/dist`). The rest of
 
 | Package | Version | Licence | Source |
 | --- | --- | --- | --- |
-| @astrojs/starlight | 0.43.3 | MIT | https://github.com/withastro/starlight |
+| @astrojs/starlight | 0.43.4 | MIT | https://github.com/withastro/starlight |
 | @expressive-code/core | 0.44.4 | MIT | https://github.com/expressive-code/expressive-code |
 | @expressive-code/plugin-frames | 0.44.4 | MIT | https://github.com/expressive-code/expressive-code |
 | @expressive-code/plugin-text-markers | 0.44.4 | MIT | https://github.com/expressive-code/expressive-code |
 | @pagefind/default-ui | 1.6.0 | MIT | https://github.com/Pagefind/pagefind |
-| astro | 7.5.1 | MIT | https://github.com/withastro/astro |
+| astro | 7.5.3 | MIT | https://github.com/withastro/astro |
 | astro-expressive-code | 0.44.4 | MIT | https://github.com/expressive-code/expressive-code |
 | pagefind | 1.6.0 | MIT | https://github.com/Pagefind/pagefind |
 
@@ -280,11 +280,11 @@ descriptions are not Plaid's: Purser wrote its own, for its classifier.
 ## Licence and notice texts
 
 These packages publish no licence file in the artifact Purser installs:
-@pagefind/default-ui 1.6.0, fastmcp-slim 4.2.9. Their licence is the one in the
+@pagefind/default-ui 1.6.0, fastmcp-slim 4.2.11. Their licence is the one in the
 tables above; the full text with its copyright lines is in the upstream source
 repository linked there.
 
-### @astrojs/starlight 0.43.3 (LICENSE)
+### @astrojs/starlight 0.43.4 (LICENSE)
 
 ```text
 MIT License
@@ -338,9 +338,9 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### @floating-ui/core 1.8.0 (LICENSE)
+### @floating-ui/core 1.8.1 (LICENSE)
 
-Also: @floating-ui/dom 1.8.0 (LICENSE); @floating-ui/react-dom 2.1.9 (LICENSE); @floating-ui/utils 0.2.12 (LICENSE).
+Also: @floating-ui/dom 1.8.1 (LICENSE); @floating-ui/react-dom 2.1.10 (LICENSE); @floating-ui/utils 0.2.13 (LICENSE).
 
 ```text
 MIT License
@@ -365,7 +365,7 @@ IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
-### @fontsource-variable/inter 5.3.1 (LICENSE)
+### @fontsource-variable/inter 5.3.2 (LICENSE)
 
 ```text
 Copyright 2016 The Inter Project Authors (https://github.com/rsms/inter) Inter-Italic[opsz,wght].ttf: Copyright 2016 The Inter Project Authors (https://github.com/rsms/inter)
@@ -463,9 +463,9 @@ FROM, OUT OF THE USE OR INABILITY TO USE THE FONT SOFTWARE OR FROM
 OTHER DEALINGS IN THE FONT SOFTWARE.
 ```
 
-### @modelcontextprotocol/client 2.5.0 (LICENSE)
+### @modelcontextprotocol/client 2.6.0 (LICENSE)
 
-Also: @modelcontextprotocol/core 2.5.0 (LICENSE); @modelcontextprotocol/ext-apps 2.0.4 (LICENSE).
+Also: @modelcontextprotocol/core 2.6.0 (LICENSE); @modelcontextprotocol/ext-apps 2.2.0 (LICENSE).
 
 ```text
 The MCP project is undergoing a licensing transition from the MIT License to the Apache License, Version 2.0 ("Apache-2.0"). All new code and specification contributions to the project are licensed under Apache-2.0. Documentation contributions (excluding specifications) are licensed under CC-BY-4.0.
@@ -686,9 +686,9 @@ CC-BY-4.0. See https://creativecommons.org/licenses/by/4.0/legalcode for
 the full license text.
 ```
 
-### @radix-ui/react-arrow 1.1.20 (LICENSE)
+### @radix-ui/react-arrow 1.1.23 (LICENSE)
 
-Also: @radix-ui/react-collection 1.2.3 (LICENSE); @radix-ui/react-compose-refs 1.1.7 (LICENSE); @radix-ui/react-context 1.3.2 (LICENSE); @radix-ui/react-direction 1.2.2 (LICENSE); @radix-ui/react-dismissable-layer 1.2.4 (LICENSE); @radix-ui/react-dropdown-menu 2.2.4 (LICENSE); @radix-ui/react-focus-guards 1.2.2 (LICENSE); @radix-ui/react-focus-scope 1.3.4 (LICENSE); @radix-ui/react-id 1.1.6 (LICENSE); @radix-ui/react-menu 2.2.4 (LICENSE); @radix-ui/react-popover 1.3.4 (LICENSE); @radix-ui/react-popper 1.4.3 (LICENSE); @radix-ui/react-portal 1.2.3 (LICENSE); @radix-ui/react-presence 1.1.13 (LICENSE); @radix-ui/react-primitive 2.2.3 (LICENSE); @radix-ui/react-roving-focus 1.2.4 (LICENSE); @radix-ui/react-slot 1.5.3 (LICENSE); @radix-ui/react-tooltip 1.4.4 (LICENSE); @radix-ui/react-use-callback-ref 1.1.7 (LICENSE); @radix-ui/react-use-controllable-state 1.3.3 (LICENSE); @radix-ui/react-use-effect-event 0.0.7 (LICENSE); @radix-ui/react-use-is-hydrated 0.1.5 (LICENSE); @radix-ui/react-use-layout-effect 1.1.6 (LICENSE); @radix-ui/react-use-size 1.1.7 (LICENSE); @radix-ui/react-visually-hidden 1.2.16 (LICENSE); @radix-ui/utils 0.0.5 (LICENSE).
+Also: @radix-ui/react-collection 1.2.6 (LICENSE); @radix-ui/react-compose-refs 1.1.7 (LICENSE); @radix-ui/react-context 1.3.2 (LICENSE); @radix-ui/react-direction 1.2.2 (LICENSE); @radix-ui/react-dismissable-layer 1.3.1 (LICENSE); @radix-ui/react-dropdown-menu 2.3.3 (LICENSE); @radix-ui/react-focus-guards 1.2.4 (LICENSE); @radix-ui/react-focus-scope 1.4.1 (LICENSE); @radix-ui/react-id 1.1.9 (LICENSE); @radix-ui/react-menu 2.3.3 (LICENSE); @radix-ui/react-popover 1.5.1 (LICENSE); @radix-ui/react-popper 1.5.3 (LICENSE); @radix-ui/react-portal 1.3.3 (LICENSE); @radix-ui/react-presence 1.1.17 (LICENSE); @radix-ui/react-primitive 2.2.6 (LICENSE); @radix-ui/react-roving-focus 1.3.1 (LICENSE); @radix-ui/react-slot 1.5.6 (LICENSE); @radix-ui/react-tooltip 1.5.3 (LICENSE); @radix-ui/react-use-callback-ref 1.1.9 (LICENSE); @radix-ui/react-use-controllable-state 1.3.6 (LICENSE); @radix-ui/react-use-effect-event 0.0.9 (LICENSE); @radix-ui/react-use-is-hydrated 0.1.5 (LICENSE); @radix-ui/react-use-layout-effect 1.1.8 (LICENSE); @radix-ui/react-use-size 1.1.10 (LICENSE); @radix-ui/react-visually-hidden 1.2.19 (LICENSE); @radix-ui/utils 0.0.8 (LICENSE).
 
 ```text
 MIT License
@@ -740,9 +740,9 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### @tanstack/query-core 5.108.7 (LICENSE)
+### @tanstack/query-core 5.109.0 (LICENSE)
 
-Also: @tanstack/react-query 5.108.7 (LICENSE).
+Also: @tanstack/react-query 5.109.0 (LICENSE).
 
 ```text
 MIT License
@@ -768,9 +768,9 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### aiofile 3.12.3 (LICENCE)
+### aiofile 3.14.0 (LICENCE)
 
-Also: aiofile 3.12.3 (LICENCE.md).
+Also: aiofile 3.14.0 (LICENCE.md).
 
 ```text
 Apache License
@@ -1019,7 +1019,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ```
 
-### annotated-types 0.8.0 (LICENSE)
+### annotated-types 0.9.0 (LICENSE)
 
 ```text
 The MIT License (MIT)
@@ -1070,7 +1070,7 @@ IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
-### apscheduler 3.11.3 (LICENSE.txt)
+### apscheduler 3.11.4 (LICENSE.txt)
 
 ```text
 This is the MIT license: http://www.opensource.org/licenses/mit-license.php
@@ -1146,7 +1146,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### astro 7.5.1 (LICENSE)
+### astro 7.5.3 (LICENSE)
 
 ```text
 MIT License
@@ -1287,7 +1287,7 @@ IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
-### caio 0.12.10 (COPYING)
+### caio 1.0.1 (COPYING)
 
 ```text
                                  Apache License
@@ -2088,7 +2088,7 @@ ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-### cyclopts 5.7.5 (LICENSE)
+### cyclopts 5.10.0 (LICENSE)
 
 ```text
                                  Apache License
@@ -2445,7 +2445,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
 WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
-### eventsource-parser 3.1.1 (LICENSE)
+### eventsource-parser 3.1.2 (LICENSE)
 
 ```text
 MIT License
@@ -2549,7 +2549,7 @@ agrees to be bound by the terms and conditions of this License
 Agreement.
 ```
 
-### fastapi 0.168.0 (LICENSE)
+### fastapi 0.169.1 (LICENSE)
 
 ```text
 The MIT License (MIT)
@@ -2575,9 +2575,9 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ```
 
-### fastmcp 4.2.9 (LICENSE)
+### fastmcp 4.2.11 (LICENSE)
 
-Also: jsonschema-path 0.5.0 (LICENSE); opentelemetry-api 1.46.1 (LICENSE); pathable 0.6.0 (LICENSE); python-multipart 0.0.34 (LICENSE.txt); tzdata 2026.6 (LICENSE_APACHE); @opentelemetry/api 1.9.1 (LICENSE).
+Also: jsonschema-path 0.5.0 (LICENSE); opentelemetry-api 1.46.2 (LICENSE); pathable 0.6.0 (LICENSE); python-multipart 0.0.37 (LICENSE.txt); tzdata 2026.6 (LICENSE_APACHE); @opentelemetry/api 1.9.1 (LICENSE).
 
 ```text
                                  Apache License
@@ -2809,7 +2809,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### griffelib 2.4.1 (LICENSE)
+### griffelib 2.5.0 (LICENSE)
 
 ```text
 ISC License
@@ -2888,7 +2888,7 @@ OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-### httpcore2 2.18.1 (LICENSE.md)
+### httpcore2 2.18.2 (LICENSE.md)
 
 ```text
 Copyright © 2026 to present Pydantic Services Inc. and individual contributors.
@@ -3015,7 +3015,7 @@ Redistribution and use in source and binary forms, with or without modification,
 THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-### httpx2 2.18.1 (LICENSE.md)
+### httpx2 2.18.2 (LICENSE.md)
 
 ```text
 Copyright © 2026 to present Pydantic Services Inc. and individual contributors.
@@ -3226,7 +3226,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ```
 
-### lucide-react 1.90.0 (LICENSE)
+### lucide-react 1.96.0 (LICENSE)
 
 ```text
 ISC License
@@ -3298,7 +3298,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### markdown-it-py 4.3.0 (LICENSE)
+### markdown-it-py 4.4.0 (LICENSE)
 
 ```text
 MIT License
@@ -3324,7 +3324,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### markdown-it-py 4.3.0 (LICENSE.markdown-it)
+### markdown-it-py 4.4.0 (LICENSE.markdown-it)
 
 ```text
 Copyright (c) 2014 Vitaly Puzrin, Alex Kocharin.
@@ -3351,7 +3351,7 @@ FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
 OTHER DEALINGS IN THE SOFTWARE.
 ```
 
-### marked 18.4.1 (LICENSE)
+### marked 18.4.4 (LICENSE)
 
 ```text
 # License information
@@ -3433,9 +3433,9 @@ NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-### mcp 2.3.0 (LICENSE)
+### mcp 2.4.1 (LICENSE)
 
-Also: mcp-types 2.3.0 (LICENSE).
+Also: mcp-types 2.4.1 (LICENSE).
 
 ```text
 MIT License
@@ -3886,7 +3886,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### platformdirs 4.14.10 (LICENSE)
+### platformdirs 4.16.0 (LICENSE)
 
 ```text
 MIT License
@@ -3912,9 +3912,9 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### psycopg 3.3.10 (LICENSE.txt)
+### psycopg 3.3.11 (LICENSE.txt)
 
-Also: psycopg-binary 3.3.10 (LICENSE.txt).
+Also: psycopg-binary 3.3.11 (LICENSE.txt).
 
 ```text
                    GNU LESSER GENERAL PUBLIC LICENSE
@@ -4400,7 +4400,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### pygments 2.21.0 (AUTHORS)
+### pygments 2.21.1 (AUTHORS)
 
 ```text
 Pygments is written and maintained by Georg Brandl <georg@python.org>.
@@ -4701,7 +4701,7 @@ Other contributors, listed alphabetically, are:
 Many thanks for all contributions!
 ```
 
-### pygments 2.21.0 (LICENSE)
+### pygments 2.21.1 (LICENSE)
 
 ```text
 Copyright (c) 2006-2022 by the respective authors (see AUTHORS file).
@@ -5069,7 +5069,7 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 The above BSD License Applies to all code, even that also covered by Apache 2.0.
 ```
 
-### python-dotenv 1.2.4 (LICENSE)
+### python-dotenv 1.2.5 (LICENSE)
 
 ```text
 Copyright (c) 2014, Saurabh Kumar (python-dotenv), 2013, Ted Tieken (django-dotenv-rw), 2013, Jacob Kaplan-Moss (django-dotenv)
@@ -5101,7 +5101,7 @@ NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-### pyyaml 6.0.4 (LICENSE)
+### pyyaml 6.0.5 (LICENSE)
 
 ```text
 Copyright (c) 2017-2021 Ingy döt Net
@@ -5208,9 +5208,9 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### react-router 7.18.7 (LICENSE.md)
+### react-router 7.18.8 (LICENSE.md)
 
-Also: react-router-dom 7.18.7 (LICENSE.md).
+Also: react-router-dom 7.18.8 (LICENSE.md).
 
 ```text
 MIT License
@@ -5510,7 +5510,7 @@ the installed wheel, and is entirely absent from this vendored copy.
 ================================================================================
 ```
 
-### rpds-py 2026.9.1 (LICENSE)
+### rpds-py 2026.12.2 (LICENSE)
 
 ```text
 Copyright (c) 2023 Julian Berman
@@ -5683,7 +5683,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### sse-starlette 3.7.1 (AUTHORS)
+### sse-starlette 3.8.0 (AUTHORS)
 
 ```text
 sysid <sysid@gmx.de>
@@ -5698,7 +5698,7 @@ issmirnov <smirnov_i@tass.ru>
 Cyprien <courtot.c@gmail.com>
 ```
 
-### sse-starlette 3.7.1 (LICENSE)
+### sse-starlette 3.8.0 (LICENSE)
 
 ```text
 Copyright © 2020, [sysid](https://sysid.github.io/).
@@ -5730,7 +5730,7 @@ OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-### starlette 1.10.0 (LICENSE.md)
+### starlette 1.11.2 (LICENSE.md)
 
 ```text
 Copyright © 2018, [Encode OSS Ltd](https://www.encode.io/).
@@ -5890,7 +5890,7 @@ OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR
 PERFORMANCE OF THIS SOFTWARE.
 ```
 
-### typer 0.29.3 (LICENSE)
+### typer 0.30.1 (LICENSE)
 
 ```text
 The MIT License (MIT)
@@ -6271,7 +6271,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### uncalled-for 0.6.4 (LICENSE)
+### uncalled-for 0.7.0 (LICENSE)
 
 ```text
 # Released under MIT License
@@ -6312,7 +6312,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### uvicorn 0.56.0 (LICENSE.md)
+### uvicorn 0.58.0 (LICENSE.md)
 
 ```text
 Copyright © 2017-present, [Encode OSS Ltd](https://www.encode.io/).

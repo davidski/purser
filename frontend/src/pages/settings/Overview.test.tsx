@@ -265,6 +265,16 @@ describe("Settings overview (#827)", () => {
     await waitFor(() => expect(row("Connections")).toHaveTextContent(words));
   });
 
+  it("counts the disabled users beside the rest", async () => {
+    mockApi({
+      ...MEMBER_ROUTES,
+      ...ADMIN_ROUTES,
+      "GET /users": ok([user("u-1"), user("u-2"), { ...user("u-3"), disabled_at: "2026-12-27T15:00:00Z" }]),
+    });
+    renderAs(["read", "write", "admin"]);
+    await waitFor(() => expect(row("Users")).toHaveTextContent("3 users · 1 disabled"));
+  });
+
   it("counts stale prices and unused tokens", async () => {
     mockApi({
       ...MEMBER_ROUTES,

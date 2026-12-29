@@ -1038,7 +1038,7 @@ def _absorb_row(
         if (first and not _entry_receipt_fits(session, transfer, row, account_id)) or (
             not first and amount != current
         ):
-            raise ledger_service.RowChanged("the bank row no longer fits the waiting side")
+            raise ledger_service.RowChanged("the bank transaction no longer fits the waiting side")
         if amount != current:
             _assert_accounts_open(session, {p.account_id for p in transfer.postings})
             resized = own
@@ -1089,7 +1089,7 @@ def _absorb_row(
     row.status = "void"
     row.superseded_by = transfer.id
     session.flush()
-    from purser import memos
+    from purser import clearing, memos
 
     memos.carry(
         session,
@@ -1098,6 +1098,7 @@ def _absorb_row(
         token_id=actor_token_id,
         reason={"transfer_id": str(transfer.stable_id)},
     )
+    clearing.carry_marks(session, source=row, survivor=transfer, token_id=actor_token_id)
     # Absorb removes a countable row; the transfer's pending->posted flip is
     # membership-neutral (decision 38).
     balances.mark_dirty(session, row.date)
@@ -1285,11 +1286,9 @@ def plan_auto_links(
     # except a posted one in a pair an active transfer rule covers
     # (``ruled``): the rule is the person's decision.
     hand = matching.hand_rows(session, everyone)
-    linkable = {
-        r.id
-        for r in everyone
-        if r.status == "posted" and r.id not in hand and matching.automatic_head(r)
-    }
+    linkable = matching.automatic_heads(
+        session, [r for r in everyone if r.status == "posted" and r.id not in hand]
+    )
     ruled = {r.id for r in everyone if r.status == "posted" and r.id in hand}
     answers = _account_answers(
         session,
@@ -2080,7 +2079,7 @@ def join_waiting_side(
     transfer, row = (a, b) if is_transfer_shaped(a) else (b, a)
     real = matching._real_leg(row)
     if real is None or is_transfer_shaped(row):
-        raise LedgerError("a transfer joins one bank row with a single real-account leg")
+        raise LedgerError("a transfer joins one bank transaction with a single real-account leg")
     amount = Decimal(real.amount)
     pool, holds = matching.transfer_pool(session, only=[row.id])
     hand = matching.hand_rows(session, [row])
@@ -2285,6 +2284,7 @@ def candidate_pairs(
     extra: "list[Transaction] | None" = None,
     automatic: bool = False,
     amounts: Collection[Decimal] | None = None,
+    band: bool = True,
 ) -> list[tuple[core_matching.TransferCandidate, Transaction, Transaction]]:
     """Every transfer candidate over the whole history, as ``(pair,
     outgoing, incoming)``, in stages each over what the stages before left
@@ -2309,8 +2309,9 @@ def candidate_pairs(
     category (#798); ``automatic`` (an automatic caller's own reading, the
     split-entry step) leaves out a row a person or an agent categorized, as
     the auto-link plan does, and the later stages, which only a person or an
-    agent decides. ``amounts`` (absolute values) narrows the pool to the
-    rows of those amounts, either sign, and yields exactly the whole
+    agent decides. ``band=False`` leaves out the recommendation band alone,
+    which gives a row one partner of several. ``amounts`` (absolute values)
+    narrows the pool to the rows of those amounts, either sign, and yields exactly the whole
     history's pairs of those amounts (#1431): the stages pair only exactly
     opposite amounts and a waiting side takes only its own amount, so one
     amount's pairs never depend on another's rows; an estimated entry's
@@ -2421,12 +2422,15 @@ def candidate_pairs(
             sides.fits(unheld(), above=days, reach=rule_reach),
             core_matching.EveryFit(declared) if declared is not None else None,
         )
-        take(
-            sides.fits(
-                unheld(), above=days, reach=lambda row, leg: core_matching.TRANSFER_RECOMMEND_DAYS
-            ),
-            core_matching.TRANSFER_RECOMMEND_DAYS,
-        )
+        if band:
+            take(
+                sides.fits(
+                    unheld(),
+                    above=days,
+                    reach=lambda row, leg: core_matching.TRANSFER_RECOMMEND_DAYS,
+                ),
+                core_matching.TRANSFER_RECOMMEND_DAYS,
+            )
 
     # In the bank row's pool order: the outgoing row's, or for a join whose
     # outgoing side is the transfer, its row's; then each row's candidates
@@ -2521,7 +2525,7 @@ def save_candidates(
 _FILING_SOURCES = (*hand_entries.PERSON_SOURCES, "rule")
 
 
-def _filed(session: Session, row: Transaction) -> bool:
+def filed(session: Session, row: Transaction) -> bool:
     """A rule, a person or an agent gave ``row`` a category (decision 401).
     The Uncategorized check only spares the audit read: an uncategorized row
     has no recorded source either."""
@@ -2673,8 +2677,8 @@ def sync_candidate_suggestions(
             live.add(fingerprint)
             continue
         if (
-            _filed(session, outgoing)
-            and _filed(session, incoming)
+            filed(session, outgoing)
+            and filed(session, incoming)
             and not signals.vouch(outgoing, incoming)
         ):
             continue  # not live: an open card for the pair is withdrawn (decision 401)
@@ -2848,7 +2852,9 @@ def entered_bank_offsets(
     """Bank evidence less ledger postings for each entered transfer's side.
 
     The bank reads its own receipt date. The register reads the transfer's
-    transaction date and includes any side still waiting for a receipt.
+    transaction date and includes any side still waiting for a receipt. A
+    side a person marked cleared is in the bank's balance on the transfer's
+    date.
     """
     from purser import clearing
 
@@ -2870,7 +2876,11 @@ def entered_bank_offsets(
         .all()
     )
     entered = [row for row in rows if is_transfer_shaped(row)]
-    marks = clearing.bank_marks(session, entered)
+    dates = {row.id: row.date for row in entered}
+    marks = {
+        side: clearing.ClearingMark("cleared", dates[side[0]], marked=True)
+        for side in clearing.marked_sides(session, dates)
+    } | clearing.bank_marks(session, entered)
     posted = included = Decimal(0)
     for row in entered:
         amount = next(p.amount for p in row.postings if p.account_id == account_id)
@@ -3060,13 +3070,13 @@ def set_amount_in_place(
     shape = transfer_shape(tx)
     if shape is core.TransferShape.SPLIT:
         raise LedgerError(
-            "a split loan payment's amounts are its bank rows; unlink it and confirm again"
+            "a split loan payment's amounts are its bank transactions; unlink it and confirm again"
         )
     if shape is not core.TransferShape.PLAIN:
         raise LedgerError("only a transfer's two legs can be edited this way")
     if has_linked_originals(session, tx.id):
         raise LedgerError(
-            "this transfer carries linked bank rows; unlink it first to change its amount"
+            "this transfer carries linked bank transactions; unlink it first to change its amount"
         )
     leg = _perspective_leg(session, tx, account_ref)
     other = next(p for p in tx.postings if p is not leg)
@@ -3091,7 +3101,7 @@ def posted_edit_refusal(session: Session, tx: Transaction) -> str:
     converted to a transfer is converted back."""
     if has_linked_originals(session, tx.id):
         return (
-            "a posted transfer is corrected by unlinking it: its bank rows come back "
+            "a posted transfer is corrected by unlinking it: its bank transactions come back "
             "as separate transactions to correct and link again"
         )
     if tx.id in hand_made_unbacked(session, [tx]):
@@ -3635,7 +3645,7 @@ def convert_to_transfer(
             pairs=pairs,
         )
         if counterpart.chosen is not None:
-            _require_commit(token, "merging a transfer pair")
+            _require_commit(token, "linking a transfer pair")
             outgoing, incoming = (
                 (tx, counterpart.chosen) if amount < 0 else (counterpart.chosen, tx)
             )
@@ -3659,7 +3669,7 @@ def convert_to_transfer(
             )
 
     if auto_pairing and synced_account(target):
-        raise MachineAnswerRefused(f"{target.path} has a bank feed: wait for its bank row")
+        raise MachineAnswerRefused(f"{target.path} has a bank feed: wait for its bank transaction")
 
     if tx.status == core.Status.POSTED:
         _require_commit(token, "converting a posted transaction")
@@ -3818,7 +3828,7 @@ def _repoint_transfer(
     the other. Linked originals must be unlinked first — re-pointing would
     orphan the far side's import backing."""
     if has_linked_originals(session, tx.id):
-        raise LedgerError("unlink this transfer first — it carries linked bank rows")
+        raise LedgerError("unlink this transfer first — it carries linked bank transactions")
     if target_account.id in {p.account_id for p in tx.postings}:
         raise LedgerError("that account is already a side of this transfer")
     raise LedgerError(
@@ -3838,7 +3848,7 @@ def convert_to_category(
     """A plain category on a transfer-shaped row converts it back to a flat
     transaction. ``keep_account_ref`` names the side that keeps the row."""
     if has_linked_originals(session, tx.id):
-        raise LedgerError("unlink this transfer first — it carries linked bank rows")
+        raise LedgerError("unlink this transfer first — it carries linked bank transactions")
     if not is_transfer_shaped(tx):
         # Unreachable through the confirm path (a split always carries its
         # bank rows), kept so no caller can flatten one and drop a bank leg.
@@ -3966,9 +3976,11 @@ def resurrect_original(
         token=token,
         source_fetch_id=child.source_fetch_id,
         entry_terms=child.entry_terms,
-        # An occurrence comes back as the one it was (#1604).
+        # An occurrence comes back as the one it was (#1604), edited if it
+        # was edited (#1664).
         schedule_id=child.schedule_id,
         occurrence_date=child.occurrence_date,
+        schedule_pinned_at=child.schedule_pinned_at,
         content_hash=moved_hash,
         stable_id=child.stable_id,
     )
@@ -4104,8 +4116,17 @@ def unlink_transfer(
         payload=payload,
         dedup_key=payload.get("pair_key"),
     )
-    from purser import memos
+    from purser import clearing, memos
 
+    # So does what was marked cleared on a side, before the link or since.
+    for clone, _ in resurrected:
+        clearing.part_marks(
+            session,
+            survivor=tx,
+            part=clone,
+            token_id=token.id if token else None,
+            dissolved=transfer_voided,
+        )
     # A memo the link carried over from a side goes back with the side (#1487).
     memos.give_back(
         session,

@@ -12,7 +12,7 @@ only, report and give the links.
 Call `whats_new(since_cursor=<the cursor from your last review>)`; a first call
 without a cursor looks back 7 days. Keep the `cursor` it returns for next
 time. Narrate in your own words, most important first: projected shortfalls and credit-limit breaches,
-bank feed problems (a login to renew at the bank), a bank that re-sent rows
+bank feed problems (a login to renew at the bank), a bank that re-sent transactions
 with the opposite sign (`sign_changes`) or a balance adjustment that looks
 like rows with the wrong sign (`suspect_true_ups`), budget overages, bills
 confirmed with a difference, price changes, then the rest in a sentence. Every
@@ -58,7 +58,7 @@ a messaging app, one message per item):
    payee, a description or an amount.
 3. When the user picks one, call the action's `tool` with its `arguments`
    unchanged, after adding a value for every name in `needs`: a category path
-   (from `describe`) for "Set category", the bank row's id as `posted_id` for
+   (from `describe`) for "Set category", the bank transaction's id as `posted_id` for
    "Find payment", the `amount` and `date` actually paid for "Mark paid", the
    new `date` for "Change expected date".
 4. Offer the item's `url` as "Open in Purser" for anything without a button:
@@ -77,7 +77,7 @@ Problems:
   past their date with nothing recorded for them yet. The first action
   follows the account. With a bank feed it is "Find payment" ("Find
   deposit", "Find transfer"): `payment_candidates(transaction_id)` lists the
-  bank rows that could have paid it, best first; when the right one is not
+  bank transactions that could have paid it, best first; when the right one is not
   there, call it again with `days` = the answer's `wider_days`. Show the
   user the row's payee, date and amount beside the bill's, and on their say
   call `match(expected_id, posted_id)`: it matches the bill however late the
@@ -92,9 +92,10 @@ Problems:
   what happened to it: tell the user and read the list again.
 - **Unmatched entries** (`unmatched_entries`): a purchase the user recorded
   after the fact, or a scheduled transaction entered on its due date, that
-  no bank row has matched, listed only 7 days past it (the household's
+  no bank transaction has matched, listed only 7 days past it (the household's
   entry match window, 5 days unless changed, plus 2). A transfer recorded
-  as pending is listed from the day after its date. For a purchase or a
+  as pending is listed from the day after its date. Entries on accounts with
+  no bank feed are never listed. For a purchase or a
   transfer nothing is owed; for a scheduled one, ask whether it was paid, paid from
   another account or came in at another amount. "Find transaction" works like "Find payment": a tip or a typo
   usually explains why the amounts differ. To correct the entry itself,
@@ -129,11 +130,11 @@ Problems:
 To decide:
 
 - **Confirm matches** (`payment_variations`) lists `match` cards.
-  Compare the scheduled payment with the bank row. Say which details differ.
-  When two schedules could fit the same bank rows, show both assignments
+  Compare the scheduled payment with the bank transaction. Say which details differ.
+  When two schedules could fit the same bank transactions, show both assignments
   together and ask which deposit or charge goes with each schedule. The user
   can compare and confirm the pair in Needs attention. Confirming accepts the
-  bank amount. Rejecting keeps those two rows from being paired again.
+  bank amount. Rejecting keeps those two from being paired again.
   When the same bill
   keeps varying a little and the user says "always accept it", that is the
   schedule's amount tolerance (the bills-and-card-statements skill), set
@@ -142,11 +143,11 @@ To decide:
   subscription, say) charged at a new amount: after confirming it,
   `update_schedule(schedule_id, amount=...)` sets the new price when the
   user says it changed.
-- **Possible transfers** (`possible_transfers`): two rows (bank rows, or one
+- **Possible transfers** (`possible_transfers`): two rows (bank transactions, or one
   the user entered by hand) that may be one movement between the user's
   accounts. Accepting confirms them as one
   transfer; rejecting means "not a transfer".
-- **Uncategorized transactions** (`uncategorized`): bank-sync rows with no
+- **Uncategorized transactions** (`uncategorized`): bank transactions with no
   category. `count` is all of them; `counted` is only those dated within the
   last `days` days (the look-back window, 90 unless the user changed it under
   Settings -> General), and only those add to `total`. Say both when they
@@ -173,13 +174,13 @@ To decide:
   applying it to history (Purser UI) makes payee memory read the old names
   together, but past rows keep their names, so a categorize rule for them
   needs the same `prefix` or `contains` predicate.
-- **Split entries to merge** (`split_entries`): one item per account whose
-  bank row equals several split lines counted before it came. Each of its
-  `combinations` is the evidence for one merge: the bank `row`, the
+- **Split entries to match** (`split_entries`): one item per account whose
+  bank transaction equals several split lines counted before it came. Each of its
+  `combinations` is the evidence for one match: the bank transaction (`row`), the
   `entries` dated within its window that sum exactly to it (`total`,
   `difference` 0) and whether they share a payee (`same_payee`). Show it
-  and merge only when the user agrees (the splits-and-paychecks skill);
-  Purser never merges one itself.
+  and match only when the user agrees (the splits-and-paychecks skill);
+  Purser never matches one itself.
 - A type whose key is a suggestion kind not listed here (a newer Purser):
   give its headlines and `url`s; it has no buttons.
 
@@ -229,7 +230,7 @@ Done for you:
 
 - **Confirmed automatically** (`confirmed_automatically`): scheduled
   transactions matched on their own in the last 7 days at another amount than
-  the scheduled one, with their `variance`, and bank rows matched on their own
+  the scheduled one, with their `variance`, and bank transactions matched on their own
   to a split's line. Nothing to decide and no buttons; mention a difference that
   looks wrong and give its `url` (sending it back to review is done in the
   Purser UI).
@@ -243,7 +244,7 @@ you what to change.
 
 ## A row that should not count
 
-Sometimes a bank row should not be in the ledger at all: the bank delivered
+Sometimes a bank transaction should not be in the ledger at all: the bank delivered
 one charge twice (a second copy a day later, or with a store number added),
 or it lists a row only for information, already counted in another row (a
 loan servicer itemizing the month's interest beside a payment that includes

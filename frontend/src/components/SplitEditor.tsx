@@ -124,14 +124,14 @@ function BackingCandidates({
   return (
     <fieldset className="mt-1 rounded-md border border-border p-2 text-xs">
       <legend className="px-1 text-muted-foreground">
-        Bank rows on this account that match this split entry (counted once)
+        Bank transactions on this account that match this split entry (counted once)
       </legend>
-      {candidates.isPending && <p role="status">Loading bank rows…</p>}
+      {candidates.isPending && <p role="status">Loading bank transactions…</p>}
       {candidates.error && <ErrorText>{candidates.error.message}</ErrorText>}
       {candidates.isSuccess && !rows.length && (
         <p className="text-muted-foreground">
-          No bank row on this account near the date. Until its row arrives, the line is a split
-          entry there, waiting for its bank row.
+          No bank transaction on this account near the date. Until one arrives, the line is a
+          split entry there, waiting for it.
         </p>
       )}
       <ul className="space-y-1">
@@ -164,10 +164,10 @@ function BackingCandidates({
  * Unmerge, which puts the entry back waiting); matched automatically when
  * its row arrived, with Detach, which brings the row back as it was and is
  * remembered; or kept, its row never coming (Unmerge takes that back). A
- * kept line that still lists bank rows was kept by the upgrade to merges
- * (decision 221): its rows were folded into the split before merges, so it
- * counts once and waits for nothing; a person's Keep has no rows. Shown
- * only while the line is as saved. */
+ * line that lists bank rows with no merge of them, or with a Keep, was
+ * matched before merges: its rows are folded into the split, so it counts
+ * once and waits for nothing; a person's Keep has no rows. Shown only while
+ * the line is as saved. */
 export function LineState({
   saved,
   account,
@@ -207,13 +207,13 @@ export function LineState({
     onError: (e: Error) => setError(e.message),
   });
   const count = saved.backing_ids?.length ?? 0;
-  const keptAtUpgrade = saved.merge_kind === "kept" && count > 0;
-  const unmergeHint = keptAtUpgrade
-    ? `Undo keep ${saved.merge_id}: the line goes back to how the upgrade found it, and Purser keeps or converts it again at its next start`
-    : `Undo merge ${saved.merge_id}: the split entry is back on ${pathName(account)}, waiting for its bank row`;
-  const unmergeConfirm = keptAtUpgrade
-    ? "Unmerge? The line goes back to how the upgrade found it; Purser keeps or converts it again at its next start."
-    : "Unmerge? The split entry is back on its account, waiting for its bank row.";
+  const beforeMerges = count > 0 && !auto && saved.merge_kind !== "feed_rows";
+  const unmergeHint = beforeMerges
+    ? `Undo Keep ${saved.merge_id}: only the note that the line was kept goes; it stays matched`
+    : `Undo match ${saved.merge_id}: the split entry is back on ${pathName(account)}, waiting for its bank transaction`;
+  const unmergeConfirm = beforeMerges
+    ? "Undo Keep? Only the note that this line was kept goes. Its bank transaction stays folded into this split, and the line stays matched."
+    : "Undo match? The split entry is back on its account, waiting for its bank transaction.";
   const unmergeButton = saved.merge_id && (
     <Hint text={unmergeHint}>
       <Button
@@ -224,16 +224,16 @@ export function LineState({
           if (window.confirm(unmergeConfirm)) unmerge.mutate();
         }}
       >
-        Unmerge
+        {beforeMerges || saved.merge_kind === "kept" ? "Undo Keep" : "Undo match"}
       </Button>
     </Hint>
   );
   return (
     <p role="status" className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-      {keptAtUpgrade ? (
+      {beforeMerges ? (
         <>
           <span>
-            Kept as it was at the upgrade: its bank {count === 1 ? "row is" : "rows are"} folded into this
+            Matched in an earlier version of Purser: its bank {count === 1 ? "transaction is" : "transactions are"} folded into this
             split, so the money on {pathName(account)} counts once and the entry waits for nothing. Unchecking{" "}
             {count === 1 ? "it" : "them"} brings {count === 1 ? "it" : "them"} back, and the entry then waits.
           </span>
@@ -241,35 +241,35 @@ export function LineState({
         </>
       ) : saved.merge_kind === "kept" ? (
         <>
-          <span>Kept: a split entry on {pathName(account)} whose bank row will not come.</span>
+          <span>Kept: a split entry on {pathName(account)} whose bank transaction will not come.</span>
           {unmergeButton}
         </>
       ) : saved.unbacked ? (
         <>
-          <span>A split entry on {pathName(account)}, waiting for its bank row.</span>
+          <span>A split entry on {pathName(account)}, waiting for its bank transaction.</span>
           {saved.suggestion_id && (
             <Link
               className="underline"
               to={`/needs-attention?type=possible_transfers&card=${saved.suggestion_id}`}
             >
-              A row may match it
+              A bank transaction may match it
             </Link>
           )}
         </>
       ) : auto ? (
         <>
-          <span>Matched to a bank row on {pathName(account)}, automatically on {formatDate(auto.at.slice(0, 10))}.</span>
-          <Hint text="The row comes back as it was and is never matched to this entry again automatically">
+          <span>Matched to a bank transaction on {pathName(account)}, automatically on {formatDate(auto.at.slice(0, 10))}.</span>
+          <Hint text="The bank transaction comes back as it was and is never matched to this entry again automatically">
             <Button size="sm" variant="ghost" disabled={detach.isPending} onClick={() => detach.mutate()}>
-              Detach
+              Undo match
             </Button>
           </Hint>
         </>
       ) : (
         <>
-          <Hint focusable text={saved.merge_id && `Merge ${saved.merge_id}`}>
+          <Hint focusable text={saved.merge_id && `Match ${saved.merge_id}`}>
             <span>
-              Matched to {count <= 1 ? "a bank row" : `${count} bank rows`} on {pathName(account)}.
+              Matched to {count <= 1 ? "a bank transaction" : `${count} bank transactions`} on {pathName(account)}.
             </span>
           </Hint>
           {unmergeButton}
@@ -597,7 +597,7 @@ export default function SplitEditor({
           Cancel
         </Button>
         {isSplit && !onSave && !confirmingRemove && (
-          <Hint text="Back to one category; the bank rows that backed account lines come back">
+          <Hint text="Back to one category; the bank transactions that backed account lines come back">
             <Button
               size="sm"
               variant="destructive"
@@ -622,7 +622,7 @@ export default function SplitEditor({
           }}
         >
           <p id={confirmId} className="text-sm">
-            Remove this split? The row goes back to one category, Uncategorized, and the bank rows
+            Remove this split? The row goes back to one category, Uncategorized, and the bank transactions
             that backed its account lines come back as they were.
           </p>
           <div className="mt-2 flex flex-wrap gap-2">

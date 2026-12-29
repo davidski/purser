@@ -17,6 +17,7 @@ from sqlalchemy.orm import Session
 
 from purser import memos, transaction_identity
 from purser.admin import security
+from purser.db import consistent_read
 from purser.mcp import asking
 from purser.mcp._registry import (
     BROWSER_ONLY,
@@ -108,14 +109,16 @@ async def update_transaction(
     memo: str | None = None,
 ) -> dict[str, Any]:
     """Edit a transaction. pending/expected edit in place; posted becomes an
-    atomic reversal+replacement pair. memo is the person's own note ("" clears
-    it): a memo alone is an annotation and writes no correction (set_memo
-    does the same). The description is bank text (the bank's or the import's
-    words for the row) and is not edited.
+    atomic reversal+replacement pair. Sending only the category the row
+    already has confirms it as the person's choice and rewrites nothing.
+    memo is the person's own note ("" clears it): a memo alone is an
+    annotation and writes no correction (set_memo does the same). The
+    description is bank text (the bank's or the import's words for the row)
+    and is not edited.
 
     Transfers ride the category field: category='[account path]' converts the
     row into a transfer to that account (absorbing or confirming it with the
-    bank row on the other side when one exists). To turn a transfer
+    bank transaction on the other side when one exists). To turn a transfer
     back into a categorized row, send a plain category plus account='the side
     that keeps the row'. Conversions must be the only change in the call.
     An amount on an expected/pending transfer is the leg of account (a
@@ -215,19 +218,23 @@ async def mark_cleared(
     cleared: bool = True,
     account: str | None = None,
 ) -> dict[str, Any]:
-    """Mark a posted row's side cleared, or take the mark away
-    (cleared=false), for a row the bank will never send: a transaction
-    rebuilt from a statement, a refund restored by hand. The register shows a
-    check dated the day it was marked; the bank's own row still wins when it
-    arrives. account names the side; omitted, it is the side the register
-    row shows across accounts (a split's own account, a transfer's outflow),
-    so pass the account whose Not cleared lists the row. Only a posted row
-    whose side has a clearing mark can be marked: a pending or manual
-    transaction clears when its bank row matches it, or is voided; a split's
-    account line waiting for its bank row is merged (merge_split_entries) or,
-    when that row will never come, kept (keep_split_entries) first.
-    Unmarking is always allowed; repeating a call changes nothing.
-    reconcile_account marks the rows its statement covered."""
+    """Mark a transaction's side cleared, or take the mark away
+    (cleared=false), when the bank's balance has it though no bank transaction does:
+    a manual transaction, a transfer's side or a split's account line whose
+    bank transaction has not come, a transaction rebuilt from a statement. The
+    register shows a check dated the day it was marked. The mark changes what
+    is cleared and nothing else: the row still waits for its bank transaction, is late
+    without one, and once the two match the money counts once. On an account
+    with no bank feed (checking, savings, cash, credit card) a transaction is
+    not cleared until it is marked. account names
+    the side; omitted, it is the side the register row shows across accounts
+    (a split's own account, a transfer's outflow), so pass the account whose
+    Not cleared lists the row. Any row it lists can be marked, except one the
+    bank lists as pending, which clears when the bank posts it. A transfer
+    still expected is entered (pending) first, and a row a file left
+    uncleared is posted. Unmarking is always allowed;
+    repeating a call changes nothing. reconcile_account marks the rows its
+    statement covered, or the ones it is given."""
 
     def op(session: Session) -> dict[str, Any]:
         from purser import clearing, clock
@@ -241,7 +248,7 @@ async def mark_cleared(
             tx_id=exact,
             account_id=ledger_service.resolve_account(session, account).id if account else None,
             cleared=cleared,
-            token_id=token.id,
+            token=token,
             today=today,
         )
         session.flush()
@@ -268,22 +275,22 @@ async def void_transaction(
 ) -> dict[str, Any]:
     """Void a row that should not count, or restore one (write scope).
 
-    For a bank row the bank delivered twice (void one copy), or one it lists
+    For a bank transaction the bank delivered twice (void one copy), or one it lists
     only for information and is already counted in another row (e.g. interest
     itemized beside a loan payment that includes it). A posted row is
     corrected to zero: it stays in the ledger as history and a sync never
     brings it back. note is optional and shown on the voided row and in its
     history. An expected entry, or a pending manual transaction still waiting
-    for its bank row, is skipped and takes no note (prefer skip_instance for
+    for its bank transaction, is skipped and takes no note (prefer skip_instance for
     a schedule).
 
     Void only a row that should not exist at all. A row in the wrong category
     is recategorized (update_transaction); never void a row to hide a balance
     gap — reconcile_account records that. Refused, with what to do instead,
-    on transfers with bank rows behind them (unlink_transfer first), splits,
+    on transfers with bank transactions behind them (unlink_transfer first), splits,
     trade cash, Purser's own entries, corrected rows and rows a match holds;
     a posted transfer that was entered by hand or by a schedule, with no bank
-    row behind it, can be voided. A reconciliation's adjustment is voided like any
+    transaction behind it, can be voided. A reconciliation's adjustment is voided like any
     row: that is how a reconciliation is undone (reconciling the date again
     then posts the difference that remains). restore=true undoes a void
     (pass the void's zero row or the row it took out). dry_run=true checks
@@ -434,7 +441,7 @@ def _split_lines_arg(
 
 def _split_out(session: Session, result: dict[str, Any], tx_id: str) -> dict[str, Any]:
     """The compact result: each line's target, amount and backing; for an
-    unbacked [Account] line up to three exact-amount bank rows near the row
+    unbacked [Account] line up to three exact-amount bank transactions near the row
     that could back it (pass their ids as backing_ids)."""
     from purser import splits
 
@@ -494,12 +501,12 @@ async def split_transaction(
     paycheck deposit of 2500.00: gross income.salary 4000.00, taxes
     -900.00, [401k] -600.00 (the 401k account then shows +600.00 at once: a
     split entry). An account line's backing_ids name that account's own
-    bank rows (summing exactly to the line's leg, i.e. its amount negated;
-    at most 50 across the lines): the line and the rows become a merge, so
-    the money counts once and the rows are the record on the bank's dates.
-    Unnamed, the entry waits for its row, which Purser matches on its own
-    when certain (one exact row) or offers as a split_backing suggestion;
-    several entries for one row is merge_split_entries. The result lists,
+    bank transactions (summing exactly to the line's leg, i.e. its amount negated;
+    at most 50 across the lines): the line and those are matched, so the
+    money counts once and they are the record on the bank's dates.
+    Unnamed, the entry waits for its bank transaction, which Purser matches on its own
+    when certain (one exact fit) or offers as a split_backing suggestion;
+    several entries for one bank transaction is merge_split_entries. The result lists,
     for each waiting account line, exact-amount candidates. The row keeps
     the bank's amount and transaction ID. A posted row becomes a reversal
     and replacement. A pending split changes in place. Account lines can
@@ -510,7 +517,7 @@ async def split_transaction(
     the largest category line in the transaction's direction. Account lines
     keep their amounts and clearing state. Edits keep compatible matched lines.
     Changing a matched leg
-    requires a reviewed historical edit through REST, or unmerging first.
+    requires a reviewed historical edit through REST, or unmerge first.
     dry_run=true validates and writes nothing. A split is never a transfer;
     unsplit_transaction removes it."""
 
@@ -543,7 +550,7 @@ async def unsplit_transaction(
     transaction_id: str, category: str | None = None, dry_run: bool = False
 ) -> dict[str, Any]:
     """Remove a split (write scope): the row goes back to a single category —
-    category, else the uncategorized placeholder. Refused while a merge
+    category, else the uncategorized placeholder. Refused while a match
     covers one of its lines (unmerge first). A posted split becomes a
     reversal and replacement under the same transaction ID. dry_run=true
     writes nothing."""
@@ -556,7 +563,7 @@ async def unsplit_transaction(
         result = transaction_identity.write(
             session,
             uuid.UUID(transaction_id),
-            lambda exact: splits.unsplit_transaction(
+            lambda exact: splits.remove_split(
                 session, tx_id=exact, token=token, category_ref=category, dry_run=dry_run
             ),
         )
@@ -645,12 +652,12 @@ def _merge_access(principal: Principal, *, dry_run: bool) -> Iterator[bool]:
 
     can_read = security.can_read(list(principal.scopes))
     if dry_run and not can_read:
-        raise LedgerError("Previewing a merge requires read scope")
+        raise LedgerError("Previewing a match requires read scope")
     try:
         yield can_read
     except LedgerError as exc:
         if not can_read:
-            raise LedgerError("Could not apply the merge change") from exc
+            raise LedgerError("Could not apply the change to the match") from exc
         raise
 
 
@@ -668,25 +675,25 @@ async def merge_split_entries(
     link_earlier: bool = False,
     confirm_links: int | None = None,
 ) -> dict[str, Any]:
-    """Merge split entries with the bank rows that match them (write scope).
+    """Match split entries with their bank transactions (write scope).
     A split entry is a split's [Account] line ([assets.retirement_401k]
     -100.00): it counts on that account at once, until that account's own
-    bank row arrives. When ONE row (or one sync's set of rows, a feed that
+    bank transaction arrives. When ONE of them (or one sync's set, a feed that
     sends one per fund) covers SEVERAL entries — a regular paycheck and a
     bonus check paid the same day, one plan contribution for both — Purser
-    never merges them itself: needs_attention (type split_entries) lists the
-    combinations the evidence supports (a row and the entries dated within
-    its window that sum exactly to it) and you merge one here when the
-    person agrees. One row for one entry is
+    never matches them itself: needs_attention (type split_entries) lists the
+    combinations the evidence supports (a bank transaction and the entries dated within
+    its window that sum exactly to it) and you match one here when the person
+    agrees. One bank transaction for one entry is
     usually matched by Purser itself. entries: [{transaction_id, line?}]
     (the split; line, counting from 1, only when the split has more than one
-    line on the account); row_ids: the account's bank rows. Their totals
-    must be equal exactly. The rows become the record in the account's
+    line on the account); row_ids: the account's bank transactions. Their totals
+    must be equal exactly. They become the record in the account's
     register, on the bank's dates, listing what they cover; balances,
-    income and spending do not change. Ask the person before merging
+    income and spending do not change. Ask the person before matching
     entries they did not name. dry_run=true requires read scope and writes
-    nothing. A write-only caller receives a merge receipt. unmerge undoes
-    it exactly. For one entry and one row,
+    nothing. A write-only caller receives a receipt. unmerge undoes it
+    exactly. For one entry and one bank transaction,
     create_rule, link_earlier and confirm_links make the transfer_link rule
     that matches entries like it on its own, as confirm_transfer does."""
 
@@ -725,12 +732,12 @@ async def merge_split_entries(
 
 @audited_tool(kind="write", entity="merge", scope="write", emits=_MERGE_EMITS)
 async def unmerge(merge_id: str, dry_run: bool = False) -> dict[str, Any]:
-    """Undo a merge exactly (write scope): each bank row gets back the
+    """Undo a split entry's match exactly (write scope): each bank transaction gets back the
     category it had, and each split entry is back on its account, waiting
-    for a row again. A one-to-one match Purser made and you undo is
+    for a bank transaction again. A one-to-one match Purser made and you undo is
     remembered: it is never matched automatically again. Also ends a
     keep_split_entries record. dry_run=true requires read scope and writes
-    nothing. A write-only caller receives a merge receipt."""
+    nothing. A write-only caller receives a receipt."""
 
     def op(session: Session) -> dict[str, Any]:
         from purser import merges
@@ -760,16 +767,16 @@ async def keep_split_entries(
     entries: list[dict[str, Any]], account: str | None = None, dry_run: bool = False
 ) -> dict[str, Any]:
     """Keep split entries as they are (write scope): the account's feed will
-    never send their row (a plan that does not report contributions, or
+    never send their bank transaction (a plan that does not report contributions, or
     history from before the feed: get_transaction marks such a line
     no_counterpart). They stop waiting: a brokerage's balance check is then
     free to correct them, and the account's reconciliation in the Purser UI
     stops listing them. Changes no balance. Only when
-    the person says the row will not come; unmerge with the returned
+    the person says it will not come; unmerge with the returned
     merge_id takes it back. entries as for merge_split_entries; account
     (path or id) names the account whose lines are kept, needed when the
     entries' lines book to several accounts.
-    A preview requires read scope. A write-only caller receives a merge receipt."""
+    A preview requires read scope. A write-only caller receives a receipt."""
 
     def op(session: Session) -> dict[str, Any]:
         from purser import merges
@@ -856,24 +863,27 @@ async def create_schedule(
     A recurring TRANSFER — card payment, loan payment, 529/IRA contribution —
     names the other real account as counterparty_account instead of a
     category; its instances are two-leg expected transfers. The schedule is
-    itself the signal that links its bank rows (the same two accounts, exactly
-    the instance amount, both sides within the household's transfer window
-    of the instance — also when
-    the sides post on different days), and the confirmed transfer matches the
+    itself the signal that links its bank transactions (the same two accounts, the
+    instance amount or, when estimated, any amount_match allows, both sides
+    within the household's transfer window of the instance — also when the
+    sides post on different days), and the confirmed transfer matches the
     instance once.
 
     A payment to a CREDIT CARD that has a statement closing day
     (update_account statement_close_day) can be sized from the statement
     cycle: payment_amount = statement_balance (what the statement showed,
-    less credits since), minimum_due (a recorded statement's minimum, else
-    amount), fixed (amount, never more than the statement) or
+    less credits since), cycle_to_date (the same, but the next statement is
+    what the card owes so far, with no projected spending: for a card paid
+    in full; nothing owed plans no payment), minimum_due (a recorded
+    statement's minimum, else amount), fixed (amount, never more than the statement) or
     current_balance; later_estimate sizes the payments after the next =
     statement_average (the average of the last later_window statements,
-    default 6), same_cycle_last_year or fixed (amount). An estimated payment
+    default 6), same_cycle_last_year, fixed (amount) or none (not planned
+    until its statement is next; the default with cycle_to_date). An estimated payment
     to a card with a closing day defaults to statement_balance and
     statement_average.
 
-    amount_match says how far a bank row's amount may differ for the match
+    amount_match says how far a bank transaction's amount may differ for the match
     to be certain: exact = the same amount; within = at most within_amount
     (money) or within_percent of the scheduled amount; any = any amount.
     Unset: exact for a fixed amount, any for an estimated one (utilities,
@@ -891,14 +901,14 @@ async def create_schedule(
 
     payee_match names the bank's own text when the payee is not how the bank
     writes it: contains (any of payee_match_texts, 1 to 10 of {text,
-    anywhere?}, is in the bank row's payee or description as whole words;
+    anywhere?}, is in the bank transaction's payee or description as whole words;
     anywhere=true also finds it inside a longer word and needs 4 or more
     letters or digits) or equals (its one text is the whole payee or
     description); case and
-    punctuation are ignored. A bank row without it never matches on its own.
+    punctuation are ignored. A bank transaction without it never matches on its own.
     Unset: automatic, the payee as whole words in the bank's text.
 
-    lines splits each matched bank row, as split_transaction's lines
+    lines splits each matched bank transaction, as split_transaction's lines
     ({category, amount, memo}; two or more): a paycheck's gross, taxes and
     [401k]. Or lines_from=<transaction id> copies a split on the account.
     A fixed schedule sent lines without amount expects their total.
@@ -1396,14 +1406,14 @@ async def record_statement_balance(
     emits=Emits(description=("bank_text.offer",), amount=("variance",)),
 )
 async def match(expected_id: str, posted_id: str) -> dict[str, Any]:
-    """Match an expected or due pending transaction to its bank row
+    """Match an expected or due pending transaction to its bank transaction
     (write scope). Open proposals also wait in list_suggestions
     (kind='match'), decided with decide_suggestion; calling match with
     expected_id and proposed_posted_id (from list_unmatched) confirms the
-    proposal in place too, and can pair a bank row a rejected proposal
-    named. A bank row proposed for a different transaction is refused,
+    proposal in place too, and can pair a bank transaction a rejected proposal
+    named. A bank transaction proposed for a different transaction is refused,
     naming it. An exact amount match applies a manual transaction's split to
-    the bank row, and a match at a different amount keeps the bank row's
+    the bank transaction, and a match at a different amount keeps the bank transaction's
     category. Scheduled occurrences use the schedule's split rules. For a flat transaction,
     an existing bank category chosen by a person or agent takes priority.
     bank_text{schedule_id, offer} is answered when the bank's text is not one
@@ -1457,7 +1467,7 @@ async def confirm_transfer(
     list_suggestions as a kind='transfer_pair' card, which decide_suggestion
     accepts the same way or rejects as not a transfer; confirming the pair
     here accepts its card — a pair with a pending row has no card). Either id
-    may be a transfer waiting for its other side: the bank row then joins it.
+    may be a transfer waiting for its other side: the bank transaction then joins it.
     A row already matched to an expected transfer still pairs with that
     transfer's other side, and the match moves onto the confirmed transfer. An
     id of a row corrected since you read it (the categorize pass corrects
@@ -1472,7 +1482,7 @@ async def confirm_transfer(
     loan leg is invented. The incoming (principal) amount must be positive
     and smaller than the outgoing (cash) amount; the result then also
     carries remainder and remainder_category. Never automatic; unlinking
-    the transfer restores both bank rows.
+    the transfer restores both bank transactions.
 
     A rule to link pairs like this automatically from now on: the answer
     says repeats=true, with the drafted rule as a sentence, when the pattern
@@ -1551,7 +1561,7 @@ async def update_account(
     feed, switches the balance true-up (on by default): after each sync
     Purser posts a labelled "Balance adjustment" against Securities trade so
     the account's cash plus holdings equal the balance the broker reported
-    in the same fetch (it covers a buy row the broker never sent). false
+    in the same fetch (it covers a buy the broker never sent). false
     stops future adjustments; past ones stay.
     feed_cost_basis, on a brokerage account, says what its feed's cost basis
     is when it is neither shares x purchase price nor the purchase price
@@ -1717,12 +1727,52 @@ async def update_account(
     return await _run(op)
 
 
+@audited_tool(kind="write", entity="account", scope="write", emits=NOTHING)
+async def reopen_account(account: str) -> dict[str, Any]:
+    """Reopen a closed account (write scope), so it takes new transactions
+    and changes again: the way on when a write the person wants is refused
+    because the account is closed. account is its path or UUID; list_accounts
+    and describe mark closed ones closed=true. Editing a posted transaction there with
+    update_transaction needs no reopening. Reopening posts nothing: the
+    entry that brought the balance to zero stays, the holdings count in net
+    worth again from the day it closed, and its bank feed stays disconnected
+    until it is mapped again (map_feed_accounts). Tell the person you
+    reopened it: closing it again is theirs to do, in the app (Account
+    options); only dispose_asset closes an account from here, a hand-valued
+    asset that is sold or written off. Refused for an open account and for a category. Audited, like
+    the REST POST /accounts/{id}/reopen it shares a service path with."""
+
+    def op(session: Session) -> dict[str, Any]:
+        from purser import ledger as ledger_service
+
+        target = ledger_service.resolve_account(session, account)
+        # No kick for the net-worth rows this marks stale, as for every MCP
+        # write: a read computes them live until the nightly pass stores them.
+        reopened = ledger_service.reopen_account(
+            session, account_id=target.id, token=_token_row(session, _principal())
+        )
+        return {
+            "id": str(reopened.id),
+            "path": reopened.path,
+            "name": reopened.name,
+            "type": reopened.type,
+            "closed": reopened.closed_at is not None,
+        }
+
+    return await _run(op)
+
+
+def _included_ids(ids: list[str] | None) -> list[uuid.UUID] | None:
+    return None if ids is None else [uuid.UUID(i) for i in ids]
+
+
 def _reconcile_question(session: Session, kwargs: dict[str, Any]) -> str | None:
     """The question before a reconcile that would post (#722): asked only
     when the dry run finds a difference to post."""
     from purser import ledger as ledger_service
     from purser import reconciliation as service
 
+    consistent_read(session)
     account = ledger_service.resolve_account(session, kwargs["account"])
     outcome = service.reconcile(
         session,
@@ -1731,6 +1781,7 @@ def _reconcile_question(session: Session, kwargs: dict[str, Any]) -> str | None:
         statement_balance=Decimal(kwargs["statement_balance"]),
         component=kwargs.get("component", "balance"),
         basis=kwargs.get("basis", "posted"),
+        included_ids=_included_ids(kwargs.get("included_ids")),
         dry_run=True,
         token=_token_row(session, _principal()),
     )
@@ -1774,6 +1825,7 @@ async def reconcile_account(
     dry_run: bool = False,
     component: Literal["balance", "cash"] = "balance",
     note: str | None = None,
+    included_ids: list[str] | None = None,
 ) -> dict[str, Any]:
     """Reconcile a checking, savings, cash or credit-card account to a
     statement, or set a hand-valued asset's value or a loan's balance on a
@@ -1800,9 +1852,23 @@ async def reconcile_account(
     awards. Holdings and prices never change. Other accounts use the default
     component="balance". Results identify which component was reconciled;
     list_accounts gives last_reconciled_on. Every posted row on the account
-    dated on or before as_of that no bank row backs is marked cleared
+    dated on or before as_of that no bank transaction backs is marked cleared
     (rows_cleared; a dry run counts them); mark_cleared with cleared=false
-    takes one mark away.
+    takes one mark away. On a checking, savings, cash or credit-card account
+    with no bank feed, the figure is compared with the whole balance whatever
+    basis says, and pending rows are marked too.
+    included_ids chooses instead which not cleared transactions the figure
+    includes: ids of the rows search_transactions lists for the account with
+    status ["unmatched", "pending"], dated on or before as_of, without those
+    whose clearing_status is cleared. With no bank feed that is every
+    transaction nobody has marked cleared, and the rows a file left
+    uncleared, which are posted. A loan, a property or an investment account
+    has none. The figure is then compared with the account's cleared balance plus those, basis
+    changes nothing, and only those are marked cleared; one the bank lists
+    as pending counts but is not marked. [] includes none. The answer adds
+    cleared_balance (before them), included_total and included_count; use
+    dry_run=true to try a choice until adjustment is 0. A manual transaction
+    marked this way still waits for its bank transaction and matches it.
     A hand-valued asset (type property: a house, a car) reconciles to its
     value: statement_balance is what it is worth on as_of, and the difference
     posts against the system account equity.revaluation as a change in value
@@ -1815,6 +1881,8 @@ async def reconcile_account(
         from purser import ledger as ledger_service
         from purser import reconciliation as service
 
+        if dry_run:
+            consistent_read(session)
         principal = _principal()
         try:
             figure = Decimal(statement_balance)
@@ -1827,6 +1895,7 @@ async def reconcile_account(
             statement_balance=figure,
             component=component,
             basis=basis,
+            included_ids=_included_ids(included_ids),
             dry_run=dry_run,
             token=_token_row(session, principal),
             note=note,
@@ -1850,6 +1919,15 @@ async def reconcile_account(
             "balance_today": _amount(outcome.balance_today),
             "last_reconciled_on": outcome.last_reconciled_on.isoformat(),
             "rows_cleared": len(outcome.cleared),
+            **(
+                {}
+                if outcome.included is None
+                else {
+                    "cleared_balance": _amount(outcome.included.cleared_balance),
+                    "included_total": _amount(outcome.included.total),
+                    "included_count": len(outcome.included.items),
+                }
+            ),
             "dry_run": outcome.dry_run,
         }
 

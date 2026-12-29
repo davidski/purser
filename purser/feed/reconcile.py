@@ -651,6 +651,7 @@ def void_pending(
                     token_id=None,
                     reason={"pending_id": str(tx.stable_id)},
                 )
+                clearing.carry_marks(session, source=tx, survivor=successor, token_id=None)
             session.flush()
             balances.mark_dirty(session, tx.date)
             audit.record(

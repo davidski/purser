@@ -46,6 +46,29 @@ const HOME = {
   request_host: "192.0.2.10:8000",
 } as const;
 
+/** The home address stays Purser's own; a second name is allowed beside it
+ * and reached over HTTPS (Tailscale Serve, say), as how-to/tailscale sets up. */
+const SECOND = {
+  ...HOME,
+  allowed_hosts: ["192.0.2.10", "homeserver", "purser.example.ts.net"],
+  request_host: "purser.example.ts.net",
+  request_host_accepted: true,
+  via_proxy: true,
+  forwarded_trusted: true,
+};
+
+/** Information, not the "to finish" advice for a moved Purser (#1813). */
+async function expectAdditionalAddress() {
+  expect(await screen.findByText(/an additional address this installation allows/)).toHaveTextContent(
+    "You are using Purser at https://purser.example.ts.net, an additional address this installation allows. " +
+      "Its main address is http://192.0.2.10:8000: links and connection steps name the main address. " +
+      "Change PURSER_PUBLIC_URL only if you are moving Purser to this address.",
+  );
+  expect(screen.queryByText(/To finish/)).not.toBeInTheDocument();
+  expect(screen.queryByText(/has not been told/)).not.toBeInTheDocument();
+  expect(screen.queryByText(/PURSER_PUBLIC_URL=/)).not.toBeInTheDocument();
+}
+
 const PROXY = {
   reach: "reverse_proxy",
   public_url: "https://purser.example.com",
@@ -163,6 +186,54 @@ describe("Settings, General: a reverse proxy in front (#771)", () => {
     expect(screen.queryByText(/an address agents cannot use/)).not.toBeInTheDocument();
     // The lines to copy here are the warnings' own fixes; the box stays.
     expectToChange();
+  });
+
+  it("says an address allowed beside the main one is an additional address (#1813)", async () => {
+    renderWith(networkOut(SECOND), "https://purser.example.ts.net");
+
+    await expectAdditionalAddress();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("matches an allowed name written with a port, as the MCP endpoint does (#1813)", async () => {
+    renderWith(
+      networkOut({ ...SECOND, allowed_hosts: ["purser.example.ts.net:443"] }),
+      "https://purser.example.ts.net",
+    );
+
+    await expectAdditionalAddress();
+  });
+
+  it("still gives the forwarded-headers fix at an additional address (#1813)", async () => {
+    renderWith(
+      networkOut({ ...SECOND, forwarded_trusted: false, proxy_address: "172.30.80.1" }),
+      "https://purser.example.ts.net",
+    );
+
+    await expectAdditionalAddress();
+    expect(screen.getByRole("alert")).toHaveTextContent("FORWARDED_ALLOW_IPS: 172.30.80.1");
+  });
+
+  it("still says so when the proxy passes on a host agents are refused at (#1813)", async () => {
+    renderWith(
+      networkOut({ ...SECOND, request_host: "purser:8000", request_host_accepted: false }),
+      "https://purser.example.ts.net",
+    );
+
+    await expectAdditionalAddress();
+    expect(screen.getByRole("alert")).toHaveTextContent("You opened Purser at purser:8000, an address agents cannot use");
+  });
+
+  it("keeps the line to finish with when HTTPS was put on the main address's own host (#1813)", async () => {
+    // The docs list the machine's main address among the allowed names too, so
+    // the list does not make its https form an additional address.
+    renderWith(
+      networkOut({ ...SECOND, request_host: "192.0.2.10" }),
+      "https://192.0.2.10",
+    );
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("PURSER_PUBLIC_URL=https://192.0.2.10");
+    expect(screen.queryByText(/an additional address/)).not.toBeInTheDocument();
   });
 
   it("reports a finished setup: the port private and the proxy's headers trusted", async () => {
@@ -284,6 +355,14 @@ describe("Settings, Agents & API: where agents connect (#771)", () => {
     expect(screen.getByRole("link", { name: "How Purser is reached" })).toHaveAttribute("href", "/settings/general");
     expect(screen.queryByText("The three ways to reach Purser")).not.toBeInTheDocument();
     expect(screen.queryByText(/PURSER_BIND_ADDRESS/)).not.toBeInTheDocument();
+  });
+
+  it("gives information, not the line to finish with, at an additional address (#1813)", async () => {
+    mockApi({ "GET /config/network": ok(networkOut(SECOND)) });
+    renderWithProviders(<ReachSummary origin="https://purser.example.ts.net" />);
+
+    await expectAdditionalAddress();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 
   it("still warns about an address that would stop an agent", async () => {

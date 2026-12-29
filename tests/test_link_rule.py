@@ -257,7 +257,7 @@ class TestCreateRule:
         assert second["repeats"] is True
         assert OUT_TEXT in second["rule"]
         assert "rule_id" not in second
-        assert client.get("/suggestions", params={"kind": "transfer_link"}).json() == []
+        assert client.get("/suggestions").json() == []
         assert _rules(client) == []
 
     @pytest.mark.parametrize("state", ["active", "disabled", "draft"])

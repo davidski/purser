@@ -216,6 +216,7 @@ describe("AccountHeader (#824)", () => {
       "Rename…",
       "Account type…",
       "Set minimum balance…",
+      "Reconcile…",
       "Hide",
       "Close…",
     ]);
@@ -587,5 +588,63 @@ describe("AccountHeader: account type (#1489, decision 415)", () => {
     renderWithProviders(<AccountHeader account={accountOut({ type: "credit_card", statement_close_day: 15 })} />);
     expect(fields()).toEqual({ Transactions: "Entered by hand", "Statement closes": "Day 15" });
     expect(screen.getByRole("img", { name: "Credit card" })).toBeInTheDocument();
+  });
+});
+
+describe("Reconcile… (#1612)", () => {
+  const options = async (over: Parameters<typeof accountOut>[0]) => {
+    const view = renderWithProviders(<AccountHeader account={accountOut(over)} />);
+    await view.user.click(screen.getByRole("button", { name: "Account options" }));
+    const names = (await screen.findAllByRole("menuitem")).map((option) => option.textContent);
+    view.unmount();
+    return names;
+  };
+
+  it("is offered on open checking, savings, cash and card accounts, before Hide", async () => {
+    for (const type of ["checking", "savings", "cash", "credit_card"] as const) {
+      const names = await options({ type });
+      expect(names[names.indexOf("Reconcile…") + 1]).toBe("Hide");
+    }
+    for (const type of ["loan", "property", "brokerage"] as const) {
+      expect(await options({ type })).not.toContain("Reconcile…");
+    }
+    expect(await options({ closed_at: "2026-11-01T12:00:00Z" })).toEqual(["Reopen"]);
+  });
+
+  it("opens the dialog, gives focus back on Cancel, and says what a reconcile did", async () => {
+    const prototype = HTMLDialogElement.prototype;
+    Object.defineProperties(prototype, {
+      showModal: { configurable: true, value(this: HTMLDialogElement) { this.open = true; } },
+      close: { configurable: true, value(this: HTMLDialogElement) { this.open = false; } },
+    });
+    mockApi({
+      "GET /accounts/{account_id}/not-cleared": ok({
+        account_id: "a-1", currency: "USD", as_of: "2026-11-17", cleared_balance: "1900.0000", items: [],
+        online_balance: { balance: "1900.0000", statement_balance: "1900.0000", balance_date: "2026-11-17", includes_pending: false },
+      }),
+      "POST /accounts/{account_id}/reconcile": ok({
+        as_of: "2026-11-17", target_balance: "1900.0000", ledger_balance: "1900.0000", cleared_balance: "1900.0000",
+        adjustment: "0.0000", included_total: "0.0000", included_count: 0,
+      }),
+    });
+    const { user } = renderWithProviders(<AccountHeader account={accountOut()} />);
+    await choose(user, "Reconcile…");
+    expect(await screen.findByRole("heading", { name: "Reconcile Checking" })).toHaveFocus();
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.getByRole("button", { name: "Account options" })).toHaveFocus();
+    expect(screen.queryByText(/^Reconciled/)).toBeNull();
+
+    await choose(user, "Reconcile…");
+    await waitFor(() => expect(screen.getByRole("button", { name: "Done" })).toBeEnabled());
+    await user.click(screen.getByRole("button", { name: "Done" }));
+    expect(await screen.findByText("Reconciled to $1,900.00 as of Nov 17, 2026.")).toHaveAttribute("role", "status");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.getByRole("button", { name: "Account options" })).toHaveFocus();
+    // The next option takes the line away.
+    await choose(user, "Rename…");
+    expect(screen.queryByText(/^Reconciled/)).toBeNull();
+    Reflect.deleteProperty(prototype, "showModal");
+    Reflect.deleteProperty(prototype, "close");
   });
 });

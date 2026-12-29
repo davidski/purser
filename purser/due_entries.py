@@ -208,7 +208,7 @@ class MatchProposed(LedgerError):
         return {"code": self.code, "message": str(self), **self.ids}
 
 
-def _live_match(session: Session, tx: Transaction) -> tuple[UUID, UUID, date] | None:
+def live_match(session: Session, tx: Transaction) -> tuple[UUID, UUID, date] | None:
     """The match that holds ``tx``: its id, its bank row and that row's date."""
     from purser import matching
 
@@ -227,7 +227,7 @@ def refuse_proposed(session: Session, tx: Transaction) -> None:
     """Post and Mark paid refuse a planned occurrence that holds a proposed
     match, as entry leaves it planned: the bank row proposed for it already
     counts. The caller holds the row."""
-    if is_plan(tx) and (held := _live_match(session, tx)) is not None:
+    if is_plan(tx) and (held := live_match(session, tx)) is not None:
         raise MatchProposed(*held)
 
 
@@ -237,7 +237,7 @@ def _enter_locked(
     from purser import schedule_lines, schedules
     from purser.ledger.accounts import _assert_accounts_open
 
-    if _live_match(session, tx) is not None:
+    if live_match(session, tx) is not None:
         return False
     _hold_line_accounts(session, schedule)
     _assert_accounts_open(session, {p.account_id for p in tx.postings})
@@ -329,7 +329,8 @@ def waiting_for_bank(session: Session, rows: Collection[Transaction]) -> set[UUI
     """Bookable pending entries still using the expected-entry actions.
 
     The register uses the same decision as writes, including before the
-    feed's coverage date where it shows no clearing mark.
+    feed's coverage date where it shows no clearing mark. Nothing waits on an
+    account that sends no rows of its own (``hand_entries.sends_own_rows``).
     """
     from purser import matching, transfers
 
@@ -341,7 +342,7 @@ def waiting_for_bank(session: Session, rows: Collection[Transaction]) -> set[UUI
         and is_open(tx)
         and any(
             not p.account.is_virtual
-            and p.account.connection_id is not None
+            and hand_entries.sends_own_rows(p.account)
             # A split waits only on its own leg: its [Account] lines are
             # split entries their own accounts' rows settle (decision 308).
             and (tx.split_account_id is None or p.account_id == tx.split_account_id)
@@ -356,6 +357,34 @@ def waiting_for_bank(session: Session, rows: Collection[Transaction]) -> set[UUI
     ) | scheduled_transfers.keys()
 
 
+# Why Post is refused where ``stays_pending`` holds.
+STAYS_PENDING = (
+    "an entry on this account is not posted by hand: it counts while it is pending, and stays "
+    "open so that the lender's or bank's own transaction, if one comes, can match it"
+)
+
+
+def stays_pending(session: Session, tx: Transaction) -> bool:
+    """Whether an open entry is on a loan or property with a feed, where it
+    is entered and never posted by hand (decision 469). Pending, it counts,
+    in the comparison with the reported balance too, and the lender's own row
+    can still settle it. Posted, it could not: both would count as spending
+    for good, because the comparison corrects only the balance."""
+    from purser import matching
+
+    return (
+        (is_plan(tx) or tx.entry_terms is not None or hand_entries.entered_by_hand(tx))
+        and is_open(tx)
+        and hand_entries.has_one_real_account(tx)
+        and any(
+            p.account.connection_id is not None and not hand_entries.sends_own_rows(p.account)
+            for p in tx.postings
+            if tx.split_account_id is None or p.account_id == tx.split_account_id
+        )
+        and not matching.bank_line_ids(session, [tx])
+    )
+
+
 def feed_adjustment_balance(
     session: Session, account_id: UUID, through: date
 ) -> tuple[Decimal, Decimal, int]:
@@ -363,18 +392,11 @@ def feed_adjustment_balance(
 
     Pending bank receipts and their unlink clones keep their import origin
     and fetch. Local pending edits happen in place, so exclusion and summing
-    must use the same snapshot.
-
-    On a loan or property account (``assets.VALUE_CHANGE_TYPES``) the
-    lender's figure is compared with the register itself, as decision 190
-    says: a split entry or an entered transfer leg still waiting for its row
-    counts like any entry (decision 390). Their rows settle them inside the
-    import, before the comparison, so nothing needs holding back; a lender
-    that never sends such a row would otherwise leave the register off by
-    the leg for good. Only the open entries the matcher settles after the
-    sync stay out, as on every account.
+    must use the same snapshot. A loan's or property's reported balance is
+    compared with the whole register instead (decision 469,
+    ``importer._record_reported_balance``).
     """
-    from purser import assets, lineage, merges, transfers
+    from purser import lineage, merges, transfers
     from purser.models import Account
 
     waiting = and_(
@@ -399,8 +421,6 @@ def feed_adjustment_balance(
         or 0
     )
     account = session.get_one(Account, account_id)
-    if account.type in assets.VALUE_CHANGE_TYPES:
-        return postings, Decimal(0), 0
     held, count = merges.held_for_waiting(session, account, through)
     _, offset = transfers.entered_bank_offsets(session, account_id, through=through)
     return postings + offset - held, held, count
@@ -457,6 +477,9 @@ def _promote_schedules(
             continue
         if not (is_plan(tx) and tx.date <= today):
             continue
+        if schedules.drop_unowed_entry(session, owner, tx):
+            touched.add(owner.id)
+            continue
         try:
             entered = _enter_locked(session, tx, owner, None)
         except LinesBusy:  # raised before entry writes anything
@@ -469,6 +492,39 @@ def _promote_schedules(
         assert owner is not None
         schedules.refresh_next_due(session, owner)
     return changed
+
+
+def enter_hand_entries(
+    session: Session, ids: Collection[UUID], *, token_id: UUID | None
+) -> list[Transaction]:
+    """Enter manual transactions still ``expected`` that a person says the
+    bank's balance has (DESIGN §5.21): a transfer recorded ahead of the bank,
+    or an entry whose date has come before ``promote`` ran. They count from
+    now on and stay open for their bank rows."""
+    from purser import ledger
+
+    entered = []
+    for tx_id in sorted(set(ids)):
+        tx = ledger.lock_transaction(session, tx_id)
+        if tx.status == Status.PENDING:  # entered meanwhile
+            continue
+        if not hand_entries.is_hand_entry(tx) or tx.date > clock.ledger_today():
+            raise LedgerError(f"transaction {tx.stable_id} changed meanwhile; read it again")
+        tx.status = Status.PENDING.value
+        entered.append(tx)
+        audit.record(
+            session,
+            actor_token_id=token_id,
+            action="transaction.enter",
+            entity_type="transaction",
+            entity_id=tx.id,
+            before={"status": "expected"},
+            after={"status": "pending"},
+        )
+    if entered:
+        session.flush()
+        _dirty(session, min(tx.date for tx in entered))
+    return entered
 
 
 def promote_schedules(

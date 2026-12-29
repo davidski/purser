@@ -177,7 +177,7 @@ class TestConfirmSplit:
         # A split proposes no transfer_link rule (#271): every automatic path
         # needs exactly opposite amounts, so a rule could never link it.
         assert "suggestion_id" not in result
-        assert client.get("/suggestions", params={"kind": "transfer_link"}).json() == []
+        assert client.get("/suggestions").json() == []
 
     def test_ordinary_transfer_shape_is_unchanged(
         self, seeded: None, client: TestClient, migrated_engine: Engine

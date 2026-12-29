@@ -346,10 +346,10 @@ To go back to this machine only, remove the `PURSER_BIND_ADDRESS`,
 
 ### HTTPS for the Purser apps
 
-[Purser for Linux](../clients/) opens a browser for sign-in.
-Use an [HTTPS reverse proxy](../reverse-proxy/) with a certificate your
-browser and desktop trust. The built-in certificate described below
-covers the app connection alone.
+[Purser for Linux and Purser for Mac](../clients/) open a browser for sign-in.
+Give Purser an address with a certificate your browser and desktop trust, with
+an [HTTPS reverse proxy](../reverse-proxy/) or [Tailscale](../tailscale/). The
+built-in certificate described below covers the app connection alone.
 
 The native Purser apps never use plain HTTP, whatever the network: an app
 cannot tell your home network from another that hands out the same addresses.
@@ -392,7 +392,7 @@ port is unchanged, and browsers and agents keep using it.
   `https port not served` error naming the cause, keeps serving HTTP, and
   **Connect a device** shows the reason instead of a link.
 - **With a reverse proxy.** When `PURSER_PUBLIC_URL` is an `https://` address
-  (your own reverse proxy, Tailscale HTTPS or Caddy), the link sends apps there
+  (your own [reverse proxy](../reverse-proxy/) or [Tailscale](../tailscale/)), the link sends apps there
   and tells them to check its certificate the ordinary way; the HTTPS port is
   then not needed.
 
@@ -403,6 +403,11 @@ tested. If you want it anyway, put your own HTTPS reverse proxy in front, keep
 `PURSER_BIND_ADDRESS` at `127.0.0.1` and set `PURSER_PUBLIC_URL` to the HTTPS
 address; see [Put Purser behind a reverse proxy](../reverse-proxy/). Never
 publish plain HTTP to the internet.
+
+A private network of your own, such as Tailscale, keeps Purser off the
+internet: only devices you let onto that network can open it.
+[Use Purser over Tailscale](../tailscale/) shows how to give Purser an
+`https://` address there.
 
 `PURSER_PUBLIC_URL` must be the address people actually use: it decides whether
 the session cookie is marked secure, it is the base of the single sign-on
@@ -532,7 +537,8 @@ Each release publishes its own compose files under its tag. To upgrade:
 
 1. Take a backup, and keep the image tag you run now; there is no downgrade.
    [Upgrade and roll back](../backup-restore/#upgrade-and-roll-back) has the
-   full procedure.
+   full procedure, with a step to take first if you run a version older than
+   2026.12.1.
 2. Download the new release's `docker-compose.yml` (and
    `docker-compose.split.yml`, if you use it) over the old one, keeping `.env`,
    `docker-compose.override.yml` and a key file if you have one. The download
@@ -553,6 +559,7 @@ once.
 
 - [Quickstart](../../tutorials/quickstart/): the first install.
 - [Put Purser behind a reverse proxy](../reverse-proxy/): HTTPS for remote access.
+- [Use Purser over Tailscale](../tailscale/): HTTPS on a private network of your own devices.
 - [Backup and restore](../backup-restore/): backups, restores, key rotation and upgrades.
 - [Forgot your password](../forgot-password/): a reset code from the host, without touching the data or the key.
 - [Configuration](../../reference/configuration/): every `PURSER_*` variable.

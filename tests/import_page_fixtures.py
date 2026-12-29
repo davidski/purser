@@ -20,6 +20,8 @@ from typing import Any
 
 from fastapi.testclient import TestClient
 
+from tests.test_qif import _seed_feed_flat
+
 ROOT = Path(__file__).resolve().parent.parent
 OUT = ROOT / "frontend" / "src" / "test" / "import-fixtures"
 # The ledger day every fixture is recorded on.
@@ -121,20 +123,15 @@ def _send(suggested: dict[str, Any]) -> dict[str, Any]:
     return {key: value for key, value in suggested.items() if key != "review"}
 
 
+def _account(client: TestClient, name: str, type_: str, path: str) -> None:
+    resp = client.post("/accounts", json={"name": name, "type": type_, "path": path})
+    assert resp.status_code == 201, resp.text
+
+
 def record(client: TestClient, quicken_file: Path, member: dict[str, str]) -> dict[str, Any]:
     """Every answer the page's tests use, by fixture name."""
     out: dict[str, Any] = {"qif.file": QIF, "csv.file": CSV}
-    assert (
-        client.post(
-            "/accounts",
-            json={
-                "name": "Everyday Checking",
-                "type": "checking",
-                "path": "assets.everyday_checking",
-            },
-        ).status_code
-        == 201
-    )
+    _account(client, "Everyday Checking", "checking", "assets.everyday_checking")
 
     # QIF: one account matched, one created, a transfer, an old uncleared row.
     first = _ok(client.post("/import/qif/preview", json={"content": QIF}))
@@ -154,6 +151,30 @@ def record(client: TestClient, quicken_file: Path, member: dict[str, str]) -> di
     out["csv.preview_created"] = _ok(
         client.post("/import/csv/preview", json={"content": CSV, **request})
     )
+    # The same file sent to an account picked by hand: one with a bank feed, a
+    # card, and a card to create, each as picked and then with what that preview
+    # suggests (#1700). The feed's two rows cancel out, so the Quicken answers'
+    # net worth does not see them.
+    _account(client, "Second Checking", "checking", "assets.second_checking")
+    _account(client, "Example Card", "credit_card", "liabilities.example_card")
+    for amount in ("-12.00", "12.00"):
+        _seed_feed_flat(
+            account_path="assets.second_checking",
+            when=date(2026, 3, 6),
+            tag=f"import-page-feed{amount}",
+            amount=amount,
+        )
+    picks: dict[str, Any] = {
+        "feed": "assets.second_checking",
+        "card": "liabilities.example_card",
+        "new_card": {"create": {"name": "New Card", "type": "credit_card"}},
+    }
+    for name, target in picks.items():
+        body = {"content": CSV, "account_map": {"__default__": target}}
+        picked = _ok(client.post("/import/csv/preview", json=body))
+        out[f"csv.preview_{name}_picked"] = picked
+        body = {"content": CSV, **_send(picked["suggested_request"])}
+        out[f"csv.preview_{name}"] = _ok(client.post("/import/csv/preview", json=body))
     out["csv.result"] = _ok(client.post("/import/csv", json={"content": CSV, **request}))
 
     # A Quicken file with investment accounts, one fund without a ticker: a

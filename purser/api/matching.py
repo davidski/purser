@@ -93,26 +93,29 @@ class MatchOut(BaseModel):
     )
     expected_lines: list[MatchLineOut] = Field(
         default_factory=list,
-        description="the lines the bank row is split into on a match: the expected split's, "
+        description="the lines the bank transaction is split into on a match: the expected "
+        "split's, "
         "or its schedule's; empty for a one-category row",
     )
     # What confirming makes of the bank row (decision 426). The expected_*
     # fields above keep their meaning: released clients read them (312).
     expected_row_amount: PlainDecimal | None = Field(
         default=None,
-        description="proposed only: the expected amount on the bank row's account, also where "
+        description="proposed only: the expected amount on the bank transaction's account, "
+        "also where "
         "expected_amount is null (a transfer, a split with an account line)",
     )
     recorded_category: str | None = Field(
         default=None,
-        description="proposed only: the category path the bank row is recorded in if the match "
+        description="proposed only: the category path the bank transaction is recorded in if "
+        "the match "
         "is confirmed now; null when it is split (see recorded_lines) and for a transfer",
     )
     recorded_lines: list[RecordedLineOut] = Field(
         default_factory=list,
-        description="proposed only: the lines the bank row is recorded as if the match is "
+        description="proposed only: the lines the bank transaction is recorded as if the match is "
         "confirmed now, the difference placed by the schedule's rule; they sum to the bank "
-        "row's amount. Empty for a one-category row",
+        "transaction's amount. Empty for a one-category row",
     )
     asks_first: bool = Field(
         default=False,
@@ -220,7 +223,7 @@ def _recorded_lines(placement: Placement) -> list[RecordedLineOut]:
 
 
 def _amount_on(expected: Transaction, posted: Transaction) -> Decimal | None:
-    """The expected amount on the bank row's account: a split's or a
+    """The expected amount on the bank transaction's account: a split's or a
     transfer's leg there, not its other account's."""
     accounts = {p.account_id for p in posted.postings if not p.account.is_virtual}
     legs = [p for p in expected.postings if p.account_id in accounts]
@@ -249,7 +252,7 @@ class UnmatchedOut(BaseModel):
             "entry a person or an agent entered, with no schedule) dated on or "
             "before the day it was entered waits the household's entry match window "
             f"(entry_match_days, {core_matching.ENTRY_MATCH_DEFAULT_DAYS} by default) plus "
-            f"{hand_entries.HAND_ENTRY_LAG_DAYS} days for its bank row first; always false "
+            f"{hand_entries.HAND_ENTRY_LAG_DAYS} days for its bank transaction first; always false "
             "for posted"
         ),
     )
@@ -268,8 +271,8 @@ class UnmatchedOut(BaseModel):
             "for a late entry a person or an agent recorded after the fact (dated on or "
             "before the day it was entered), for a transfer recorded as pending from the day "
             "after its date (#1609), or for an occurrence its schedule entered that "
-            "still waits for its bank row past the same wait (#1453), `late_bill` for every "
-            "other late row; null "
+            "still waits for its bank transaction past the same wait (#1453), `late_bill` for "
+            "every other late row; null "
             "when it is not late, a proposal holds it (its review card lists it) or it "
             "waits for `remind_on`; always null for posted"
         ),
@@ -280,9 +283,11 @@ class UnmatchedOut(BaseModel):
     connected: bool | None = Field(
         default=None,
         description=(
-            "one of the row's accounts has a bank feed, so a bank row can come for it "
+            "one of the row's accounts has a bank feed, so a bank transaction can come for it "
             "(GET /expected/{transaction_id}/candidates); false: POST "
-            "/expected/{transaction_id}/settle records what was paid (expected only)"
+            "/expected/{transaction_id}/settle records what was paid (expected only). On a loan "
+            "or property with a feed that transaction need not come, and settle enters a planned "
+            "payment as pending"
         ),
     )
     one_time: bool | None = Field(
@@ -300,7 +305,7 @@ class UnmatchedOut(BaseModel):
     proposed_posted_id: uuid.UUID | None = Field(
         default=None,
         description=(
-            "the bank row an open match proposal pairs this expected with; "
+            "the bank transaction an open match proposal pairs this expected with; "
             "POST /matching/match with this pair confirms the proposal (decision 76)"
         ),
     )
@@ -400,8 +405,9 @@ class LinkPreviewRequest(BaseModel):
         min_length=2,
         max_length=51,
         description=(
-            "the rows a link would join: two one-sided rows, a bank row and a transfer waiting "
-            "for its other side, or a split and the bank row(s) that match its entry"
+            "the rows a link would join: two one-sided rows, a bank transaction and a transfer "
+            "waiting for its other side, or a split and the bank transaction(s) that match "
+            "its entry"
         ),
     )
     counts: bool = Field(
@@ -535,7 +541,7 @@ def _handle(exc: LedgerError) -> HTTPException:
 
 @router.post("/run")
 def run_matching(token: WriteToken, session: DbSession) -> dict[str, int]:
-    """Match open expected transactions against bank rows, then book due entries."""
+    """Match open expected transactions against bank transactions, then book due entries."""
     from purser import due_entries
 
     deferred: set[uuid.UUID] = set()
@@ -707,7 +713,7 @@ def transfer_candidates(
     ] = None,
 ) -> list[TransferCandidateOut]:
     """Opposite-amount pairs across accounts that nothing linked on its own —
-    candidates only, never merged without confirm. A pure read: it emits
+    candidates only, never linked without confirm. A pure read: it emits
     nothing and writes nothing (the matching pass after each import, and the
     daily job, emits `transfer.candidate` and keeps the inbox cards). Pairs
     a person unlinked or rejected as not a transfer are left out; each pair
@@ -747,7 +753,7 @@ class TransferPartnerOut(BaseModel):
 class TransferPartnersOut(BaseModel):
     window_days: int = Field(
         description="the household's transfer window (Settings): a row within it is the one "
-        "'Transfer to' merges on its own"
+        "'Transfer to' links on its own"
     )
     rows: list[TransferPartnerOut]
 
@@ -763,13 +769,13 @@ def transfer_partners(
     token: ReadToken,
     session: DbSession,
     transaction_id: Annotated[
-        uuid.UUID, Query(description="the row to link: a bank row or a manual transaction")
+        uuid.UUID, Query(description="the row to link: a bank transaction or a manual transaction")
     ],
     account: Annotated[str, Query(description="the other account, id or path")],
 ) -> TransferPartnersOut:
     """The rows a person may link `transaction_id` with by hand as a transfer
     to `account`, whatever their dates: that account's live one-sided rows
-    of exactly the opposite amount (bank rows and manual transactions,
+    of exactly the opposite amount (bank transactions and manual transactions,
     decision 242), nearest date first, at most 5. A pure read; POST
     /matching/confirm-transfer links the one picked. The register asks this
     when "Transfer to" finds no row within the window."""
@@ -814,7 +820,7 @@ def reject_transfer_candidate(
     then on the automatic link paths, the candidate list and the inbox leave
     the pair alone; an explicit confirm-transfer can still link it. Repeating
     it changes nothing (`already_rejected`). 422 when the rows no longer
-    pair: both must be live one-sided bank rows of exactly opposite amounts
+    pair: both must be live one-sided bank transactions of exactly opposite amounts
     on two accounts, at most 14 days apart (the widest reach of any
     recommendation: the 7-day band, a transfer_link rule's own window)."""
     from purser import suggestions as suggestions_service
@@ -897,7 +903,7 @@ def competing_proposal(
 def confirm_proposals(
     body: ConfirmProposalsRequest, token: WriteToken, session: DbSession
 ) -> list[MatchOut]:
-    """Confirm both competing proposals together, optionally swapping their bank rows."""
+    """Confirm both competing proposals together, optionally swapping their bank transactions."""
     outcomes: dict[uuid.UUID, dict[str, Any] | None] = {}
     try:
         if security.can_read(token.scopes):
@@ -959,9 +965,9 @@ def reject_match(match_id: uuid.UUID, token: WriteToken, session: DbSession) -> 
 
 @router.post("/match")
 def manual_match(body: ManualMatchRequest, token: WriteToken, session: DbSession) -> MatchOut:
-    """Mark an expected row paid by a bank row (write scope). When the matcher
+    """Mark an expected row paid by a bank transaction (write scope). When the matcher
     already proposed exactly this pair (the unmatched report's
-    `proposed_posted_id`), the proposal is confirmed in place; a bank row
+    `proposed_posted_id`), the proposal is confirmed in place; a bank transaction
     proposed for a different expected is refused, naming it (decision 76)."""
     try:
         expected_id = transaction_identity.resolve(session, body.expected_id)
@@ -1026,7 +1032,7 @@ def return_to_review(
     match is released as by unmatch, and the same pair is proposed
     again with its card open in the suggestions inbox. The matcher leaves a
     returned pair to the person, and an earlier rejection of it is
-    forgotten. 422 when the bank row has moved on (unmatch instead)."""
+    forgotten. 422 when the bank transaction has moved on (unmatch instead)."""
     from purser import suggestions as suggestions_service
 
     try:
@@ -1050,10 +1056,10 @@ def return_to_review(
 
 @router.post("/{match_id}/unmatch")
 def unmatch(match_id: uuid.UUID, token: WriteToken, session: DbSession) -> dict[str, str]:
-    """Undo a confirmed match (write scope): the entry is open again, and for
-    a scheduled transaction the pair is remembered as rejected, so the matcher
-    does not make or suggest it again. Another bank transaction can still
-    match. To be asked about the same pair, use /matching/{match_id}/review."""
+    """Undo a confirmed match (write scope): the entry is open again and the
+    pair is remembered as rejected, so the matcher does not make or suggest it
+    again. Another bank transaction can still match. To be asked about the
+    same pair, use /matching/{match_id}/review."""
     try:
         clone = matching.unmatch(session, match_id=match_id, token=token)
     except LedgerError as exc:
@@ -1066,7 +1072,7 @@ def unmatch(match_id: uuid.UUID, token: WriteToken, session: DbSession) -> dict[
 def confirm_transfer(
     body: ConfirmTransferRequest, token: WriteToken, session: DbSession
 ) -> dict[str, Any]:
-    """Merge a one-sided pair into ONE transfer (write scope). With
+    """Link a one-sided pair into ONE transfer (write scope). With
     `remainder_category` it is a split loan payment: exact cash and principal
     legs plus one interest/fee posting; the response then also carries
     `remainder` and `remainder_category`. A pair with an open kind=transfer_pair

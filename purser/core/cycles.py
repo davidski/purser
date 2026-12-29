@@ -1,8 +1,8 @@
 """Credit-card statement cycles (#674, DESIGN §6, decision 136). No I/O.
 
 A card's statement closes on a day of the month. A full-pay autopay pays
-what the statement showed, less the refunds, credits and payments posted
-after it closed. This module turns a card's posted history and its closing
+what the statement showed, less the refunds, credits and payments made since
+it closed, pending ones too. This module turns a card's history and its closing
 day into the amount each upcoming payment of a card-payment schedule
 projects, and says where each amount came from.
 
@@ -13,7 +13,7 @@ is *owed*: zero or positive, the payment's size.
 
 import calendar
 import itertools
-from collections.abc import Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date as date_type
 from datetime import timedelta
@@ -25,11 +25,13 @@ QUANT = Decimal("0.0001")
 ZERO = Decimal(0)
 
 PAYMENT_STATEMENT_BALANCE = "statement_balance"
+PAYMENT_CYCLE_TO_DATE = "cycle_to_date"
 PAYMENT_MINIMUM_DUE = "minimum_due"
 PAYMENT_FIXED = "fixed"
 PAYMENT_CURRENT_BALANCE = "current_balance"
 PAYMENT_AMOUNTS: tuple[str, ...] = (
     PAYMENT_STATEMENT_BALANCE,
+    PAYMENT_CYCLE_TO_DATE,
     PAYMENT_MINIMUM_DUE,
     PAYMENT_FIXED,
     PAYMENT_CURRENT_BALANCE,
@@ -38,10 +40,12 @@ PAYMENT_AMOUNTS: tuple[str, ...] = (
 LATER_STATEMENT_AVERAGE = "statement_average"
 LATER_SAME_CYCLE_LAST_YEAR = "same_cycle_last_year"
 LATER_FIXED = "fixed"
+LATER_NONE = "none"
 LATER_ESTIMATES: tuple[str, ...] = (
     LATER_STATEMENT_AVERAGE,
     LATER_SAME_CYCLE_LAST_YEAR,
     LATER_FIXED,
+    LATER_NONE,
 )
 
 DEFAULT_LATER_WINDOW = 6
@@ -50,6 +54,7 @@ MAX_LATER_WINDOW = 24
 # Where a cycle-sized amount came from: the forecast's ``basis`` vocabulary
 # (``core.forecasting.AMOUNT_BASES``).
 BASIS_STATEMENT_CLOSE = forecasting.BASIS_STATEMENT_CLOSE  # close passed: what remains
+BASIS_CYCLE_TO_DATE = forecasting.BASIS_CYCLE_TO_DATE  # the same, with no projection
 BASIS_CYCLE_PROJECTION = forecasting.BASIS_CYCLE_PROJECTION  # next payment, close ahead
 BASIS_STATEMENT_AVERAGE = forecasting.BASIS_STATEMENT_AVERAGE
 BASIS_SAME_CYCLE_LAST_YEAR = forecasting.BASIS_SAME_CYCLE_LAST_YEAR
@@ -57,6 +62,7 @@ BASIS_CURRENT_BALANCE = forecasting.EstimateBasis.COUNTERPARTY_BALANCE.value
 BASIS_FIXED = forecasting.BASIS_FIXED
 CYCLE_BASES: tuple[str, ...] = (
     BASIS_STATEMENT_CLOSE,
+    BASIS_CYCLE_TO_DATE,
     BASIS_CYCLE_PROJECTION,
     BASIS_STATEMENT_AVERAGE,
     BASIS_SAME_CYCLE_LAST_YEAR,
@@ -112,7 +118,9 @@ class CardHistory:
     """A card's posted history from ``start`` on, plus its balance before
     ``start``. ``rows`` are (posting date, amount in ledger sign, is_payment):
     a payment is a transfer in from another real account — it settles the
-    card, it is not spending."""
+    card, it is not spending. ``pending_credits`` are (date, amount) of the
+    payments and refunds still pending, of any age: no statement shows them,
+    but the money is on its way to the card."""
 
     start: date_type
     opening: Decimal
@@ -120,6 +128,7 @@ class CardHistory:
     # The first day the card has any history at all (None: no history). A
     # close before it says nothing about the card.
     first_activity: date_type | None
+    pending_credits: tuple[tuple[date_type, Decimal], ...] = ()
 
     def balance_at(self, day: date_type) -> Decimal:
         """Ledger balance at the end of ``day`` (negative = owed)."""
@@ -128,10 +137,19 @@ class CardHistory:
     def owed_at(self, day: date_type) -> Decimal:
         return max(ZERO, -self.balance_at(day))
 
-    def credits_after(self, close: date_type, through: date_type) -> Decimal:
-        """Payments, refunds and credits posted after ``close`` up to
-        ``through``: every positive row in (close, through]."""
-        return sum((amt for d, amt, _ in self.rows if close < d <= through and amt > 0), ZERO)
+    def credits_after(
+        self, close: date_type, through: date_type, *, held: Decimal | None = None
+    ) -> Decimal:
+        """Payments, refunds and credits the balance at ``close`` leaves out,
+        up to ``through``: every positive posted row in (close, through], and
+        every pending credit dated by ``through``, one dated before the close
+        too (it was still pending, so the statement did not show it). One
+        credit of exactly ``held`` is left out."""
+        credits = [amt for d, amt, _ in self.rows if close < d <= through and amt > 0]
+        credits += [amt for d, amt in self.pending_credits if d <= through]
+        if held is not None and held in credits:
+            credits.remove(held)
+        return sum(credits, ZERO)
 
     def spending(self, after: date_type, through: date_type) -> Decimal:
         """Net spending in (after, through]: charges less refunds, payments
@@ -144,12 +162,15 @@ class CardHistory:
         return self.first_activity is not None and self.first_activity <= close
 
 
-def remaining_statement(history: CardHistory, close: date_type, today: date_type) -> Decimal:
+def remaining_statement(
+    history: CardHistory, close: date_type, through: date_type, *, held: Decimal | None = None
+) -> Decimal:
     """What is still owed of the statement that closed on ``close``: the
-    balance owed at the close less every credit posted since, never below
-    zero."""
+    balance owed at the close less every credit since, dated by ``through``,
+    never below zero. ``held`` is the size of the bank transaction proposed
+    for this very payment: it is the payment, not a credit that reduces it."""
     owed = history.owed_at(close)
-    return max(ZERO, owed - history.credits_after(close, today)).quantize(QUANT)
+    return max(ZERO, owed - history.credits_after(close, through, held=held)).quantize(QUANT)
 
 
 def statement_balances(
@@ -212,6 +233,9 @@ class SlotFigure:
     amount: Decimal
     basis: str
     close: date_type | None = None
+    # Zero because the closed statement has been paid, not because nothing
+    # was owed at its close.
+    paid: bool = False
 
 
 def plan_payments(
@@ -221,19 +245,32 @@ def plan_payments(
     history: CardHistory,
     current_owed: Decimal,
     today: date_type,
+    answered: Collection[date_type] = (),
+    held: Mapping[date_type, Decimal] | None = None,
+    next_slot: date_type | None = None,
 ) -> dict[date_type, SlotFigure]:
     """Size each unpaid payment slot of a card-payment schedule.
 
     ``slots`` are (slot date, the rule's previous slot date) in date order:
     every slot still unpaid (overdue ones too) and every future slot to plan.
     ``current_owed`` is what the card owes now, pendings included.
+    ``answered`` are the slots whose payment is no longer only planned: entered,
+    skipped, or held by a bank row. They keep a figure but take nothing from
+    the slots after them, whose money ``current_owed`` already shows.
+    ``held`` is, for a slot with a bank transaction proposed for it, that
+    transaction's size: the slot keeps the figure it had without it, so the
+    match compares the payment with what was planned.
+    ``next_slot`` is the rule's slot after the last of ``slots``, None when
+    it has none. A credit dated before the slot that follows pays this one's
+    statement, a payment made late too.
 
     Precedence (recorded statements and overrides sit above this, on the
     instance): a slot whose close has passed pays what remains of that
     statement; the first slot whose close is still ahead pays a projection
     (what is owed now, less the closed statements still to be paid, plus
-    the average daily spending until the close); every later slot takes the
-    later estimate. ``current_balance`` pays the current balance on the
+    the average daily spending until the close, which ``cycle_to_date``
+    leaves out); every later slot takes the later estimate, and ``none``
+    plans nothing for it. ``current_balance`` pays the current balance on the
     first unpaid slot instead. The payment setting then applies: a fixed
     payment never pays more than a known statement, minimum due falls back
     to the schedule's amount (a recorded statement supplies the real one)."""
@@ -244,6 +281,8 @@ def plan_payments(
     later_default = average if average is not None else plan.fallback
 
     def later(close: date_type | None) -> SlotFigure:
+        if plan.later_estimate == LATER_NONE:
+            return SlotFigure(ZERO, BASIS_FIXED, close)
         if plan.later_estimate == LATER_FIXED:
             return SlotFigure(plan.fixed_amount or ZERO, BASIS_FIXED, close)
         if plan.later_estimate == LATER_SAME_CYCLE_LAST_YEAR and close is not None:
@@ -267,11 +306,12 @@ def plan_payments(
     pending_closed = ZERO  # closed statements still to be paid, in slot order
     projected = False
     current_taken = False
-    for slot, previous in slots:
+    following = [slot for slot, _ in slots[1:]] + [next_slot]
+    for (slot, previous), after in zip(slots, following, strict=False):
         close = statement_close_for(slot, previous, plan.close_day)
         if plan.payment_amount == PAYMENT_CURRENT_BALANCE:
             if not current_taken:
-                current_taken = True
+                current_taken = slot not in answered
                 out[slot] = SlotFigure(current_owed.quantize(QUANT), BASIS_CURRENT_BALANCE, close)
             else:
                 out[slot] = later(close)
@@ -280,21 +320,37 @@ def plan_payments(
             out[slot] = SlotFigure(ZERO, BASIS_STATEMENT_CLOSE, None)
             continue
         if close <= today and history.covers(close):
-            remaining = remaining_statement(history, close, today)
-            pending_closed += remaining
+            # ``current_owed`` shows credits dated ahead too: they pay this
+            # statement unless they are dated for the next payment.
+            through = date_type.max if after is None else max(today, after - timedelta(days=1))
+            remaining = remaining_statement(history, close, through, held=(held or {}).get(slot))
+            if slot not in answered:
+                pending_closed += remaining
             out[slot] = apply_payment(
-                SlotFigure(remaining, BASIS_STATEMENT_CLOSE, close), known=True
+                SlotFigure(
+                    remaining,
+                    BASIS_STATEMENT_CLOSE,
+                    close,
+                    paid=remaining == 0 and history.owed_at(close) > 0,
+                ),
+                known=True,
             )
             continue
         if not projected and close > today:
-            projected = True
+            projected = slot not in answered
             ahead = max(ZERO, current_owed - pending_closed)
+            if plan.payment_amount == PAYMENT_CYCLE_TO_DATE:
+                out[slot] = SlotFigure(ahead.quantize(QUANT), BASIS_CYCLE_TO_DATE, close)
+                continue
             figure = (ahead + rate * (close - today).days).quantize(QUANT)
             out[slot] = apply_payment(
                 SlotFigure(figure, BASIS_CYCLE_PROJECTION, close), known=False
             )
             continue
-        out[slot] = apply_payment(later(close), known=False)
+        planned = later(close)
+        out[slot] = (
+            planned if plan.later_estimate == LATER_NONE else apply_payment(planned, known=False)
+        )
     return out
 
 

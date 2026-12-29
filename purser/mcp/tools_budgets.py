@@ -229,6 +229,15 @@ async def list_budgets(include_archived: bool = False) -> dict[str, Any]:
 _DETAIL_STATES = frozenset({"over", "projected_over"})
 
 
+def _shown_name(row: dict[str, Any]) -> dict[str, str]:
+    """A row's ``name`` (``charts.name_budget_lines``), left out when it is
+    only the category's last label as words, which the widget writes itself:
+    most rows, and a row's room is short."""
+    from purser.suggestions import path_leaf_label
+
+    return {} if row["name"] == path_leaf_label(row["category"]) else {"name": row["name"]}
+
+
 def _compact_line(
     row: dict[str, Any],
     *,
@@ -237,14 +246,15 @@ def _compact_line(
     implied: tuple[date, date] | None = None,
 ) -> dict[str, Any]:
     """A status row inline: category, budget, actual, left and state, the
-    markers (income, period outside the month view, parent for a
-    sub-allocation, carved_from, covered_from/covered_to on a shorter
-    window) and scheduled_remaining when something is still expected (it
-    explains ``left``). A span equal to ``implied`` (the budget started
-    inside the view: its start to the view's end, which the answer states
-    once as budget.starts_on) is not repeated on the row. ``detail`` adds
-    the pace, year to date and everything-else figures."""
-    out: dict[str, Any] = {"category": row["category"]}
+    name when it says more than the category (``_shown_name``), the markers
+    (income, period outside the month view, parent for a sub-allocation,
+    carved_from, covered_from/covered_to on a shorter window) and
+    scheduled_remaining when something is still expected (it explains
+    ``left``). A span equal to ``implied`` (the budget started inside the
+    view: its start to the view's end, which the answer states once as
+    budget.starts_on) is not repeated on the row. ``detail`` adds the pace,
+    year to date and everything-else figures."""
+    out: dict[str, Any] = {"category": row["category"], **_shown_name(row)}
     if row["kind"] == "income":
         out["kind"] = "income"
     if view != "month":
@@ -401,7 +411,9 @@ async def budget_status(
     (carved_from) and counts beside it. Totals count top-most lines only,
     as sums of the rounded rows.
 
-    Each row: category, budget, actual, left (budget less actual less
+    Each row: category, name (what to call the line, present when the
+    category's last part does not say it: two lines called Insurance carry
+    their parents' names), budget, actual, left (budget less actual less
     scheduled_remaining, what schedules still expect this period; absent
     means none), state. Expense: over (actual above budget), projected_over
     (actual plus scheduled_remaining above it) or on_track. Income:
@@ -429,7 +441,7 @@ async def budget_status(
     Apps hosts."""
 
     def op(session: Session) -> CallToolResult:
-        from purser import budgets
+        from purser import budgets, charts
         from purser.ledger import LedgerError
 
         target = _resolve(session, budget)
@@ -443,6 +455,7 @@ async def budget_status(
             end=_day(end, "end"),
             category=category or None,
         )
+        charts.name_budget_lines(session, out)
         view = out["view"]
         ranked = sorted(
             [("lines", r) for r in out["lines"]]
@@ -486,6 +499,7 @@ async def budget_status(
         if covering is not None:
             base["covering_line"] = {
                 "category": covering["category"],
+                **_shown_name(covering),
                 **({"kind": "income"} if covering["kind"] == "income" else {}),
                 "period": covering["period"],
                 "budget": str(covering["budget"]),

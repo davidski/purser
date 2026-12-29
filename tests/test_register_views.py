@@ -213,8 +213,9 @@ class TestUnmatched:
             entry: "hand_entry",
             to_wallet: "transfer_side",
         }
-        # The wallet has no feed: its side waits for nothing.
-        assert _ids(client, ["unmatched"], CASH) == set()
+        # The wallet has no feed: its side waits for no bank, only for a
+        # person to clear it.
+        assert _why(client, ["unmatched"], CASH) == {to_wallet: None}
         # The split waits on the plan, not on the account it splits.
         assert _why(client, ["unmatched"], PLAN) == {split: "split_entry"}
         row = _page(client, ["unmatched"], PLAN)["items"][0]
@@ -258,7 +259,8 @@ class TestUnmatched:
         assert _ids(client, ["unmatched"], CHECKING) == {transfer}
         _absorb(client, migrated_engine, transfer, CHECKING, "-60.00")
         assert _ids(client, ["unmatched"], CHECKING) == set()
-        assert _ids(client, ["unmatched"]) == set()
+        # The wallet's side is a person's to clear.
+        assert _why(client, ["unmatched"]) == {transfer: None}
 
     def test_a_transfer_between_two_manual_accounts_is_not_unmatched(
         self, client: TestClient
@@ -276,19 +278,23 @@ class TestUnmatched:
                 },
             )
         )
-        assert _ids(client, ["unmatched"]) == set()
+        # Listed, because nobody cleared it, and waiting for no bank.
+        assert _why(client, ["unmatched"]) == {made["id"]: None}
         assert _why(client, ["pending"], CASH) == {made["id"]: None}
 
     def test_a_posted_transfer_and_a_bank_row_made_a_transfer_are_not_unmatched(
         self, client: TestClient, migrated_engine: Engine
     ) -> None:
-        _transfer(client, CASH, status="posted")
+        posted = _transfer(client, CASH, status="posted")
         bank = _imported(
             client, migrated_engine, CHECKING, "-80.00", today(), "ATM WITHDRAWAL", "pending"
         )
         converted = _ok(client.patch(f"/transactions/{bank}", json={"category": f"[{CASH}]"}))
         assert converted["is_transfer"] is True and converted["status"] == "pending"
-        assert _ids(client, ["unmatched"]) == set()
+        # A wallet's side is a person's to clear, and waits for no bank. The
+        # other row has no fetch here, so it reads as a file's.
+        assert _why(client, ["unmatched"]) == {posted: None}
+        assert _ids(client, ["unmatched"], CHECKING) == set()
 
     def test_a_split_entry_stops_being_unmatched_when_it_is_kept(self, client: TestClient) -> None:
         split = _waiting_split(client)

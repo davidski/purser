@@ -437,7 +437,7 @@ class TestBacking:
         assert all(_head(f) == f for f in funds)
         # Un-split is refused while a merge settles a line (#1042 A8).
         refused = client.delete(f"/transactions/{head}/split")
-        assert refused.status_code == 422 and "unmerge it first" in refused.json()["detail"]
+        assert refused.status_code == 422 and "undo the match first" in refused.json()["detail"]
         _unmerge_all(client, head)
         restored = sorted(
             (_row(migrated_engine, f)["status"], _row(migrated_engine, f)["content_hash"])
@@ -471,7 +471,7 @@ class TestBacking:
             ("twice", "back one line only"),
             ("category_line", "only an [Account] line is backed"),
             ("matched", "has a match with a scheduled transaction"),
-            ("manual", "not a bank row"),
+            ("manual", "not a bank transaction"),
             ("split", "is a split"),
         ],
     )
@@ -696,7 +696,7 @@ class TestRefusals:
         body = _ok(_split(client, manual, lines))
         assert body["transaction_id"] == manual and body["replaces_id"] is None  # in place
         resp = client.post(f"/transactions/{manual}/void")
-        assert resp.status_code == 422 and "unmerge it first" in resp.json()["detail"]
+        assert resp.status_code == 422 and "undo the match first" in resp.json()["detail"]
 
 
 class TestReplaceAndUnsplit:
@@ -717,7 +717,7 @@ class TestReplaceAndUnsplit:
             {"category": f"[{RETIREMENT}]", "amount": "-400.00", "backing_ids": [_head(keep)]},
         ]
         refused = _split(client, first, second_lines)
-        assert refused.status_code == 422 and "unmerge it first" in refused.json()["detail"]
+        assert refused.status_code == 422 and "undo it first" in refused.json()["detail"]
         _unmerge_all(client, first)
         assert _balances(client)[RETIREMENT] == D("1200.00")  # the entry and both rows
         body = _ok(_split(client, _head(first), second_lines))

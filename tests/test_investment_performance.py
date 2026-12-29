@@ -19,7 +19,8 @@ from sqlalchemy.orm import Session
 from purser import db, ledger
 from purser.core import performance as perf
 from purser.holdings import service
-from purser.models import SecurityPrice
+from purser.investments import series as inv
+from purser.models import Account, HoldingsSnapshot, SecurityPrice
 from tests.conftest import today
 from tests.test_performance_flows import _account, _close, _event, _flat, _position, _transfer
 
@@ -881,6 +882,620 @@ class TestLotReturns:
         spec = admin_client.app.openapi()  # type: ignore[attr-defined]
         declared = spec["paths"]["/positions/{position_id}/lots"]["get"][OPENAPI_KEY]
         assert SETTINGS in declared["topics"]
+
+
+def _feed_set(
+    session: Session, account: Account, n: int, symbol: str, quantity: int, value: int
+) -> None:
+    session.add(
+        HoldingsSnapshot(
+            account_id=account.id,
+            as_of=_ago(n),
+            symbol=symbol,
+            quantity=D(quantity),
+            market_value=D(value),
+            source="feed",
+        )
+    )
+
+
+class TestPaidOutOnADayTheSharesMove:
+    """What a security paid out on a day is the day's residual against its
+    own total return less the value of the shares that arrived or left that
+    day, whatever else happened that day (decision 466).
+
+    Every ledger here stores the provider's closes first, so the projection
+    writes a set on each of them, as after the price job."""
+
+    def _broker(self, admin_client: TestClient, session: Session) -> Account:
+        _tiingo(admin_client)
+        checking = _account(session, "Checking", "checking")
+        _flat(session, checking, "income.salary", "50000", _ago(500))
+        broker = _account(session, "Broker")
+        _transfer(session, checking, broker, "20000", _ago(120))
+        return broker
+
+    def _closes(
+        self,
+        session: Session,
+        symbol: str,
+        closes: dict[int, str],
+        dividends: dict[int, str],
+        *,
+        first: int = 110,
+        splits: dict[int, int] | None = None,
+    ) -> None:
+        """A provider close every day from ``first`` days ago to yesterday:
+        ``closes`` gives the close from a day on, ``dividends`` what one
+        share paid on its ex-date. The factor is the provider's: the close
+        and the dividend over the close before, in the same shares."""
+        before: Decimal | None = None
+        close = D(closes[first])
+        for n in range(first, 0, -1):
+            close = D(closes.get(n, close))
+            factor = None
+            if before is not None:
+                split = (splits or {}).get(n, 1)
+                factor = split * (close + D(dividends.get(n, "0"))) / before
+            session.add(
+                SecurityPrice(
+                    symbol=symbol,
+                    price_date=_ago(n),
+                    source="tiingo",
+                    close=close,
+                    total_return_factor=factor,
+                )
+            )
+            before = close
+        session.flush()
+
+    def _own(self, admin_client: TestClient, broker: Account, symbol: str) -> dict:  # type: ignore[type-arg]
+        """The holding's own figures, once they agree with its row in the
+        breakdown by holding and with its portfolio line."""
+        account = str(broker.id)
+        page = _get(admin_client, account=account, symbol=symbol, period="1y")
+        own, fig = page["holding"], page["figures"]
+        body = _get(admin_client, account=account, period="1y", breakdown="holding")
+        (row,) = [r for r in body["rows"] if r["key"] == symbol]
+        portfolio = admin_client.get(
+            "/holdings/portfolio", params={"account": account, "period": "1y"}
+        ).json()
+        for line in portfolio["accounts"][0]["lines"]:
+            if line["symbol"] == symbol:  # a holding sold out has none
+                assert D(line["performance"]["gain"]) == D(own["gain_on_it"])
+                assert line["performance"]["return"] == own["return"]
+        assert D(row["gain"]) == D(own["gain_on_it"])
+        assert D(row["money_added"]) + D(row["joined"]) == D(own["money_added"])
+        # A holding bought in the period starts on what its first day put in.
+        assert D(fig["start_value"]) + D(fig["money_added"]) + D(fig["joined"]) == (
+            D(row["start_value"]) + D(row["money_added"]) + D(row["joined"])
+        )
+        assert row["return"] == own["return"]
+        paid = [x.get("paid_out") for x in (row, own)]
+        assert paid == [None, None] or D(paid[0]) == D(paid[1])
+        # Nothing counts twice: the rows still add up to the account.
+        assert sum(D(r["gain"]) for r in body["rows"]) == D(body["figures"]["gain"])
+        return own  # type: ignore[no-any-return]
+
+    def test_a_dividend_reinvested_on_its_ex_date(
+        self, admin_client: TestClient, session: Session
+    ) -> None:
+        """300 shares at 10.00 pay 0.10 each, and the count is 303 the same
+        day: 30.00 paid out, and a gain of 30.00."""
+        broker = self._broker(admin_client, session)
+        self._closes(session, "QREINV", {110: "10"}, {40: "0.10"})
+        position = _position(session, broker, "QREINV", "300", _ago(100))
+        _event(session, position, "set_quantity", "303", _ago(40))
+        session.commit()
+        own = self._own(admin_client, broker, "QREINV")
+        assert D(own["paid_out"]) == D(30)
+        assert D(own["gain_on_it"]) == D(30)
+        # What was put in is the same: the first count and the new shares.
+        assert D(own["money_added"]) == D(3030)
+        # To the account a count entered by hand is money added, no income:
+        # its gain is 0, and the row for the rest answers for the difference.
+        body = _get(admin_client, account=str(broker.id), period="1y", breakdown="holding")
+        assert D(body["figures"]["gain"]) == 0
+        assert D(body["rows"][-1]["gain"]) == D(-30)
+
+    @pytest.mark.parametrize(
+        ("kind", "shares", "extra", "gain"),
+        [
+            # Bought with cash at 10.30 while the close was 10.40: the price
+            # (100 x 0.40), the dividend (100 x 0.20) and the bargain
+            # (10 x 0.10) are all the holding's gain.
+            ("buy", "10", {"price": D("10.30"), "funded_from": "cash"}, "61"),
+            # In kind: the new shares count at the close, so no bargain.
+            ("buy", "10", {"price": D("10.30"), "funded_from": "none"}, "60"),
+            (
+                "vest",
+                "10",
+                {
+                    "price": D("10.40"),
+                    "gross_quantity": D(10),
+                    "withheld_quantity": D(0),
+                },
+                "60",
+            ),
+            # Sold to zero at 10.50, above the close: + 100 x 0.10.
+            ("sell", "100", {"price": D("10.50"), "proceeds_to": "cash"}, "70"),
+            ("sell", "40", {"price": D("10.50"), "proceeds_to": "cash"}, "64"),
+            ("transfer_out", "100", {}, "60"),
+        ],
+    )
+    def test_shares_that_move_on_an_ex_date(
+        self,
+        admin_client: TestClient,
+        session: Session,
+        kind: str,
+        shares: str,
+        extra: dict[str, object],
+        gain: str,
+    ) -> None:
+        """The dividend is paid on the 100 shares held the day before,
+        whatever arrives or leaves that day; a trade's own price stays the
+        holding's gain and is never read as a dividend."""
+        broker = self._broker(admin_client, session)
+        self._closes(session, "QMOVE", {110: "10", 40: "10.40"}, {40: "0.20"})
+        position = _position(session, broker, "QMOVE", "100", _ago(100))
+        _event(session, position, kind, shares, _ago(40), **extra)
+        session.commit()
+        own = self._own(admin_client, broker, "QMOVE")
+        assert D(own["paid_out"]) == D(20)
+        assert D(own["gain_on_it"]) == D(gain)
+
+    def test_a_money_market_fund_gains_what_it_paid(
+        self, admin_client: TestClient, session: Session
+    ) -> None:
+        """At a constant 1.00 every dividend buys shares on its own day: over
+        six months the gain is the dividends' sum, on the holding and on the
+        account, and "Cash and other" carries none of it."""
+        broker = self._broker(admin_client, session)
+        days = [110, 90, 70, 50, 30, 10]
+        self._closes(session, "QMMKT", {115: "1"}, dict.fromkeys(days, "0.004"), first=115)
+        position = _position(session, broker, "QMMKT", "0", _ago(114))
+        _event(session, position, "buy", "10000", _ago(112), price=D(1), funded_from="cash")
+        held, dividends = D(10000), D(0)
+        for n in days:
+            paid = (held * D("0.004")).quantize(D("0.01"))
+            _flat(session, broker, "income.dividends", str(paid), _ago(n))
+            _event(session, position, "buy", str(paid), _ago(n), price=D(1), funded_from="cash")
+            held, dividends = held + paid, dividends + paid
+        session.commit()
+        own = self._own(admin_client, broker, "QMMKT")
+        assert abs(D(own["paid_out"]) - dividends) < D("0.05")  # cents rounded six times
+        assert D(own["gain_on_it"]) == D(own["paid_out"])
+        body = _get(admin_client, account=str(broker.id), period="1y", breakdown="holding")
+        assert D(body["figures"]["gain"]) == dividends
+        other = body["rows"][-1]
+        assert other["kind"] == "other" and abs(D(other["gain"])) < D("0.05")
+
+    def test_reinvested_on_the_ex_date_or_the_day_after_gains_the_same(
+        self, admin_client: TestClient, session: Session
+    ) -> None:
+        """The price moves over the months but not between an ex-date and the
+        day after: the day a reinvestment is dated changes no figure."""
+        broker = self._broker(admin_client, session)
+        closes = {110: "20", 91: "21.50", 80: "22", 61: "19.80", 50: "20.40", 31: "23", 12: "22.7"}
+        dividends = {90: "0.31", 60: "0.28", 30: "0.35"}
+        figures = []
+        for symbol, later in (("QSAME", 0), ("QNEXT", 1)):
+            self._closes(session, symbol, closes, dividends)
+            position = _position(session, broker, symbol, "250", _ago(100))
+            held = D(250)
+            for n, per_share in dividends.items():
+                close = D(closes[n + 1])
+                held += (held * D(per_share) / close).quantize(D("0.0001"))
+                _event(session, position, "set_quantity", str(held), _ago(n - later))
+            session.commit()
+            figures.append(self._own(admin_client, broker, symbol))
+        same, after = figures
+        assert D(same["paid_out"]) > D(230)
+        for field in ("paid_out", "gain_on_it", "money_added"):
+            assert abs(D(same[field]) - D(after[field])) <= D("0.01"), field
+
+    @pytest.mark.parametrize("reinvested", [False, True])
+    def test_a_split_on_an_ex_date(
+        self, admin_client: TestClient, session: Session, reinvested: bool
+    ) -> None:
+        """A 2:1 split puts nothing in; the 200 shares after it paid 0.05
+        each, reinvested that day or not."""
+        broker = self._broker(admin_client, session)
+        self._closes(session, "QSPDV", {110: "10", 40: "5"}, {40: "0.05"}, splits={40: 2})
+        position = _position(session, broker, "QSPDV", "100", _ago(100))
+        service.record_split(
+            session,
+            position_id=position,
+            occurred_on=_ago(40),
+            numerator=2,
+            denominator=1,
+            token=None,
+        )
+        if reinvested:
+            _event(session, position, "set_quantity", "202", _ago(40))
+        session.commit()
+        own = self._own(admin_client, broker, "QSPDV")
+        assert D(own["paid_out"]) == D(10)
+        assert D(own["gain_on_it"]) == D(10)
+        assert D(own["money_added"]) == D(1010 if reinvested else 1000)
+        assert len(own["changes"]) == (1 if reinvested else 0)
+
+    def test_a_feed_split_on_an_ex_date(self, admin_client: TestClient, session: Session) -> None:
+        self._broker(admin_client, session)
+        self._closes(session, "QSPFD", {110: "100", 40: "50"}, {40: "0.50"}, splits={40: 2})
+        plan = _account(session, "Plan", manual=False)
+        for n in range(60, -1, -1):
+            _feed_set(session, plan, n, "QSPFD", 10 if n > 40 else 20, 1000)
+        session.commit()
+        own = self._own(admin_client, plan, "QSPFD")
+        assert D(own["paid_out"]) == D(10)  # 20 x 0.50
+        assert D(own["gain_on_it"]) == D(10)
+        assert D(own["money_added"]) == 0 and own["changes"] == []
+
+    def test_a_switch_of_source_on_an_ex_date_joins_the_whole_step(
+        self, admin_client: TestClient, session: Session
+    ) -> None:
+        """The day an account's holdings go from the bank's to hand
+        tracking, the step between the two records is the account joining
+        again: neither the market nor a dividend is read out of it. The
+        dividend 10 days later counts."""
+        self._broker(admin_client, session)
+        self._closes(session, "QSWIT", {110: "10", 40: "11"}, {40: "0.10", 30: "0.30"})
+        plan = _account(session, "Plan", manual=False)
+        for n in range(60, 40, -1):
+            _feed_set(session, plan, n, "QSWIT", 100, 1000)
+        session.flush()
+        ledger.update_account(
+            session, account_id=plan.id, holdings_source="manual", actor_token_id=None
+        )
+        _position(session, plan, "QSWIT", "100", _ago(40))
+        session.commit()
+        own = self._own(admin_client, plan, "QSWIT")
+        assert D(own["paid_out"]) == D(30)
+        assert D(own["gain_on_it"]) == D(30)
+        # The step, 1,000.00 to 1,100.00, is the page's money added (#1762).
+        fig = _get(admin_client, account=str(plan.id), symbol="QSWIT", period="1y")["figures"]
+        assert (D(fig["start_value"]), D(fig["money_added"])) == (1000, 100)
+
+    @pytest.mark.parametrize(
+        ("held", "closes", "dividends", "trades", "gain", "paid_out"),
+        [
+            # A first purchase at 9.90 against a close of 10.00.
+            ("0", {}, {}, [("buy", "40", 40, "9.90", 38, "0")], "4", "0"),
+            # And another trade on the very day that cash lands.
+            (
+                "0",
+                {},
+                {},
+                [("buy", "40", 40, "9.90", 39, "0"), ("buy", "10", 39, "9.90", 39, "0")],
+                "5",
+                "0",
+            ),
+            (
+                "0",
+                {},
+                {},
+                [("buy", "40", 40, "9.90", 39, "0"), ("buy", "10", 39, "9.90", 38, "0")],
+                "5",
+                "0",
+            ),
+            (
+                "0",
+                {},
+                {},
+                [("buy", "40", 40, "9.90", 39, "0"), ("sell", "40", 39, "10", 38, "0")],
+                "4",
+                "0",
+            ),
+            # More shares, with a fee: 40 x 0.10 less 3.00.
+            ("100", {}, {}, [("buy", "40", 40, "9.90", 38, "3")], "1", "0"),
+            # Sold, in part and to zero.
+            ("100", {}, {}, [("sell", "40", 40, "10", 38, "0")], "0", "0"),
+            ("100", {}, {}, [("sell", "100", 40, "10", 38, "2")], "-2", "0"),
+            # Still on its way today.
+            ("0", {}, {}, [("buy", "40", 1, "9.90", -1, "0")], "4", "0"),
+            ("100", {}, {}, [("sell", "40", 0, "10", -2, "0")], "0", "0"),
+            ("100", {}, {}, [("sell", "100", 0, "10", -2, "0")], "0", "0"),
+            # The price rises 1.00, or the security pays 0.10, before the cash
+            # lands: on the shares held, never on the cash.
+            ("100", {39: "11"}, {}, [("sell", "40", 40, "10", 38, "0")], "60", "0"),
+            ("0", {39: "11"}, {}, [("buy", "40", 40, "10", 38, "0")], "40", "0"),
+            ("100", {}, {39: "0.10"}, [("sell", "40", 40, "10", 38, "0")], "6", "6"),
+        ],
+    )
+    def test_a_trade_whose_cash_lands_on_a_later_day(
+        self,
+        admin_client: TestClient,
+        session: Session,
+        held: str,
+        closes: dict[int, str],
+        dividends: dict[int, str],
+        trades: list[tuple[str, str, int, str, int, str]],
+        gain: str,
+        paid_out: str,
+    ) -> None:
+        """The holdings set carries a trade's cash in the holding's row until
+        it lands (decision 104). It is the account's cash: the holding
+        neither gains nor pays it out, on the trade's day, the day it lands
+        or between (#1718)."""
+        broker = self._broker(admin_client, session)
+        self._closes(session, "QLATE", {110: "10", **closes}, dividends)
+        position = _position(session, broker, "QLATE", held, _ago(100))
+        for kind, shares, on, price, lands, fees in trades:
+            side = {"funded_from": "cash"} if kind == "buy" else {"proceeds_to": "cash"}
+            _event(
+                session,
+                position,
+                kind,
+                shares,
+                _ago(on),
+                price=D(price),
+                fees=D(fees),
+                settle_on=_ago(lands),
+                **side,
+            )
+        session.commit()
+        own = self._own(admin_client, broker, "QLATE")
+        assert D(own["gain_on_it"]) == D(gain)
+        assert D(own["paid_out"]) == D(paid_out)
+
+    def test_a_line_with_cash_in_transit_is_figured_on_its_shares(
+        self, admin_client: TestClient, session: Session
+    ) -> None:
+        """40 of 100 shares sold today, the cash two days away: the line is
+        still worth both, its performance is the 60 shares' (600.00 put in,
+        no gain) and the 400.00 is in "Cash and other"."""
+        broker = self._broker(admin_client, session)
+        self._closes(session, "QTRAN", {110: "10"}, {})
+        position = _position(session, broker, "QTRAN", "100", _ago(100))
+        _event(
+            session,
+            position,
+            "sell",
+            "40",
+            today(),
+            price=D(10),
+            proceeds_to="cash",
+            settle_on=_ago(-2),
+        )
+        session.commit()
+        account = str(broker.id)
+        body = admin_client.get(
+            "/holdings/portfolio", params={"account": account, "period": "1y"}
+        ).json()
+        (line,) = body["accounts"][0]["lines"]
+        assert D(line["market_value"]) == D(1000) and D(line["in_transit"]) == D(400)
+        assert D(line["performance"]["basis"]) == D(600)
+        assert D(line["performance"]["gain"]) == 0
+        rows = _get(admin_client, account=account, period="1y", breakdown="holding")
+        (holding, other) = rows["rows"]
+        assert D(holding["end_value"]) == D(600) and D(other["end_value"]) == D(20400)
+        assert D(rows["figures"]["end_value"]) == D(21000)
+
+    def test_two_trades_on_one_ex_date(self, admin_client: TestClient, session: Session) -> None:
+        """Bought 10 at 10.30 and sold 5 at 10.50, the close 10.40: 40.00 from
+        the price, 20.00 from the dividend, 1.00 and 0.50 from the trades."""
+        broker = self._broker(admin_client, session)
+        self._closes(session, "QTWOT", {110: "10", 40: "10.40"}, {40: "0.20"})
+        position = _position(session, broker, "QTWOT", "100", _ago(100))
+        _event(session, position, "buy", "10", _ago(40), price=D("10.30"), funded_from="cash")
+        _event(session, position, "sell", "5", _ago(40), price=D("10.50"), proceeds_to="cash")
+        session.commit()
+        own = self._own(admin_client, broker, "QTWOT")
+        assert D(own["paid_out"]) == D(20)
+        assert D(own["gain_on_it"]) == D("61.50")
+
+    def test_an_ex_date_against_a_benchmark_and_by_asset_class(
+        self, admin_client: TestClient, session: Session
+    ) -> None:
+        """A flat benchmark given the same money trails by the dividend, and
+        each asset class carries its part of what was paid out."""
+        broker = self._broker(admin_client, session)
+        self._closes(session, "QCMP", {110: "10"}, {40: "0.10"})
+        _provider_closes(session, "QBENCH", 380)
+        position = _position(session, broker, "QCMP", "300", _ago(100))
+        _event(session, position, "set_quantity", "303", _ago(40))
+        session.commit()
+        resp = admin_client.put(
+            "/investments/allocation/mix",
+            json={"symbol": "QCMP", "mix": {"us_stocks": "60", "bonds": "40"}},
+        )
+        assert resp.status_code == 200, resp.text
+        account = str(broker.id)
+        own = _get(admin_client, account=account, symbol="QCMP", period="1y", benchmark="QBENCH")
+        (bench,) = own["benchmarks"]
+        assert D(bench["end_value"]) == D(3030) and D(bench["difference_value"]) == D(30)
+        assert D(bench["difference_points"]) == D(own["holding"]["return"]["value"]) > 0
+        body = _get(
+            admin_client,
+            account=account,
+            period="1y",
+            breakdown="asset_class",
+            benchmark="QBENCH",
+        )
+        rows = {r["key"]: r for r in body["rows"]}
+        for key, paid in (("us_stocks", "18"), ("bonds", "12")):
+            assert D(rows[key]["paid_out"]) == D(rows[key]["gain"]) == D(paid)
+            assert rows[key]["return"] == own["holding"]["return"]
+            assert D(rows[key]["vs_benchmark_points"]) == D(bench["difference_points"])
+        assert sum(D(r["gain"]) for r in body["rows"]) == D(body["figures"]["gain"])
+
+    @pytest.mark.parametrize(
+        ("trades", "figures", "benchmark_end", "rate"),
+        [
+            # 10 bought at 10.00 and sold at 15.00 in a day, then 1 kept:
+            # 100.00 in and 150.00 out before the first day it is held.
+            (
+                [(40, "buy", "10", "10"), (40, "sell", "10", "15"), (10, "buy", "1", "10")],
+                {"start_value": "10", "money_added": "-50", "gain": "50", "end_value": "10"},
+                "-40",
+                "0.00",
+            ),
+            # Held and sold out at 10.00, then a day trade that lost 1.00.
+            (
+                [
+                    (40, "buy", "1", "10"),
+                    (30, "sell", "1", "10"),
+                    (10, "buy", "1", "10"),
+                    (10, "sell", "1", "9"),
+                ],
+                {"start_value": "10", "money_added": "-9", "gain": "-1", "end_value": "0"},
+                "1",
+                "0.00",
+            ),
+            # First bought today, 1.00 under the close.
+            (
+                [(0, "buy", "1", "9")],
+                {"start_value": "0", "money_added": "9", "gain": "1", "end_value": "10"},
+                "9",
+                None,
+            ),
+        ],
+    )
+    def test_the_page_counts_every_days_result_as_its_row_does(
+        self,
+        admin_client: TestClient,
+        session: Session,
+        trades: list[tuple[int, str, str, str]],
+        figures: dict[str, str],
+        benchmark_end: str,
+        rate: str | None,
+    ) -> None:
+        """#1762: the result of a day outside the holding's own span is in
+        its page's dollars, the comparison's too; the rate keeps the span."""
+        broker = self._broker(admin_client, session)
+        self._closes(session, "QDAY", {110: "10"}, {})
+        _provider_closes(session, "QBENCH", 380)
+        position = _position(session, broker, "QDAY", "0", _ago(100))
+        for n, kind, shares, price in trades:
+            cash = {"funded_from" if kind == "buy" else "proceeds_to": "cash"}
+            _event(session, position, kind, shares, _ago(n), price=D(price), **cash)
+        session.commit()
+        own = self._own(admin_client, broker, "QDAY")  # agrees with its row
+        assert D(own["gain_on_it"]) == D(figures["gain"])
+        body = _get(
+            admin_client, account=str(broker.id), symbol="QDAY", period="1y", benchmark="QBENCH"
+        )
+        assert {k: D(body["figures"][k]) for k in figures} == {k: D(v) for k, v in figures.items()}
+        steps = {step["kind"]: D(step["amount"]) for step in body["steps"]}
+        assert steps["added"] == D(figures["money_added"])
+        assert steps["market"] == D(figures["gain"])
+        # A flat benchmark given the same money: all of the gain is ahead.
+        (bench,) = body["benchmarks"]
+        assert (D(bench["end_value"]), D(bench["gain"])) == (D(benchmark_end), D(0))
+        assert D(bench["difference_value"]) == D(figures["gain"])
+        assert body["holding"]["return"]["value"] == rate
+
+    def test_a_holding_held_before_the_period_opens_on_its_value(
+        self, admin_client: TestClient, session: Session
+    ) -> None:
+        """The ordinary case: 100 shares at 10.00 when the period opens, 10
+        more bought at 12.00 in it, the close now 12.00. The page starts at
+        1,000.00, adds 120.00 and gains 200.00, as the row does."""
+        broker = self._broker(admin_client, session)
+        self._closes(session, "QKEEP", {110: "10", 40: "12"}, {})
+        position = _position(session, broker, "QKEEP", "100", _ago(100))
+        _event(session, position, "buy", "10", _ago(20), price=D(12), funded_from="cash")
+        session.commit()
+        scope = {"account": str(broker.id), "period": "3m"}  # opens after the shares arrived
+        own = _get(admin_client, symbol="QKEEP", **scope)
+        body = _get(admin_client, breakdown="holding", **scope)
+        (row,) = [r for r in body["rows"] if r["key"] == "QKEEP"]
+        expected = {"start_value": 1000, "money_added": 120, "gain": 200, "end_value": 1320}
+        for figures in (row, own["figures"]):
+            assert {k: D(figures[k]) for k in expected} == expected
+        assert D(own["figures"]["market_gain"]) == 200
+        steps = {step["kind"]: D(step["amount"]) for step in own["steps"]}
+        assert steps == {
+            "start": 1000,
+            "added": 120,
+            "market": 200,
+            "income": 0,
+            "fees": 0,
+            "end": 1320,
+        }
+        assert D(own["holding"]["gain_on_it"]) == 200
+        assert D(own["holding"]["money_added"]) == 120
+
+    def test_shares_priced_only_later_gain_what_their_row_says(
+        self, admin_client: TestClient, session: Session
+    ) -> None:
+        """10 shares arrive with no price; the first close, 30.00, comes
+        later and is 33.00 now. Nothing was put in, on the page as in the
+        row: the page does not take the first close for a purchase."""
+        broker = self._broker(admin_client, session)
+        _position(session, broker, "QLATE", "10", _ago(100))
+        _close(session, "QLATE", "30", _ago(40))
+        _close(session, "QLATE", "33", _ago(20))
+        session.commit()
+        own = self._own(admin_client, broker, "QLATE")
+        assert (D(own["gain_on_it"]), D(own["money_added"])) == (330, 0)
+        fig = _get(admin_client, account=str(broker.id), symbol="QLATE", period="1y")["figures"]
+        assert (D(fig["start_value"]), D(fig["money_added"]), D(fig["gain"])) == (0, 0, 330)
+
+    def test_a_sale_of_shares_that_never_had_a_close(
+        self, admin_client: TestClient, session: Session
+    ) -> None:
+        """With no close at all the shares were worth nothing here, but the
+        sale's 500.00 still came out of the holding: its gain, not "Cash and
+        other"'s."""
+        broker = self._broker(admin_client, session)
+        position = _position(session, broker, "QNOCL", "100", _ago(100))
+        _event(session, position, "sell", "100", _ago(40), price=D(5), proceeds_to="cash")
+        session.commit()
+        body = _get(admin_client, account=str(broker.id), period="1y", breakdown="holding")
+        (holding, other) = body["rows"]
+        assert D(holding["money_added"]) == D(-500) and D(holding["gain"]) == D(500)
+        assert holding["paid_out"] is None and D(other["gain"]) == 0
+
+    def test_without_total_return_data_an_ex_date_is_unknown(
+        self, admin_client: TestClient, session: Session
+    ) -> None:
+        """No total-return data: what it paid out stays unknown and the gain
+        the price's alone, shares moved or not."""
+        broker = self._broker(admin_client, session)
+        _close(session, "QNODA", "10", _ago(110))
+        _close(session, "QNODA", "10.40", _ago(40))
+        position = _position(session, broker, "QNODA", "100", _ago(100))
+        _event(session, position, "set_quantity", "102", _ago(40))
+        session.commit()
+        own = self._own(admin_client, broker, "QNODA")
+        assert own["paid_out"] is None
+        assert D(own["gain_on_it"]) == D(40)
+
+    def test_a_gap_in_the_data_on_an_event_day_is_unknown(
+        self, admin_client: TestClient, session: Session
+    ) -> None:
+        """The provider has no factor for the day the count changed: whether
+        it paid a dividend that day is unknown, never zero."""
+        broker = self._broker(admin_client, session)
+        self._closes(session, "QGAPD", {110: "10"}, {})
+        row = session.get(SecurityPrice, ("QGAPD", _ago(40), "tiingo"))
+        assert row is not None
+        row.total_return_factor = None
+        position = _position(session, broker, "QGAPD", "300", _ago(100))
+        _event(session, position, "set_quantity", "303", _ago(40))
+        session.commit()
+        own = self._own(admin_client, broker, "QGAPD")
+        assert own["paid_out"] is None and D(own["gain_on_it"]) == 0
+
+    def test_a_price_only_holding_is_its_price_alone(
+        self, admin_client: TestClient, session: Session
+    ) -> None:
+        """A plan fund with no ticker is price only: nothing is read as paid
+        out on a day its shares move, sold out included."""
+        broker = self._broker(admin_client, session)
+        _close(session, "QPLAN", "10", _ago(110))
+        _close(session, "QPLAN", "10.40", _ago(40))
+        position = _position(session, broker, "QPLAN", "100", _ago(100))
+        _event(session, position, "set_quantity", "102", _ago(40))
+        _event(session, position, "sell", "102", _ago(20), price=D("10.40"), proceeds_to="cash")
+        session.commit()
+        held = inv.holding_series(
+            session, [broker], _ago(105), today(), index_of=lambda _s: lambda _x: (None, True)
+        )["QPLAN"]
+        assert held.price_only and held.paid_out == 0
+        assert held.gain == D(40)
 
 
 class TestFeedHoldings:

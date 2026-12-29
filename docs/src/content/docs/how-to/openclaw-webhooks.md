@@ -114,7 +114,7 @@ Editing a posted row (its category, say) writes a reversal and a
 replacement, and each is a posted transaction. A webhook announces a row
 once, when it first matches, if the row was first posted after the webhook
 was added and within the last 7 days. So fixing a category does not announce
-a deposit again, a bank row that arrives uncategorized and lands in your
+a deposit again, a bank transaction that arrives uncategorized and lands in your
 filtered category a day later is sent then (marked as a correction), and
 categorizing years of imported history starts no agent turns.
 **Also send every correction** sends every part of every correction instead.

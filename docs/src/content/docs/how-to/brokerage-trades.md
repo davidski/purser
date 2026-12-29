@@ -17,7 +17,7 @@ for the rest; marking one row proposes that rule for you.
 This page covers brokerage accounts whose holdings come from the feed. On an
 account whose holdings are [entered in Purser](../../how-to/manual-holdings/), record the
 trade itself (a buy or sell position event, or an agent's `record_buy` or `record_sale`) and
-link the bank row as its cash: the shares and the cash then move together.
+link the bank transaction as its cash: the shares and the cash then move together.
 Marking a row there is refused.
 
 ## Mark a row as a securities trade
@@ -144,8 +144,8 @@ the feed. It skips the adjustment in these cases:
   the next day's first sync;
 - the account is closed, its holdings are entered in Purser, or the switch is
   off;
-- a paycheck's split line to the account is still waiting for the
-  account's own row (a split entry): it counts in the account's cash now and
+- a paycheck's split line to the account is still waiting for the account's
+  own bank transaction (a split entry): it counts in the account's cash now and
   the broker shows the money only once its row arrives, so the waiting
   entries' amount is held back, while any other difference is still adjusted
   (when nothing else is left the sync records `split_entries_waiting`). When
@@ -158,8 +158,8 @@ the feed. It skips the adjustment in these cases:
 Each adjustment is audited (`account.balance_true_up`), emits an
 `account.balance_adjusted` [event](../../reference/events-webhooks/), and
 shows in the register as a balance adjustment.
-If you know what the gap was (a fee, say), recategorize the entry. A buy row
-the broker sends later is matched by the next sync's adjustment.
+If you know what the gap was (a fee, say), recategorize the entry. A buy the
+broker sends later is matched by the next sync's adjustment.
 
 An adjustment that is exactly what rows imported with the wrong sign would
 leave (twice a row of this sync, or twice the rows of this sync that share a
@@ -183,6 +183,3 @@ An agent calls `update_account(account, balance_true_up=false)`. Turning it
 off stops future adjustments; past ones stay in the register. Switching the
 account's holdings to entered in Purser turns it off; switching back to the
 feed turns it on again.
-
-For the design, see
-[DESIGN.md section 8](https://github.com/mlamoure/purser/blob/main/DESIGN.md).

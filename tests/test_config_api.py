@@ -322,6 +322,12 @@ class TestEffectiveConsumption:
         assert links == {"grafana": "https://grafana.example.com/d/purser-net-worth"}
 
 
+def test_a_setting_purser_does_not_have_is_refused(admin_client: TestClient) -> None:
+    resp = admin_client.put("/config", json={"split_backing_auto_attach": False})
+    assert resp.status_code == 422, resp.text
+    assert resp.json()["detail"][0]["type"] == "extra_forbidden"
+
+
 class TestConfigAudit:
     def test_one_audit_row_per_put_and_reset(
         self, admin_client: TestClient, migrated_engine: Engine

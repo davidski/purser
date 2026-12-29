@@ -128,7 +128,12 @@ def _categories(client: TestClient, *paths: str) -> None:
     for path in paths:
         resp = client.post(
             "/categories",
-            json={"name": path.rsplit(".", 1)[-1], "type": "category_expense", "path": path},
+            # Named as a person writes it: "Personal Care".
+            json={
+                "name": path.rsplit(".", 1)[-1].replace("_", " ").title(),
+                "type": "category_expense",
+                "path": path,
+            },
         )
         assert resp.status_code == 201, resp.text
 
@@ -605,6 +610,59 @@ class TestStatus:
         groceries = {r["category"]: r for r in data["lines"]}["expenses.groceries"]
         assert set(groceries) == {"category", "budget", "actual", "left", "state"}
         assert "warnings" not in data and "warning_count" not in data  # none to report
+
+    def test_lines_with_the_same_name_are_told_apart(
+        self, world: dict[str, Any], live_server: LiveServer
+    ) -> None:
+        """#1726: the names the budget chart shows (decision 467), compared
+        among every line, monthly and yearly, sub-allocations included. A name
+        the category's last part already says is left out inline; the
+        complete table has every name."""
+        for name, path in (
+            ("Auto", "expenses.auto"),
+            ("Insurance", "expenses.auto.insurance"),
+            ("Kids' Fun", "expenses.kids_fun"),
+            ("Home", "expenses.home"),
+            ("Insurance", "expenses.home.insurance"),
+        ):
+            resp = world["client"].post(
+                "/categories", json={"name": name, "type": "category_expense", "path": path}
+            )
+            assert resp.status_code == 201, resp.text
+        lines = [
+            {"category": "expenses.auto", "amount": "900.00"},
+            {"category": "expenses.auto.insurance", "amount": "120.00"},
+            {"category": "expenses.home.insurance", "amount": "1200.00", "period": "yearly"},
+            {"category": "expenses.kids_fun", "amount": "50.00"},
+            {"category": "expenses.dining", "amount": "450.00"},
+        ]
+        _save(live_server.url, world["agent"], name="Household", lines=lines, activate=True)
+        everything, inside = _mcp_call(
+            live_server.url,
+            world["reader"],
+            [("budget_status", {}), ("budget_status", {"category": "expenses.auto.insurance"})],
+        )
+        expected = {
+            "expenses.auto.insurance": "Auto \u203a Insurance",
+            "expenses.home.insurance": "Home \u203a Insurance",
+            "expenses.kids_fun": "Kids' Fun",
+        }
+        shown = [*everything["lines"], *everything["yearly_lines"]]
+        assert {r["category"]: r["name"] for r in shown if "name" in r} == expected
+        # Alone in its view, the line needs no parent's name.
+        assert [(r["category"], r.get("name")) for r in inside["lines"]] == [
+            ("expenses.auto.insurance", None)
+        ]
+        (full,) = _mcp_call(
+            live_server.url,
+            world["reader"],
+            [("read_series", {"uri": everything["status_uri"]})],
+        )
+        assert {r["category"]: r["name"] for r in [*full["lines"], *full["yearly_lines"]]} == {
+            **expected,
+            "expenses.auto": "Auto",
+            "expenses.dining": "Dining",
+        }
 
     def test_the_walkthrough_budget_answers_every_line_inline(
         self, world: dict[str, Any], live_server: LiveServer

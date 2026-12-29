@@ -61,7 +61,7 @@ describe("Settings, General: one matching option (#1047)", () => {
     expect(select).toHaveValue("when_certain");
     await user.selectOptions(select, "recommend");
     const card = screen
-      .getByRole("heading", { name: "When a bank row arrives for something Purser already recorded" })
+      .getByRole("heading", { name: "When a bank transaction arrives for something Purser already recorded" })
       .closest("div")!;
     await user.click(within(card).getByRole("button", { name: "Save" }));
     await waitFor(() =>
@@ -88,7 +88,7 @@ describe("Settings, General: one matching option (#1047)", () => {
     ]);
     await user.selectOptions(days, "3");
     const card = screen
-      .getByRole("heading", { name: "When a bank row arrives for something Purser already recorded" })
+      .getByRole("heading", { name: "When a bank transaction arrives for something Purser already recorded" })
       .closest("div")!;
     await user.click(within(card).getByRole("button", { name: "Save" }));
     await waitFor(() =>
@@ -105,14 +105,14 @@ describe("Settings, General: one matching option (#1047)", () => {
       "PUT /config": ok(CONFIG),
     });
     const { user } = renderWithProviders(<General />);
-    const days = await screen.findByLabelText("Match a manual entry to a bank row within (days)");
+    const days = await screen.findByLabelText("Match a manual transaction to a bank transaction within (days)");
     expect(days).toHaveValue(7);
     // One sentence of visible help, which describes the field.
     expect(days).toHaveAccessibleDescription(
-      "A manual entry matches the only bank row on its account with exactly its amount inside this many days (0 to 14; 5 by default).",
+      "A manual transaction matches the only bank transaction on its account with exactly its amount inside this many days (0 to 14; 5 by default).",
     );
     const card = screen
-      .getByRole("heading", { name: "When a bank row arrives for something Purser already recorded" })
+      .getByRole("heading", { name: "When a bank transaction arrives for something Purser already recorded" })
       .closest("div")!;
     const save = within(card).getByRole("button", { name: "Save" });
 

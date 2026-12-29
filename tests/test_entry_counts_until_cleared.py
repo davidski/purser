@@ -102,7 +102,7 @@ def test_waiting_manual_transaction_cannot_settle_another(admin_client: TestClie
     second = _entry(admin_client, amount="-40.00")
     result = admin_client.post("/matching/match", json={"expected_id": first, "posted_id": second})
     assert result.status_code == 422, result.text
-    assert "waiting for its bank row" in result.json()["detail"]
+    assert "waiting for its bank transaction" in result.json()["detail"]
     assert _view(admin_client, CHECKING, "unmatched").keys() == {first, second}
     assert _balance(admin_client, CHECKING) == Decimal("-78.40")
 
@@ -302,7 +302,7 @@ def test_waiting_category_split_survives_matching_and_undo(
     assert admin_client.get(f"/transactions/{entry}").json()["waiting_for_bank"] is True
     assert _view(admin_client, CHECKING, "pending")[entry]["waiting_for_bank"] is True
     post = admin_client.post(f"/transactions/{entry}/post")
-    assert post.status_code == 422 and "waiting for its bank row" in post.json()["detail"]
+    assert post.status_code == 422 and "waiting for its bank transaction" in post.json()["detail"]
     response = admin_client.put(f"/transactions/{entry}/split", json={"lines": lines})
     assert response.status_code == 200, response.text
     assert _category_totals() == {UTILITIES: Decimal("20.00"), DINING: Decimal("18.40")}
@@ -960,7 +960,7 @@ def test_confirmation_of_old_proposal_cannot_race_its_transfer_retarget(
     monkeypatch.setattr(matching, "_execute_match", retarget_before_lock)
     stale = client.post(url, json=body)
     assert stale.status_code == 422, stale.text
-    assert "proposed bank row changed" in stale.json()["detail"]
+    assert "proposed bank transaction changed" in stale.json()["detail"]
     with _session() as session:
         proposal = session.get_one(Match, proposal_id)
         assert (proposal.posted_id, proposal.state) == (transfer_id, "proposed")

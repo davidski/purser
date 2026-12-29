@@ -33,7 +33,7 @@ describe("ClientInstructions", () => {
     renderWithProviders(<ClientInstructions token={TOKEN} />);
     await screen.findByText(/^claude mcp add /);
 
-    for (const name of ["Claude Code", "Claude Desktop", "Codex", "Gemini", "OpenClaw", "Other"]) {
+    for (const name of ["Claude Code", "Claude Desktop", "Codex", "Gemini", "OpenClaw", "Meta Muse", "Other"]) {
       expect(screen.getByRole("button", { name })).toBeInTheDocument();
     }
   });
@@ -60,6 +60,47 @@ describe("ClientInstructions", () => {
 
     await user.click(screen.getByRole("button", { name: "Other" }));
     expect(screen.getByText(/"type": "http"/)).toBeInTheDocument();
+  });
+});
+
+/** Word for word what Purser for Linux sends too: its `muse_gets_a_message_…`
+ * test in `app/src/pages/access/words.rs` holds the same text. */
+const MUSE_MESSAGE =
+  "Connect to my Purser, the self-hosted personal finance app I run at home. It is on my tailnet and offers an MCP server over streamable HTTP at https://purser.tailnet.example/mcp, signed in with an API token sent as an Authorization: Bearer header. Build a custom connector for it. Ask me for the token through your secure credential prompt, not in this chat. Then call its describe tool, tell me which accounts you can see, and save the connection so you can use it in future conversations.";
+
+describe("Meta Muse", () => {
+  const openMuse = async (mcpUrl: string) => {
+    mockApi({ "GET /config/network": ok(networkOut({ mcp_url: mcpUrl })) });
+    const { user } = renderWithProviders(<ClientInstructions token={TOKEN} />);
+    await user.click(await screen.findByRole("button", { name: "Meta Muse" }));
+    return user;
+  };
+
+  it("fills in an https address, keeps the token out of the message and links to the guide", async () => {
+    const user = await openMuse("https://purser.tailnet.example/mcp");
+
+    expect(screen.getByText(/^Connect to my Purser/).textContent).toBe(MUSE_MESSAGE);
+    await user.click(screen.getByRole("button", { name: "Copy" }));
+    expect(await navigator.clipboard.readText()).toBe(MUSE_MESSAGE);
+    expect(document.body.textContent).not.toContain(TOKEN);
+    expect(screen.getByText(/Paste it there, never into the chat/)).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /put Purser on that network/ })).toHaveAttribute(
+      "href",
+      "https://mlamoure.github.io/purser/how-to/connect-muse/",
+    );
+    expect(screen.queryByText(/Muse cannot use/)).not.toBeInTheDocument();
+    expect(screen.getByText(/PURSER_PUBLIC_URL/)).toBeInTheDocument();
+  });
+
+  it("shows an example address, and says to replace it, when Purser's own is plain HTTP", async () => {
+    await openMuse(MCP_URL);
+
+    const message = screen.getByText(/^Connect to my Purser/);
+    expect(message).toHaveTextContent("https://purser.example.ts.net/mcp");
+    expect(message).not.toHaveTextContent(MCP_URL);
+    expect(document.body.textContent).not.toContain(TOKEN);
+    expect(screen.getByText(/Muse cannot use/)).toHaveTextContent(MCP_URL);
+    expect(screen.queryByText(/PURSER_PUBLIC_URL/)).not.toBeInTheDocument();
   });
 });
 

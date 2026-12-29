@@ -660,16 +660,38 @@ def held_series(s: perf.Series) -> perf.Series:
     i, j = 0, len(days) - 1
     if days[0].value == 0:
         i = next((k for k, d in enumerate(days) if k > 0 and d.value != 0), 0)
-        if i and days[i].flow:
-            # It opens on what its first day put in (``held_span``).
-            days[i] = replace(days[i], value=days[i].flow)
     if days[-1].value == 0:
         last = max((k for k, d in enumerate(days) if k >= i and d.value != 0), default=None)
         if last is not None:
             j = min(last + 1, len(days) - 1)
     if i >= j:
+        # First held on the last day: that day is the end, at its own value.
         i = max(0, j - 1)
+    elif i and days[i].flow:
+        # It opens on what its first day put in (``held_span``).
+        days[i] = replace(days[i], value=days[i].flow)
     return perf.Series(days[i : j + 1])
+
+
+def _holding_figures(h: inv.HoldingSeries, series: perf.Series) -> perf.Figures:
+    """A holding's figures: the rates over its own span (``series``), the
+    dollars the whole period's, as its row states them. A day its shares were
+    all bought and sold is outside the span when it falls before the first
+    day held or after the sell-out, and its result still counts (#1762)."""
+    fig = perf.figures(series)
+    first = series.days[0]
+    # Bought in the period, it opens on what its first day put in.
+    bought = first.value != 0 and h.opening_value == 0
+    start = _money(first.flow) if bought else fig.start_value
+    gain = _money(h.gain)
+    return replace(
+        fig,
+        start_value=start,
+        added=_money(h.opening_value) + _money(h.added) + _money(h.joined) - start,
+        joined=ZERO,
+        gain=gain,
+        market_gain=gain,
+    )
 
 
 def _vs(s: perf.Series, rate: perf.Rate, info: IndexInfo | None) -> Decimal | None:
@@ -1031,11 +1053,10 @@ def _holding_result(
         raise NotHeld(f"{scope.symbol} is not held in this scope over the period")
     assert h.series is not None
     series = held_series(h.series)  # its own span
-    bought = h.series.days[0].value == 0 and series.opening > h.series.opening
     if series.opening > opening:
         clamped_from = clamped_from or first_day
     opening, end = series.opening, series.end
-    fig = perf.figures(series)
+    fig = _holding_figures(h, series)
     row_rate = perf.holding_return(series, h.paid_out or ZERO)
     ticker = overlay.normalized(scope.symbol)
     own = index_info(session, ticker, opening, end) if ticker is not None else None
@@ -1060,20 +1081,24 @@ def _holding_result(
         if market is not None and security.value is not None and market.value is not None
         else None
     )
+    # What the days outside its span put in: the benchmark is given it too,
+    # and earns nothing on it, so the difference is one of the same dollars.
+    outside = (h.opening_value + h.added + h.joined) - (
+        series.days[0].value + sum((f for _d, f in series.flows()), ZERO)
+    )
     for b in bench:
-        if b.figures is None:
+        if b.figures is None or b.figures.end_value is None:
             continue
+        end_value = _money(b.figures.end_value + outside)
+        b.figures = replace(
+            b.figures,
+            end_value=end_value,
+            difference_value=_money(h.end_value + (h.paid_out or ZERO) - end_value),
+        )
         if h.paid_out is None:
             # Price only without what it paid out: not comparable.
             b.figures = replace(b.figures, difference_points=None)
             b.reason = b.reason or perf.NO_TOTAL_RETURN
-        else:
-            b.figures = replace(
-                b.figures,
-                difference_value=_money(
-                    series.days[-1].value + h.paid_out - (b.figures.end_value or ZERO)
-                ),
-            )
     result = Result(
         scope=scope,
         start=opening + timedelta(days=1),
@@ -1085,9 +1110,8 @@ def _holding_result(
         benchmarks=bench,
         holding=HoldingResult(
             # What it paid out to cash counts, as its return counts it.
-            gain_on_it=_money(fig.gain + (h.paid_out or ZERO)),
-            # Bought in the period, its opening is what its first day put in.
-            money_added=_money(fig.added + fig.joined + (series.days[0].value if bought else ZERO)),
+            gain_on_it=_money(h.gain + (h.paid_out or ZERO)),
+            money_added=_money(h.added) + _money(h.joined),
             paid_out=h.paid_out,
             security_return=security,
             row_return=row_rate,

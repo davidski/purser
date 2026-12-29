@@ -16,6 +16,25 @@ class NotFoundError(LedgerError):
     """Missing entity -> 404 at the API layer."""
 
 
+def closed_account(path: str) -> str:
+    """What a write refused by a closed account answers (DESIGN §3.4). One
+    sentence for its three readers (#1714): a person in an app, an agent over
+    MCP and a REST client each find their own way to reopen it. A caller
+    whose refusal has a type of its own (``SplitError``) gives it this text."""
+    return (
+        f"account {path} is closed, so it cannot take this change. Reopen it first: "
+        "Account options in the app, the reopen_account tool over MCP, or "
+        "POST /accounts/{id}/reopen over REST."
+    )
+
+
+class AccountClosedError(LedgerError):
+    """A write reached a closed account, which is read-only."""
+
+    def __init__(self, path: str) -> None:
+        super().__init__(closed_account(path))
+
+
 class PathConflictError(LedgerError):
     """An account move's destination is taken -> 409 at the API layer."""
 

@@ -25,7 +25,7 @@ from purser.privacy import NOTHING, Emits
     ),
 )
 async def payment_candidates(transaction_id: str, days: int | None = None) -> dict[str, Any]:
-    """The posted bank rows that could match an open expected row (a late
+    """The posted bank transactions that could match an open expected row (a late
     bill, an unmatched entry), best first: on one of its accounts, same
     direction and currency, matched to nothing else, dated at most days from
     it. Omit days
@@ -83,16 +83,18 @@ async def settle_expected(
 ) -> dict[str, Any]:
     """Record an expected row as paid with what was actually paid (write
     scope): "Mark paid", "Mark received" and "Record transfer" for a row on
-    an account with no bank feed, where no bank row will come to match.
+    an account with no bank feed, where no bank transaction will come to match.
     amount is the leg on the row's own account, signed as the row shows it
     (a bill paid from checking: -64.18); date is YYYY-MM-DD. Each replaces
     the planned value when it differs (both legs of a transfer move); omit
     one to keep it. The row itself is then posted, once and whole: a repeat
-    is refused, saying what happened to it. Refused on an account with a bank
-    feed (use payment_candidates and match: the bank's row would count the
-    payment a second time), while a match is proposed for the occurrence
-    (match_proposed: confirm or reject it first), for a date after today, and for an amount
-    of the opposite sign."""
+    is refused, saying what happened to it. On a loan or property with a feed
+    a planned payment is entered as pending instead: it counts, and the
+    lender's own transaction, which need not come, can still match it. Refused on any
+    other account with a bank feed (use payment_candidates and match: the
+    bank's transaction would count the payment a second time), while a match is proposed for the
+    occurrence (match_proposed: confirm or reject it first), for a date after today, and for an
+    amount of the opposite sign."""
 
     def op(session: Session) -> dict[str, Any]:
         from purser import due_entries, expected

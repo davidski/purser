@@ -93,6 +93,7 @@ from purser.ledger.accounts import (
 )
 from purser.ledger.errors import (
     CONCURRENT_CONFLICT_MESSAGE,
+    AccountClosedError,
     LedgerError,
     NotFoundError,
     PathConflictError,
@@ -106,6 +107,7 @@ from purser.ledger.lifecycle import close_account, reopen_account
 from purser.ledger.payees import resolve_payee
 from purser.ledger.reporting import (
     SPENDING_BASELINES,
+    SPENDING_GROUPS_MAX,
     PostingAccountFilters,
     account_balances,
     category_labels,
@@ -154,10 +156,12 @@ __all__ = [
     "REVALUATION_PATH",
     "SECURITIES_PATH",
     "SPENDING_BASELINES",
+    "SPENDING_GROUPS_MAX",
     "SPLIT_CLEARING_PATH",
     "SPLIT_REMAINDER_MEMO",
     "SYSTEM_ROOT",
     "SYSTEM_TYPES",
+    "AccountClosedError",
     "LedgerError",
     "NotFoundError",
     "PathConflictError",

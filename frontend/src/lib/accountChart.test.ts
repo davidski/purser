@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { balanceChartOut } from "../test/fixtures";
-import { chartDefaults, chartPoints, invalidateBalanceChart, readRanges, writeRanges } from "./accountChart";
+import { chartDefaults, chartPoints, invalidateBalanceChart, readRanges, rememberForecast, writeRanges } from "./accountChart";
 
 const checking = { type: "checking", closed_at: null };
 const brokerage = { type: "brokerage", closed_at: null };
@@ -48,6 +48,41 @@ describe("the ranges in the query string (#1144)", () => {
     expect(readRanges(new URLSearchParams("forecast=90"), { type: "checking", closed_at: "2026-10-01" }).forecast).toBe(
       "off",
     );
+  });
+});
+
+describe("the remembered forecast (#1673)", () => {
+  const open = (query: string, account: { type: string; closed_at: string | null }) =>
+    readRanges(new URLSearchParams(query), account).forecast;
+
+  it("opens every cash-flow account at the last choice, Off included, and leaves the others", () => {
+    rememberForecast(checking, "365");
+    expect(open("", { type: "credit_card", closed_at: null })).toBe("365");
+    expect(open("", brokerage)).toBe("off");
+    rememberForecast(brokerage, "90");
+    expect(open("", { type: "loan", closed_at: null })).toBe("90");
+    rememberForecast(checking, "off");
+    expect(open("", checking)).toBe("off");
+    expect(open("", brokerage)).toBe("90");
+  });
+
+  it("gives way to the address and never opens a closed account's forecast", () => {
+    rememberForecast(checking, "365");
+    expect(open("forecast=30", checking)).toBe("30");
+    expect(open("", { type: "checking", closed_at: "2026-10-01" })).toBe("off");
+  });
+
+  it("keeps in the address any forecast another device might not open at", () => {
+    rememberForecast(checking, "90");
+    const at30 = writeRanges(new URLSearchParams("forecast=30"), { history: "6m", forecast: "30" }, checking);
+    expect(at30.toString()).toBe("forecast=30&history=6m");
+    expect(writeRanges(at30, { history: "3m", forecast: "90" }, checking).toString()).toBe("forecast=90");
+  });
+
+  it("ignores a stored value it does not know", () => {
+    rememberForecast(checking, "365");
+    for (const key of Object.keys(window.localStorage)) window.localStorage.setItem(key, "7");
+    expect(open("", checking)).toBe("30");
   });
 });
 

@@ -79,7 +79,8 @@ async def spending_summary(
 ) -> CallToolResult:
     """Server-side spending aggregation — no row paging, no client-side
     arithmetic. Classic mode groups by category | payee | month over an
-    optional date range. Baseline mode (period='YYYY-MM' + baseline =
+    optional date range; share_pct is a row's whole percent of grand_total.
+    Baseline mode (period='YYYY-MM' + baseline =
     avg_3mo | avg_12mo | same_month_last_year) answers 'where did my money
     go vs my usual?': per-row amount/baseline/delta with top_payee_mover
     attribution; when period is the current month the baseline is
@@ -178,6 +179,7 @@ async def spending_summary(
                 {
                     "key": r["key"],
                     "total": _amount(r["total"]),
+                    "share_pct": r["share_pct"],
                     "transactions": r["transaction_count"],
                 }
                 for r in result["groups"]
@@ -313,7 +315,9 @@ _FORECAST_BUDGET_CHARS = 1900
 # A card payment sized from its statement cycle (decision 136) also names
 # where it sits in the cycle, which differs slot by slot: what remains of a
 # closed statement, or the next statement projected to its close.
-_SUPPLIED_BASES = frozenset({"statement", "override", "statement_close", "cycle_projection"})
+_SUPPLIED_BASES = frozenset(
+    {"statement", "override", "statement_close", "cycle_to_date", "cycle_projection"}
+)
 
 
 def _cents(value: Decimal | None) -> str | None:
@@ -428,8 +432,8 @@ async def forecast_balance(
     the line is made of — schedules_active == 0 means a flat line by
     construction, not a quiet month, and suggestions_open how many candidate
     schedules await a decision (list_suggestions), and matches_pending how
-    many instances are left out as already paid: an open match proposal
-    names a bank row that is in the balance (matches_pending_net, their net,
+    many instances are left out as already paid: the bank transaction of an
+    open match proposal's payment is in the balance (matches_pending_net, their net,
     only when nonzero; list_unmatched names each one's proposed_posted_id
     and match on that pair confirms it). Events flagged projected are rule
     occurrences past the materialized horizon (no instance row yet);
@@ -440,7 +444,8 @@ async def forecast_balance(
     'statement' carries a card statement balance someone recorded
     (record_statement_balance) and one with 'override' an amount the user
     set; 'statement_close' is a card payment whose statement has closed
-    (what remains of it after credits since) and 'cycle_projection' the next
+    (what remains of it after credits since), 'cycle_to_date' what is owed so
+    far with no projection, and 'cycle_projection' the next
     statement projected to its close (a card with a statement_close_day
     whose payment schedule sets payment_amount). Without basis the amount is
     the schedule's own (fixed or an estimate — later card payments sized
@@ -720,8 +725,8 @@ async def whats_new(
     that basis instead of it being learned), pending transactions the bank dropped
     without a usable bank posting (transfers needing review name the destination
     in review_transfer_to at any amount; retained_transfer_id identifies a transfer still
-    in the register alongside any new bank rows; other rows above the threshold are itemized),
-    symbols entered in Purser whose price turned
+    in the register alongside any new bank transactions; other rows above the threshold are
+    itemized), symbols entered in Purser whose price turned
     stale or that have none (stale_prices; record_price fixes one), feed
     positions the feed sends with no value that no recorded close prices
     (unpriced_holdings; record_price under the ticker values one, except
@@ -739,11 +744,11 @@ async def whats_new(
     should not),
     the active budget's spending lines that went over or are projected to
     (budget: a count and the largest overages, each with its period), bank
-    rows the import matched on its own to a split entry
+    transactions the import matched on its own to a split entry
     (splits_backed: a count and the largest, each with the split's
-    transaction_id; get_transaction names the merge, unmerge undoes a wrong
-    one), automatic matches taken back because the row turned out to be one
-    side of a transfer (splits_unattached: the row is back and a
+    transaction_id; get_transaction names its merge_id, unmerge undoes a wrong
+    one), automatic matches taken back because the bank transaction turned out to be
+    one side of a transfer (splits_unattached: it is back and a
     split_backing suggestion asks), the week's expected bills, sync
     failures, and bank feed problems open now (feed: logins that need the
     user to log in again at the bank, a connection whose SimpleFIN Bridge
@@ -798,7 +803,8 @@ async def whats_new(
                 )
             elif any("review_transfer_to" in line for line in vanished["notable"]):
                 parts.append(
-                    "Check the posted bank row before assigning the original transfer destination"
+                    "Check the posted bank transaction before assigning the original transfer "
+                    "destination"
                 )
             else:
                 parts.append(f"{vanished['count']} pending transaction(s) dropped without posting")
@@ -848,7 +854,7 @@ async def whats_new(
             )
         backed = payload["splits_backed"]
         if backed["count"]:
-            parts.append(f"{backed['count']} bank row(s) matched to a split entry")
+            parts.append(f"{backed['count']} bank transaction(s) matched to a split entry")
         unattached = payload["splits_unattached"]
         if unattached["count"]:
             parts.append(

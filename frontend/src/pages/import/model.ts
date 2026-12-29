@@ -62,6 +62,12 @@ export type Request = {
   [key: string]: unknown;
 };
 
+/** One account's options with only what they say: no key for a null or a
+ * false. So a cutoff or flip key that is there was suggested or set by the
+ * person, and its control stays on the page after they clear it. */
+const said = (option: AccountOption): AccountOption =>
+  Object.fromEntries(Object.entries(option).filter(([, value]) => value !== null && value !== false));
+
 /** The request a preview suggests, ready to edit. */
 export function startingRequest(preview: Preview): Request {
   const s = (preview.suggested_request ?? {}) as Partial<Request>;
@@ -69,9 +75,38 @@ export function startingRequest(preview: Preview): Request {
     ...s,
     account_map: { ...(s.account_map ?? {}) },
     category_map: { ...(s.category_map ?? {}) },
-    account_options: { ...(s.account_options ?? {}) },
+    account_options: Object.fromEntries(
+      Object.entries(s.account_options ?? {}).map(([name, option]) => [name, said(option)]),
+    ),
     balance_only_categories: [...(s.balance_only_categories ?? [])],
   };
+}
+
+/** The request with the options its preview suggests for the accounts it
+ * says nothing of: those whose target the person has just picked or changed
+ * (`sendTo` drops the old target's options). What the request already says
+ * of an account, the person's own edit included, stays. The same request
+ * when the preview suggests nothing more. */
+export function withSuggestedOptions(request: Request, preview: Preview): Request {
+  const suggested = startingRequest(preview).account_options;
+  const more = Object.entries(suggested).filter(([name]) => !(name in request.account_options));
+  if (more.length === 0) return request;
+  return { ...request, account_options: { ...request.account_options, ...Object.fromEntries(more) } };
+}
+
+/** The request with a file account sent somewhere else, or with no target
+ * yet. A QIF or CSV account's cutoff and flip belong to the target they were
+ * set for, so they go with it: the next preview suggests the new one's
+ * (#1700). A Quicken account's options stay: they hold the file's own rule
+ * for old uncleared rows, and its cutoff is chosen among the file's
+ * `cutoff_check`. */
+export function sendTo(request: Request, name: string, target: Target | undefined, quicken: boolean): Request {
+  const account_map = { ...request.account_map };
+  const account_options = { ...request.account_options };
+  if (!quicken) delete account_options[name];
+  if (target === undefined) delete account_map[name];
+  else account_map[name] = target;
+  return { ...request, account_map, account_options };
 }
 
 /** The file account a bank's own QIF or CSV export has: it names none. */

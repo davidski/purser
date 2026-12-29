@@ -275,7 +275,8 @@ def guarded_delete(session: Session, doomed: list[uuid.UUID]) -> dict[str, int]:
     if not doomed:
         return counts
     targets = _targets(doomed)
-    # Memos are kept by identity (decision 413): read before the rows go.
+    # Memos (decision 413) and category choices are kept by identity: read
+    # before the rows go.
     identities = list(
         session.scalars(select(Transaction.stable_id).where(id_in(Transaction.id, doomed)))
     )
@@ -319,11 +320,12 @@ def guarded_delete(session: Session, doomed: list[uuid.UUID]) -> dict[str, int]:
     finally:
         _set_triggers(session, enabled=True)
         session.execute(text("SET CONSTRAINTS ALL DEFERRED"))
-    from purser import memos
+    from purser import hand_entries, memos
 
-    # A memo no surviving row carries goes with the rows (a replay makes new
-    # identities, so a purge and replay loses memos).
+    # A memo or a category choice no surviving row carries goes with the rows
+    # (a replay makes new identities, so a purge and replay loses both).
     memos.forget(session, identities)
+    hand_entries.forget_choices(session, identities)
     return counts
 
 
@@ -525,7 +527,7 @@ def _print_report(plan: dict[str, Any], *, execute: bool) -> None:
     if plan["status_counts"]:
         by_status = ", ".join(f"{s}={n}" for s, n in sorted(plan["status_counts"].items()))
         typer.echo(f"    by status: {by_status}")
-    typer.echo(f"  merge-transfers to unlink first: {plan['merge_transfers']}")
+    typer.echo(f"  linked transfers to unlink first: {plan['merge_transfers']}")
     typer.echo(f"  matches to delete: {plan['matches']}")
     typer.echo(f"  lineage pointers to NULL on survivors: {plan['lineage_pointers']}")
     typer.echo(f"  schedules to delete: {plan['schedules']}")

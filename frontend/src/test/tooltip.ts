@@ -18,10 +18,12 @@ export function hoverTip(el: Element): Promise<HTMLElement> {
 }
 
 /** Focus `el`, as Tab would (afresh if it has focus already); resolves to
- * its tooltip once it opens. */
+ * its tooltip once it opens. The key press matters: after a click, Radix opens
+ * no tooltip for focus that a script moves. */
 export function focusTip(el: HTMLElement): Promise<HTMLElement> {
   act(() => {
     el.blur();
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: "Tab" });
     el.focus();
   });
   return opened();

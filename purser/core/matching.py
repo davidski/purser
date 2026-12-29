@@ -654,6 +654,56 @@ def sole_fits(fits: Sequence[TransferCandidate]) -> list[TransferCandidate]:
     return [f for f in fits if (f.outgoing_id, f.incoming_id) in sole]
 
 
+def _surely_outgoing[K](pairs: Collection[tuple[K, K]]) -> set[K]:
+    """The outgoing rows (each pair's first) of :func:`surely_paired`."""
+    partners: dict[K, list[K]] = {}
+    for out, inc in pairs:
+        partners.setdefault(out, []).append(inc)
+    outgoing_of: dict[K, K] = {}
+    incoming_of: dict[K, K] = {}
+    # As many pairs as possible: each outgoing row takes a free partner, or
+    # one whose own outgoing row can move on to another.
+    for start in partners:
+        reached_from: dict[K, K] = {}
+        queue = [start]
+        for out in queue:
+            free = None
+            for inc in partners[out]:
+                if inc in reached_from:
+                    continue
+                reached_from[inc] = out
+                if inc not in outgoing_of:
+                    free = inc
+                    break
+                queue.append(outgoing_of[inc])
+            if free is None:
+                continue
+            step: K | None = free
+            while step is not None:
+                owner = reached_from[step]
+                before = incoming_of.get(owner)
+                outgoing_of[step], incoming_of[owner] = owner, step
+                step = before
+            break
+    # A row left over could have been any whose partner it can take in turn.
+    spare = [out for out in partners if out not in incoming_of]
+    doubtful = set(spare)
+    for out in spare:
+        for inc in partners[out]:
+            if (owner := outgoing_of[inc]) not in doubtful:
+                doubtful.add(owner)
+                spare.append(owner)
+    return partners.keys() - doubtful
+
+
+def surely_paired[K](pairs: Collection[tuple[K, K]]) -> set[K]:
+    """The rows that have a partner however as many of the ``pairs`` as
+    possible are formed. Two payments of one amount can each fit both rows on
+    the other account: which row is whose is then open, but not that each has
+    one. With one row there for two payments it is open for both."""
+    return _surely_outgoing(pairs) | _surely_outgoing([(inc, out) for out, inc in pairs])
+
+
 @dataclass(frozen=True)
 class EveryFit:
     """A stage that lists every fit (:func:`exact_fits`): a row with two

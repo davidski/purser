@@ -252,7 +252,9 @@ period differs from its nearest budgeted ancestor's is carved out
 (carved_from) and counts beside it. Totals count top-most lines only,
 as sums of the rounded rows.
 
-Each row: category, budget, actual, left (budget less actual less
+Each row: category, name (what to call the line, present when the
+category's last part does not say it: two lines called Insurance carry
+their parents' names), budget, actual, left (budget less actual less
 scheduled_remaining, what schedules still expect this period; absent
 means none), state. Expense: over (actual above budget), projected_over
 (actual plus scheduled_remaining above it) or on_track. Income:
@@ -331,9 +333,10 @@ row replaced, voided rows, Purser's own entries and unknown ids are
 refused with a reason. The answer is counts (changed, unchanged:
 already that category, refused) and refused: each reason with its count
 and its transaction_ids (the first 50 refused ids in all; refused_unlisted
-counts the rest, and hint says how to see their reasons). After a lost
-answer, a repeat answers the posted rows already changed as refused ("a
-later row replaced this one"), not changed. batch_id ties the call's
+counts the rest, and hint says how to see their reasons). An unchanged
+row's category is recorded as the person's choice, so no rule applied to
+history or automatic link replaces it; the row is not rewritten. After a
+lost answer, a repeat counts the rows already changed as unchanged. batch_id ties the call's
 audit records together (an administrator can find them by it). Every
 row the call names stays locked until it ends, changed or not; on a
 slow host send smaller batches. dry_run=true checks every row and writes nothing.
@@ -376,7 +379,7 @@ any pair, whatever its dates (a recent pair of POSTED rows also waits in
 list_suggestions as a kind='transfer_pair' card, which decide_suggestion
 accepts the same way or rejects as not a transfer; confirming the pair
 here accepts its card — a pair with a pending row has no card). Either id
-may be a transfer waiting for its other side: the bank row then joins it.
+may be a transfer waiting for its other side: the bank transaction then joins it.
 A row already matched to an expected transfer still pairs with that
 transfer's other side, and the match moves onto the confirmed transfer. An
 id of a row corrected since you read it (the categorize pass corrects
@@ -391,7 +394,7 @@ difference becomes one posting to that category, and no full-payment
 loan leg is invented. The incoming (principal) amount must be positive
 and smaller than the outgoing (cash) amount; the result then also
 carries remainder and remainder_category. Never automatic; unlinking
-the transfer restores both bank rows.
+the transfer restores both bank transactions.
 
 A rule to link pairs like this automatically from now on: the answer
 says repeats=true, with the drafted rule as a sentence, when the pattern
@@ -472,24 +475,27 @@ balance, for card payments).
 A recurring TRANSFER — card payment, loan payment, 529/IRA contribution —
 names the other real account as counterparty_account instead of a
 category; its instances are two-leg expected transfers. The schedule is
-itself the signal that links its bank rows (the same two accounts, exactly
-the instance amount, both sides within the household's transfer window
-of the instance — also when
-the sides post on different days), and the confirmed transfer matches the
+itself the signal that links its bank transactions (the same two accounts, the
+instance amount or, when estimated, any amount_match allows, both sides
+within the household's transfer window of the instance — also when the
+sides post on different days), and the confirmed transfer matches the
 instance once.
 
 A payment to a CREDIT CARD that has a statement closing day
 (update_account statement_close_day) can be sized from the statement
 cycle: payment_amount = statement_balance (what the statement showed,
-less credits since), minimum_due (a recorded statement's minimum, else
-amount), fixed (amount, never more than the statement) or
+less credits since), cycle_to_date (the same, but the next statement is
+what the card owes so far, with no projected spending: for a card paid
+in full; nothing owed plans no payment), minimum_due (a recorded
+statement's minimum, else amount), fixed (amount, never more than the statement) or
 current_balance; later_estimate sizes the payments after the next =
 statement_average (the average of the last later_window statements,
-default 6), same_cycle_last_year or fixed (amount). An estimated payment
+default 6), same_cycle_last_year, fixed (amount) or none (not planned
+until its statement is next; the default with cycle_to_date). An estimated payment
 to a card with a closing day defaults to statement_balance and
 statement_average.
 
-amount_match says how far a bank row's amount may differ for the match
+amount_match says how far a bank transaction's amount may differ for the match
 to be certain: exact = the same amount; within = at most within_amount
 (money) or within_percent of the scheduled amount; any = any amount.
 Unset: exact for a fixed amount, any for an estimated one (utilities,
@@ -507,14 +513,14 @@ planned until enter_instance or a bank match.
 
 payee_match names the bank's own text when the payee is not how the bank
 writes it: contains (any of payee_match_texts, 1 to 10 of {text,
-anywhere?}, is in the bank row's payee or description as whole words;
+anywhere?}, is in the bank transaction's payee or description as whole words;
 anywhere=true also finds it inside a longer word and needs 4 or more
 letters or digits) or equals (its one text is the whole payee or
 description); case and
-punctuation are ignored. A bank row without it never matches on its own.
+punctuation are ignored. A bank transaction without it never matches on its own.
 Unset: automatic, the payee as whole words in the bank's text.
 
-lines splits each matched bank row, as split_transaction's lines
+lines splits each matched bank transaction, as split_transaction's lines
 ({category, amount, memo}; two or more): a paycheck's gross, taxes and
 [401k]. Or lines_from=<transaction id> copies a split on the account.
 A fixed schedule sent lines without amount expects their total.
@@ -601,7 +607,7 @@ bank_text as match answers it} in the result) and reject rejects it for
 good — the matcher never proposes that pair again; it has nothing to
 edit, and a proposal already gone withdraws the suggestion with an error.
 A transfer_pair suggestion:
-accept confirms the two rows as one transfer (or joins the bank row to the
+accept confirms the two bank transactions as one transfer (or joins the bank transaction to the
 transfer waiting for it), as confirm_transfer does
 (transfer{merged_transaction_id, and its rule or repeats}), and reject
 means "not a transfer": nothing ever links that pair automatically; it has nothing to
@@ -615,11 +621,11 @@ instead); reject (reject_scope=
 counterparty: never for this payee on this account). A sign_change
 suggestion: accept acknowledges it once the person has seen it (nothing
 else changes; only a newly re-sent row opens it again). A split_backing
-suggestion: accept merges its rows with the split entry (the rows become
+suggestion: accept matches its bank transactions to the split entry (they become
 the record on the account; split_backing{transaction_id, backing_ids,
-and its rule or repeats}); reject means they are not its rows,
+and its rule or repeats}); reject means they are not its own,
 remembered (exact only); nothing to edit — merge_split_entries chooses
-other rows. Accepting a transfer_pair or split_backing card takes
+others. Accepting a transfer_pair or split_backing card takes
 create_rule, link_earlier and confirm_links as confirm_transfer does.
 reject is durable — reject_scope=counterparty means never suggest this
 payee/counterparty on this account again (for a trade_rule: any trade
@@ -799,8 +805,8 @@ min_balance is the account floor (null when unset). coverage says what
 the line is made of — schedules_active == 0 means a flat line by
 construction, not a quiet month, and suggestions_open how many candidate
 schedules await a decision (list_suggestions), and matches_pending how
-many instances are left out as already paid: an open match proposal
-names a bank row that is in the balance (matches_pending_net, their net,
+many instances are left out as already paid: the bank transaction of an
+open match proposal's payment is in the balance (matches_pending_net, their net,
 only when nonzero; list_unmatched names each one's proposed_posted_id
 and match on that pair confirms it). Events flagged projected are rule
 occurrences past the materialized horizon (no instance row yet);
@@ -811,7 +817,8 @@ An event with basis
 'statement' carries a card statement balance someone recorded
 (record_statement_balance) and one with 'override' an amount the user
 set; 'statement_close' is a card payment whose statement has closed
-(what remains of it after credits since) and 'cycle_projection' the next
+(what remains of it after credits since), 'cycle_to_date' what is owed so
+far with no projection, and 'cycle_projection' the next
 statement projected to its close (a card with a statement_close_day
 whose payment schedule sets payment_amount). Without basis the amount is
 the schedule's own (fixed or an estimate — later card payments sized
@@ -872,17 +879,17 @@ withhold: fields to leave out of this answer — any of payee (payees become sta
 Full detail for one transaction: postings and provenance links. A
 split also carries `split`: its account and its lines ({category,
 amount, memo?, backing_ids?} — the shape split_transaction takes, so an
-edit can start from it; backing_ids are the bank rows merged into an
+edit can start from it; backing_ids are the bank transactions matched to an
 account line). A voided row carries `void` ({void_id, original_id,
 note?, amount}: the zero row a void left and the row it took out both
 carry it); void_transaction with restore=true undoes it. A split's
-account line is a split entry: one no bank row matches yet says unbacked:
+account line is a split entry: one no bank transaction matches yet says unbacked:
 true (and suggestion_id when a split_backing suggestion offers a row for
-it; no_counterpart: true when it is history its account's bank rows no
+it; no_counterpart: true when it is history its account's bank transactions no
 longer fit, alone or combined: keep_split_entries when the person says so);
 a matched one names its merge_id (backed_automatically, a date, when Purser
 matched it on its own), a
-kept one kept: true. A bank row that matches split entries carries
+kept one kept: true. A bank transaction that matches split entries carries
 `merge` ({merge_id, covers: [{transaction_id, date, line, amount}]}):
 unmerge undoes it.
 
@@ -901,7 +908,7 @@ Who or what created a transaction, when, and every later change across
 its correction chain, newest first (the same answer as REST
 GET /transactions/{id}/history). created: {at, source (person, api_token,
 bank_feed, file_import, purser), actor, channel (ui, rest, mcp), feed?,
-file?, purser?}, read from the chain's original row: a bank row a token
+file?, purser?}, read from the chain's original row: a bank transaction a token
 recategorized was still created by the bank feed; null when that row is
 not known (corrected more times than one history follows). changes[]: {at, action,
 label, detail, category_source, actor, channel, request_id}. An actor
@@ -954,12 +961,12 @@ no_class_benchmark say why it has no figures. by=account, by=holding, by=tax_tre
 by=asset_class adds rows (at most 12: the largest, and one row of kind
 others that sums the rest, with their count and no return; a holding
 table ends with "Cash and other" so it adds up; a holding row's gain
-counts what it paid out to cash, as its return does). By asset class,
+counts the dividends it paid, as its return does). By asset class,
 each holding counts in each class by its mix
 (set_symbol_settings mix), in Unclassified without one; Cash holds the
 account cash and everything else the holdings do not carry. A holding
-adds holding: gain_on_it (with what it paid out), paid_out (dividends
-to cash), security_return, and the first benchmark's own total return
+adds holding: gain_on_it (with the dividends paid), paid_out (dividends
+paid, reinvested or not), security_return, and the first benchmark's own total return
 over the same days with the points between them (benchmark_return,
 security_vs_benchmark_points); a lot adds lot: unrealized_gain and
 total_return. Every figure Purser cannot work out
@@ -987,16 +994,16 @@ withhold: fields to leave out of this answer — any of payee (payees become sta
 **Keep split entries** · read-only: no · destructive: no · idempotent: yes · open world: no
 
 Keep split entries as they are (write scope): the account's feed will
-never send their row (a plan that does not report contributions, or
+never send their bank transaction (a plan that does not report contributions, or
 history from before the feed: get_transaction marks such a line
 no_counterpart). They stop waiting: a brokerage's balance check is then
 free to correct them, and the account's reconciliation in the Purser UI
 stops listing them. Changes no balance. Only when
-the person says the row will not come; unmerge with the returned
+the person says it will not come; unmerge with the returned
 merge_id takes it back. entries as for merge_split_entries; account
 (path or id) names the account whose lines are kept, needed when the
 entries' lines book to several accounts.
-A preview requires read scope. A write-only caller receives a merge receipt.
+A preview requires read scope. A write-only caller receives a receipt.
 
 withhold: fields to leave out of this answer — any of payee (payees become stable references such as py_8k2mq4x7ra), description, amount (single amounts; totals stay exact). Pass it when the question or action does not need them; nothing is withheld otherwise. The response names what it withheld in `withheld`.
 
@@ -1287,13 +1294,13 @@ withhold: fields to leave out of this answer — any of payee (payees become sta
 What Purser thinks you should decide. kind='schedule': detected
 recurring bills and transfers, agent-proposed schedules, payments for a
 newly added card. kind='match': an open match
-proposal — an expected bill paired with a bank row (draft = both rows'
+proposal — an expected bill paired with a bank transaction (draft = both rows'
 dates and amounts on `account`, and the variance; confidence = the match
-score). kind='transfer_pair': two bank rows of exactly opposite amounts
+score). kind='transfer_pair': two bank transactions of exactly opposite amounts
 on two accounts, close in date, that nothing links automatically — is it
 one transfer? (draft = both rows, from_account/to_account, amount, the
 dates and both bank texts). kind='split': a recommended split — a new
-bank row from a payee with a split a person or agent made for a close
+bank transaction from a payee with a split a person or agent made for a close
 amount (draft = the row, the template split, and the lines to apply: the
 template's, with the amount difference on its largest category line, and
 an account line's one exact backing row when there is exactly one).
@@ -1301,15 +1308,15 @@ kind='trade_rule':
 a rule proposed because a row was marked a securities trade — it would
 mark rows like it on that brokerage account the same way (draft =
 account, match_field, match_mode, match_text, direction).
-kind='sign_change': a problem, not an offer — the bank re-sent rows the
+kind='sign_change': a problem, not an offer — the bank re-sent transactions the
 ledger holds with the opposite sign, so it may have changed how it signs
 amounts on that account (draft = account, count, skipped, imported and
 pairs: date, was, now as the bank sent them); tell the person, never
 change a setting yourself; accept acknowledges it.
-kind='split_backing': a bank row (or one day's rows from one fetch) that
+kind='split_backing': a bank transaction (or one day's from one fetch) that
 may match a split entry, a split's waiting account line (draft =
 split_transaction_id, line_target, line_amount, account, rows); accept
-merges them. Omit kind for all. Each row carries a
+matches them. Omit kind for all. Each row carries a
 one-line headline naming accounts as people know them (the draft keeps
 their paths, which other tools take), the typed draft accept would apply
 unchanged, an
@@ -1344,18 +1351,19 @@ withhold: fields to leave out of this answer — any of payee (payees become sta
 **Unmatched transactions** · read-only: yes · destructive: no · idempotent: yes · open world: no
 
 Unmatched report with aging. direction=expected includes expected and
-due pending rows awaiting a bank row. Late rows have late=true. A manual
+due pending rows awaiting a bank transaction. Late rows have late=true. A manual
 transaction recorded after the fact is late once its date is further back
 than the household's entry match window, 5 days unless changed, plus 2
-for the bank row to arrive. Filter using late.
+for the bank transaction to arrive. One no bank feed sends a transaction for is never
+late. Filter using late.
 direction=posted -> unexpected spend to triage. A late row
 needs_attention lists today carries attention: late_bill, or
 unmatched_entry for an entry recorded after the fact, a late transfer
 recorded as pending or a scheduled occurrence entered on its date that
-its bank row has not confirmed after the same wait; one left out until
+its bank transaction has not confirmed after the same wait; one left out until
 tomorrow (remind_tomorrow) carries remind_on instead. An expected row the
-matcher has proposed a bank row for carries has_proposed_match,
-proposed_posted_id (that bank row's id) and proposal_id (the proposal's
+matcher has proposed a bank transaction for carries has_proposed_match,
+proposed_posted_id (that bank transaction's id) and proposal_id (the proposal's
 id); both keys are absent otherwise. The proposal waits in
 list_suggestions (kind='match') for decide_suggestion; match with
 expected_id = transaction_id and posted_id = proposed_posted_id also
@@ -1446,19 +1454,23 @@ bank's account ids and balances are never shown.
 
 **Mark a transaction cleared** · read-only: no · destructive: no · idempotent: yes · open world: no
 
-Mark a posted row's side cleared, or take the mark away
-(cleared=false), for a row the bank will never send: a transaction
-rebuilt from a statement, a refund restored by hand. The register shows a
-check dated the day it was marked; the bank's own row still wins when it
-arrives. account names the side; omitted, it is the side the register
-row shows across accounts (a split's own account, a transfer's outflow),
-so pass the account whose Not cleared lists the row. Only a posted row
-whose side has a clearing mark can be marked: a pending or manual
-transaction clears when its bank row matches it, or is voided; a split's
-account line waiting for its bank row is merged (merge_split_entries) or,
-when that row will never come, kept (keep_split_entries) first.
-Unmarking is always allowed; repeating a call changes nothing.
-reconcile_account marks the rows its statement covered.
+Mark a transaction's side cleared, or take the mark away
+(cleared=false), when the bank's balance has it though no bank transaction does:
+a manual transaction, a transfer's side or a split's account line whose
+bank transaction has not come, a transaction rebuilt from a statement. The
+register shows a check dated the day it was marked. The mark changes what
+is cleared and nothing else: the row still waits for its bank transaction, is late
+without one, and once the two match the money counts once. On an account
+with no bank feed (checking, savings, cash, credit card) a transaction is
+not cleared until it is marked. account names
+the side; omitted, it is the side the register row shows across accounts
+(a split's own account, a transfer's outflow), so pass the account whose
+Not cleared lists the row. Any row it lists can be marked, except one the
+bank lists as pending, which clears when the bank posts it. A transfer
+still expected is entered (pending) first, and a row a file left
+uncleared is posted. Unmarking is always allowed;
+repeating a call changes nothing. reconcile_account marks the rows its
+statement covered, or the ones it is given.
 
 | Parameter | Type | Required | Default |
 | --- | --- | --- | --- |
@@ -1470,14 +1482,14 @@ reconcile_account marks the rows its statement covered.
 
 **Match an expected transaction** · read-only: no · destructive: yes · idempotent: yes · open world: no
 
-Match an expected or due pending transaction to its bank row
+Match an expected or due pending transaction to its bank transaction
 (write scope). Open proposals also wait in list_suggestions
 (kind='match'), decided with decide_suggestion; calling match with
 expected_id and proposed_posted_id (from list_unmatched) confirms the
-proposal in place too, and can pair a bank row a rejected proposal
-named. A bank row proposed for a different transaction is refused,
+proposal in place too, and can pair a bank transaction a rejected proposal
+named. A bank transaction proposed for a different transaction is refused,
 naming it. An exact amount match applies a manual transaction's split to
-the bank row, and a match at a different amount keeps the bank row's
+the bank transaction, and a match at a different amount keeps the bank transaction's
 category. Scheduled occurrences use the schedule's split rules. For a flat transaction,
 an existing bank category chosen by a person or agent takes priority.
 bank_text{schedule_id, offer} is answered when the bank's text is not one
@@ -1496,27 +1508,27 @@ withhold: fields to leave out of this answer — any of payee (payees become sta
 
 ## merge_split_entries
 
-**Merge split entries with bank rows** · read-only: no · destructive: yes · idempotent: no · open world: no
+**Match split entries** · read-only: no · destructive: yes · idempotent: no · open world: no
 
-Merge split entries with the bank rows that match them (write scope).
+Match split entries with their bank transactions (write scope).
 A split entry is a split's [Account] line ([assets.retirement_401k]
 -100.00): it counts on that account at once, until that account's own
-bank row arrives. When ONE row (or one sync's set of rows, a feed that
+bank transaction arrives. When ONE of them (or one sync's set, a feed that
 sends one per fund) covers SEVERAL entries — a regular paycheck and a
 bonus check paid the same day, one plan contribution for both — Purser
-never merges them itself: needs_attention (type split_entries) lists the
-combinations the evidence supports (a row and the entries dated within
-its window that sum exactly to it) and you merge one here when the
-person agrees. One row for one entry is
+never matches them itself: needs_attention (type split_entries) lists the
+combinations the evidence supports (a bank transaction and the entries dated within
+its window that sum exactly to it) and you match one here when the person
+agrees. One bank transaction for one entry is
 usually matched by Purser itself. entries: [{transaction_id, line?}]
 (the split; line, counting from 1, only when the split has more than one
-line on the account); row_ids: the account's bank rows. Their totals
-must be equal exactly. The rows become the record in the account's
+line on the account); row_ids: the account's bank transactions. Their totals
+must be equal exactly. They become the record in the account's
 register, on the bank's dates, listing what they cover; balances,
-income and spending do not change. Ask the person before merging
+income and spending do not change. Ask the person before matching
 entries they did not name. dry_run=true requires read scope and writes
-nothing. A write-only caller receives a merge receipt. unmerge undoes
-it exactly. For one entry and one row,
+nothing. A write-only caller receives a receipt. unmerge undoes it
+exactly. For one entry and one bank transaction,
 create_rule, link_earlier and confirm_links make the transfer_link rule
 that matches entries like it on its own, as confirm_transfer does.
 
@@ -1547,10 +1559,10 @@ level, title and help. Problems (level problem): late_bills (planned
 payments, deposits and transfers past their date with nothing recorded
 yet: a schedule's occurrence, a one-off planned ahead, an uncleared
 imported row), unmatched_entries (a manual transaction recorded after the
-fact, or a schedule's occurrence entered on its date, that no bank row
+fact, or a schedule's occurrence entered on its date, that no bank transaction
 has matched, only the entry match window plus 2 days past it (7 by
 default), and a transfer recorded as pending from the day after its date:
-for a manual transaction or transfer nothing is owed, its bank row is what
+for a manual transaction or transfer nothing is owed, its bank transaction is what
 is missing; for a scheduled one ask whether it was paid, paid from
 another account or came in at another amount),
 reconciliation_adjustments, sign_changes (sign_change: the bank re-sent
@@ -1568,12 +1580,12 @@ so it files nothing: rule, account and message; no actions: the person
 reopens the account or changes the rule). To decide
 (decide):
 payment_variations (suggestion kind match),
-possible_transfers (transfer_pair, then split_backing: a row that may be
-the other side of a split's account line), split_entries (below),
-uncategorized (bank rows with no category), then any suggestion kind
+possible_transfers (transfer_pair, then split_backing: a bank transaction that may
+be the other side of a split's account line), split_entries (below),
+uncategorized (bank transactions with no category), then any suggestion kind
 added later (its own type, no actions). Recommendations (recommended,
 optional): recommended_schedules (schedule), category_rules (split, then
-transfer_link, then trade_rule; when the person wants none of a type's
+trade_rule; when the person wants none of a type's
 cards, dismiss_recommendation rejects them all for good, given its
 count), uncategorized_other (rows with no
 category that need no review, such as imported history: count 1, one
@@ -1590,16 +1602,16 @@ names several; ask the person for the price, never guess one). Done for
 you (done):
 confirmed_automatically (what schedules' rules confirmed and the rows the
 import matched to a split entry in the last 7 days; nothing to decide —
-unmerge undoes a split_backing item's merge). split_entries (decide):
-one item per account whose bank rows support a merge of several split
+unmerge undoes a split_backing item's match). split_entries (decide):
+one item per account whose bank transactions support a match of several split
 entries. combinations (the first 3; combination_count when more): each
-is one unconfirmed bank row (row) and two or more waiting entries dated
+is one unconfirmed bank transaction (row) and two or more waiting entries dated
 within the row's window whose amounts sum exactly to it (entries, each
 with days_from_row), with total, difference (0) and same_payee. Show
-the person that evidence; Merge (merge_split_entries, dry_run=true
+the person that evidence; Match (merge_split_entries, dry_run=true
 first) needs entries ([{transaction_id, line}]) and row_ids (the row's
-transaction_id) of the combination they choose. Purser never merges
-one itself. undone counts merges the bank's change of a pending row
+transaction_id) of the combination they choose. Purser never matches
+one itself. undone counts matches the bank's change of a pending transaction
 took back this week.
 
 total counts the problem and decide types: what the web app shows on
@@ -1625,11 +1637,11 @@ Every item has url (opens Purser on that item; ids only) and
 actions: [{label, tool, arguments, needs?}]. Each action is a complete
 call of the named tool: call it with arguments as given, adding a value
 for every name in needs (a category path for update_transaction, the bank
-row's id as posted_id for match). Labels are fixed words (the Purser UI's
+transaction's id as posted_id for match). Labels are fixed words (the Purser UI's
 buttons) and never carry a payee, description or amount, so use them as
 button text. A late bill's first action follows its account: with a bank
 feed "Find payment" ("Find deposit", "Find transfer"; match, needs
-posted_id: payment_candidates lists the bank rows to choose from, best
+posted_id: payment_candidates lists the bank transactions to choose from, best
 first, and the person compares payee, date and amount before you
 match), with none "Mark paid" ("Mark received", "Record transfer";
 settle_expected, needs the amount and date actually paid). Then "Change
@@ -1707,7 +1719,7 @@ withhold: fields to leave out of this answer — any of payee (payees become sta
 
 **Find the payment for an expected row** · read-only: yes · destructive: no · idempotent: yes · open world: no
 
-The posted bank rows that could match an open expected row (a late
+The posted bank transactions that could match an open expected row (a late
 bill, an unmatched entry), best first: on one of its accounts, same
 direction and currency, matched to nothing else, dated at most days from
 it. Omit days
@@ -1764,8 +1776,8 @@ fewer) is shown above the rows. The link carries only ids and the note.
 **Preview a link's rule** · read-only: yes · destructive: no · idempotent: yes · open world: no
 
 The rule a link of these rows would make, before you link them: two
-one-sided rows (or a bank row and the transfer waiting for it) as
-confirm_transfer takes them, or a split and the bank row(s) matching its
+one-sided rows (or a bank transaction and the transfer waiting for it) as
+confirm_transfer takes them, or a split and the bank transaction(s) matching its
 entry. Answers the transfer_link rule as a sentence and its fields,
 covered_by (a rule that already covers the pair), repeats (the pattern
 repeats: ask the person whether to link it automatically; create_rule on
@@ -2004,9 +2016,23 @@ statement_balance must be cash only, excluding securities and unvested
 awards. Holdings and prices never change. Other accounts use the default
 component="balance". Results identify which component was reconciled;
 list_accounts gives last_reconciled_on. Every posted row on the account
-dated on or before as_of that no bank row backs is marked cleared
+dated on or before as_of that no bank transaction backs is marked cleared
 (rows_cleared; a dry run counts them); mark_cleared with cleared=false
-takes one mark away.
+takes one mark away. On a checking, savings, cash or credit-card account
+with no bank feed, the figure is compared with the whole balance whatever
+basis says, and pending rows are marked too.
+included_ids chooses instead which not cleared transactions the figure
+includes: ids of the rows search_transactions lists for the account with
+status ["unmatched", "pending"], dated on or before as_of, without those
+whose clearing_status is cleared. With no bank feed that is every
+transaction nobody has marked cleared, and the rows a file left
+uncleared, which are posted. A loan, a property or an investment account
+has none. The figure is then compared with the account's cleared balance plus those, basis
+changes nothing, and only those are marked cleared; one the bank lists
+as pending counts but is not marked. [] includes none. The answer adds
+cleared_balance (before them), included_total and included_count; use
+dry_run=true to try a choice until adjustment is 0. A manual transaction
+marked this way still waits for its bank transaction and matches it.
 A hand-valued asset (type property: a house, a car) reconciles to its
 value: statement_balance is what it is worth on as_of, and the difference
 posts against the system account equity.revaluation as a change in value
@@ -2024,6 +2050,7 @@ balance its lender states (owed positive, as the statement prints it).
 | `dry_run` | boolean | no | `false` |
 | `component` | string | no | `"balance"` |
 | `note` | string \| null | no | `null` |
+| `included_ids` | array of string \| null | no | `null` |
 
 ## record_buy
 
@@ -2242,7 +2269,7 @@ that row's id to link it (a linked row must be posted, so link a pending
 one once it posts, and hold exactly the net proceeds, to the cent);
 when it is a different payment of the same amount, call again with
 force_cash=true to post the sale's cash as well (audited). When the
-broker's own row of exactly that cash arrives AFTER the sale, the import
+broker's own transaction for exactly that cash arrives AFTER the sale, the import
 links it in place of Purser's row by itself: nothing to repair. A sale
 that would leave the position below zero on
 any date is refused, naming the date. dry_run=true answers with what the
@@ -2300,7 +2327,7 @@ stays continuous: a close from before the split is divided by the ratio.
 cash_in_lieu (a decimal string, in cents): the cash the broker paid for
 the fractional share the split left. The fraction leaves in a sale whose
 proceeds are exactly that cash, recorded and later reversed with the
-split; settle_date, transaction_id (link the broker's own cash row),
+split; settle_date, transaction_id (link the broker's own cash transaction),
 force_cash and, on a position that tracks lots, lots or lot_method
 (fifo, lifo, hifo) apply to it as in record_sale, including the
 cash_already_recorded refusal. A wrong split is undone with
@@ -2505,6 +2532,27 @@ remind_on if it is still open.
 | --- | --- | --- | --- |
 | `transaction_id` | string | yes | — |
 
+## reopen_account
+
+**Reopen an account** · read-only: no · destructive: yes · idempotent: yes · open world: no
+
+Reopen a closed account (write scope), so it takes new transactions
+and changes again: the way on when a write the person wants is refused
+because the account is closed. account is its path or UUID; list_accounts
+and describe mark closed ones closed=true. Editing a posted transaction there with
+update_transaction needs no reopening. Reopening posts nothing: the
+entry that brought the balance to zero stays, the holdings count in net
+worth again from the day it closed, and its bank feed stays disconnected
+until it is mapped again (map_feed_accounts). Tell the person you
+reopened it: closing it again is theirs to do, in the app (Account
+options); only dispose_asset closes an account from here, a hand-valued
+asset that is sold or written off. Refused for an open account and for a category. Audited, like
+the REST POST /accounts/{id}/reopen it shares a service path with.
+
+| Parameter | Type | Required | Default |
+| --- | --- | --- | --- |
+| `account` | string | yes | — |
+
 ## reopen_position
 
 **Reopen a position** · read-only: no · destructive: yes · idempotent: yes · open world: no
@@ -2605,7 +2653,7 @@ The transactions that need review, newest first (at most 25 a call),
 with `total` and `remaining` (the rows after this page). reason keeps
 one reason's rows; offset skips the rows of earlier pages, so paging
 with offset reaches every row. A row needs review for one `reason`:
-uncategorized (a bank-sync row with no category: categorize it with
+uncategorized (a bank transaction with no category: categorize it with
 update_transaction, and propose_rule when the payee will recur) or
 reconciliation_adjustment (the difference a reconcile posted: recategorize
 or split it to what it really was, or accept_reconciliation_adjustment
@@ -2741,7 +2789,7 @@ did_you_mean.
 
 status: pending, posted (the default pair), expected, void, and three
 views: hand_entered (open entries a person or an agent made, waiting for
-the bank's row), unmatched (the Not cleared view through today, including
+the bank's transaction), unmatched (the Not cleared view through today, including
 entries waiting for the bank and bank-pending rows when the account's
 online balance leaves them out), and upcoming (plans and transactions
 dated after today). With an account the filter uses that account's side.
@@ -2967,16 +3015,18 @@ the target and never says what to buy or sell.
 
 Record an expected row as paid with what was actually paid (write
 scope): "Mark paid", "Mark received" and "Record transfer" for a row on
-an account with no bank feed, where no bank row will come to match.
+an account with no bank feed, where no bank transaction will come to match.
 amount is the leg on the row's own account, signed as the row shows it
 (a bill paid from checking: -64.18); date is YYYY-MM-DD. Each replaces
 the planned value when it differs (both legs of a transfer move); omit
 one to keep it. The row itself is then posted, once and whole: a repeat
-is refused, saying what happened to it. Refused on an account with a bank
-feed (use payment_candidates and match: the bank's row would count the
-payment a second time), while a match is proposed for the occurrence
-(match_proposed: confirm or reject it first), for a date after today, and for an amount
-of the opposite sign.
+is refused, saying what happened to it. On a loan or property with a feed
+a planned payment is entered as pending instead: it counts, and the
+lender's own transaction, which need not come, can still match it. Refused on any
+other account with a bank feed (use payment_candidates and match: the
+bank's transaction would count the payment a second time), while a match is proposed for the
+occurrence (match_proposed: confirm or reject it first), for a date after today, and for an
+amount of the opposite sign.
 
 | Parameter | Type | Required | Default |
 | --- | --- | --- | --- |
@@ -3002,7 +3052,8 @@ is voided and its slot stays filled, so it does not come back — use it for
 
 Server-side spending aggregation — no row paging, no client-side
 arithmetic. Classic mode groups by category | payee | month over an
-optional date range. Baseline mode (period='YYYY-MM' + baseline =
+optional date range; share_pct is a row's whole percent of grand_total.
+Baseline mode (period='YYYY-MM' + baseline =
 avg_3mo | avg_12mo | same_month_last_year) answers 'where did my money
 go vs my usual?': per-row amount/baseline/delta with top_payee_mover
 attribution; when period is the current month the baseline is
@@ -3051,12 +3102,12 @@ never the row's own account; a memo is at most 500 characters. A
 paycheck deposit of 2500.00: gross income.salary 4000.00, taxes
 -900.00, [401k] -600.00 (the 401k account then shows +600.00 at once: a
 split entry). An account line's backing_ids name that account's own
-bank rows (summing exactly to the line's leg, i.e. its amount negated;
-at most 50 across the lines): the line and the rows become a merge, so
-the money counts once and the rows are the record on the bank's dates.
-Unnamed, the entry waits for its row, which Purser matches on its own
-when certain (one exact row) or offers as a split_backing suggestion;
-several entries for one row is merge_split_entries. The result lists,
+bank transactions (summing exactly to the line's leg, i.e. its amount negated;
+at most 50 across the lines): the line and those are matched, so the
+money counts once and they are the record on the bank's dates.
+Unnamed, the entry waits for its bank transaction, which Purser matches on its own
+when certain (one exact fit) or offers as a split_backing suggestion;
+several entries for one bank transaction is merge_split_entries. The result lists,
 for each waiting account line, exact-amount candidates. The row keeps
 the bank's amount and transaction ID. A posted row becomes a reversal
 and replacement. A pending split changes in place. Account lines can
@@ -3067,7 +3118,7 @@ on one category line to assign any difference to it. The default uses
 the largest category line in the transaction's direction. Account lines
 keep their amounts and clearing state. Edits keep compatible matched lines.
 Changing a matched leg
-requires a reviewed historical edit through REST, or unmerging first.
+requires a reviewed historical edit through REST, or unmerge first.
 dry_run=true validates and writes nothing. A split is never a transfer;
 unsplit_transaction removes it.
 
@@ -3189,14 +3240,14 @@ account on it. Omit both to sync every active connection.
 
 ## unmerge
 
-**Undo a merge** · read-only: no · destructive: yes · idempotent: yes · open world: no
+**Undo a split entry's match** · read-only: no · destructive: yes · idempotent: yes · open world: no
 
-Undo a merge exactly (write scope): each bank row gets back the
+Undo a split entry's match exactly (write scope): each bank transaction gets back the
 category it had, and each split entry is back on its account, waiting
-for a row again. A one-to-one match Purser made and you undo is
+for a bank transaction again. A one-to-one match Purser made and you undo is
 remembered: it is never matched automatically again. Also ends a
 keep_split_entries record. dry_run=true requires read scope and writes
-nothing. A write-only caller receives a merge receipt.
+nothing. A write-only caller receives a receipt.
 
 withhold: fields to leave out of this answer — any of payee (payees become stable references such as py_8k2mq4x7ra), description, amount (single amounts; totals stay exact). Pass it when the question or action does not need them; nothing is withheld otherwise. The response names what it withheld in `withheld`.
 
@@ -3211,7 +3262,7 @@ withhold: fields to leave out of this answer — any of payee (payees become sta
 **Remove a split** · read-only: no · destructive: yes · idempotent: yes · open world: no
 
 Remove a split (write scope): the row goes back to a single category —
-category, else the uncategorized placeholder. Refused while a merge
+category, else the uncategorized placeholder. Refused while a match
 covers one of its lines (unmerge first). A posted split becomes a
 reversal and replacement under the same transaction ID. dry_run=true
 writes nothing.
@@ -3256,7 +3307,7 @@ balance_true_up, on a brokerage account whose holdings come from the
 feed, switches the balance true-up (on by default): after each sync
 Purser posts a labelled "Balance adjustment" against Securities trade so
 the account's cash plus holdings equal the balance the broker reported
-in the same fetch (it covers a buy row the broker never sent). false
+in the same fetch (it covers a buy the broker never sent). false
 stops future adjustments; past ones stay.
 feed_cost_basis, on a brokerage account, says what its feed's cost basis
 is when it is neither shares x purchase price nor the purchase price
@@ -3458,14 +3509,16 @@ dtstart (required with it).
 **Update a transaction** · read-only: no · destructive: yes · idempotent: no · open world: no
 
 Edit a transaction. pending/expected edit in place; posted becomes an
-atomic reversal+replacement pair. memo is the person's own note ("" clears
-it): a memo alone is an annotation and writes no correction (set_memo
-does the same). The description is bank text (the bank's or the import's
-words for the row) and is not edited.
+atomic reversal+replacement pair. Sending only the category the row
+already has confirms it as the person's choice and rewrites nothing.
+memo is the person's own note ("" clears it): a memo alone is an
+annotation and writes no correction (set_memo does the same). The
+description is bank text (the bank's or the import's words for the row)
+and is not edited.
 
 Transfers ride the category field: category='[account path]' converts the
 row into a transfer to that account (absorbing or confirming it with the
-bank row on the other side when one exists). To turn a transfer
+bank transaction on the other side when one exists). To turn a transfer
 back into a categorized row, send a plain category plus account='the side
 that keeps the row'. Conversions must be the only change in the call.
 An amount on an expected/pending transfer is the leg of account (a
@@ -3642,22 +3695,22 @@ lot.
 
 Void a row that should not count, or restore one (write scope).
 
-For a bank row the bank delivered twice (void one copy), or one it lists
+For a bank transaction the bank delivered twice (void one copy), or one it lists
 only for information and is already counted in another row (e.g. interest
 itemized beside a loan payment that includes it). A posted row is
 corrected to zero: it stays in the ledger as history and a sync never
 brings it back. note is optional and shown on the voided row and in its
 history. An expected entry, or a pending manual transaction still waiting
-for its bank row, is skipped and takes no note (prefer skip_instance for
+for its bank transaction, is skipped and takes no note (prefer skip_instance for
 a schedule).
 
 Void only a row that should not exist at all. A row in the wrong category
 is recategorized (update_transaction); never void a row to hide a balance
 gap — reconcile_account records that. Refused, with what to do instead,
-on transfers with bank rows behind them (unlink_transfer first), splits,
+on transfers with bank transactions behind them (unlink_transfer first), splits,
 trade cash, Purser's own entries, corrected rows and rows a match holds;
 a posted transfer that was entered by hand or by a schedule, with no bank
-row behind it, can be voided. A reconciliation's adjustment is voided like any
+transaction behind it, can be voided. A reconciliation's adjustment is voided like any
 row: that is how a reconciliation is undone (reconciling the date again
 then posts the difference that remains). restore=true undoes a void
 (pass the void's zero row or the row it took out). dry_run=true checks
@@ -3684,8 +3737,8 @@ charges out, else pending_inclusive; pinned: true when an admin pinned
 that basis instead of it being learned), pending transactions the bank dropped
 without a usable bank posting (transfers needing review name the destination
 in review_transfer_to at any amount; retained_transfer_id identifies a transfer still
-in the register alongside any new bank rows; other rows above the threshold are itemized),
-symbols entered in Purser whose price turned
+in the register alongside any new bank transactions; other rows above the threshold are
+itemized), symbols entered in Purser whose price turned
 stale or that have none (stale_prices; record_price fixes one), feed
 positions the feed sends with no value that no recorded close prices
 (unpriced_holdings; record_price under the ticker values one, except
@@ -3703,11 +3756,11 @@ has posted (voided_pendings_posted: the posted row counts; void it if it
 should not),
 the active budget's spending lines that went over or are projected to
 (budget: a count and the largest overages, each with its period), bank
-rows the import matched on its own to a split entry
+transactions the import matched on its own to a split entry
 (splits_backed: a count and the largest, each with the split's
-transaction_id; get_transaction names the merge, unmerge undoes a wrong
-one), automatic matches taken back because the row turned out to be one
-side of a transfer (splits_unattached: the row is back and a
+transaction_id; get_transaction names its merge_id, unmerge undoes a wrong
+one), automatic matches taken back because the bank transaction turned out to be
+one side of a transfer (splits_unattached: it is back and a
 split_backing suggestion asks), the week's expected bills, sync
 failures, and bank feed problems open now (feed: logins that need the
 user to log in again at the bank, a connection whose SimpleFIN Bridge

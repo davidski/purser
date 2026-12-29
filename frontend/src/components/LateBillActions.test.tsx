@@ -530,7 +530,7 @@ describe.each(LAYOUTS)("late bill actions on $layout (#1188)", ({ show, scope })
 
 describe.each(LAYOUTS)("unmatched entries on $layout (#1188)", ({ show, scope }) => {
   it("lists them as their own type, each with Find transaction and Edit entry", async () => {
-    world([unmatchedEntry(1), unmatchedEntry(2, { connected: false })], {
+    world([unmatchedEntry(1), unmatchedEntry(2)], {
       "GET /expected/{transaction_id}/candidates": ok(candidatesOut([candidateOut(1)])),
     });
     const { user } = show();
@@ -550,8 +550,7 @@ describe.each(LAYOUTS)("unmatched entries on $layout (#1188)", ({ show, scope })
       "/accounts/a1?status=unmatched&start=2026-11-10&end=2026-11-10&transaction=e1&edit=1",
     );
     expect(within(region).queryByRole("button", { name: /^More actions/ })).not.toBeInTheDocument();
-    // No bank feeds the second entry's account: nothing will arrive to find.
-    expect(within(rows[1]).getAllByRole("button").map((b) => b.textContent)).toEqual(["Mark paid"]);
+    expect(within(rows[1]).getAllByRole("button").map((b) => b.textContent)).toEqual(["Find transaction"]);
 
     await user.click(within(rows[0]).getByRole("button", { name: "Find transaction: Example Entry 1" }));
     const find = await screen.findByRole("region", { name: "Find transaction: Example Entry 1" });

@@ -10,7 +10,7 @@ negative. ``PlainDecimal`` is the decimal type of every REST model field:
 it validates as a ``Decimal`` and serializes to JSON through ``plain``.
 """
 
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 from typing import Annotated, Any, overload
 
 from pydantic import PlainSerializer
@@ -31,6 +31,14 @@ def plain(value: Decimal | None) -> str | None:
 
 
 PlainDecimal = Annotated[Decimal, PlainSerializer(plain, return_type=str, when_used="json")]
+
+
+def whole_percent(part: Decimal, whole: Decimal) -> int | None:
+    """``part`` as a whole percent of ``whole``, half up; null when ``whole``
+    is not positive."""
+    if whole <= 0:
+        return None
+    return int((part * 100 / whole).quantize(Decimal(1), rounding=ROUND_HALF_UP))
 
 
 def json_default(value: Any) -> str:

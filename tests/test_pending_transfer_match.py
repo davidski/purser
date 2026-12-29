@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 
 from purser import matching, suggestions
 from purser.db import get_sessionmaker
+from purser.ledger import resolve_account
 from purser.models import Match, Transaction
 from tests.conftest import today
 from tests.revision_rows import exact_revision, live_revision_id
@@ -351,12 +352,11 @@ def test_group_cannot_settle_when_a_receipt_already_settles_another_entry(
         assert accept.status_code == 422, accept.text
         with get_sessionmaker()() as session:
             assert not suggestions._live_match_fingerprints(session)
-            assert (
-                matching.proposed_settlements(
-                    session, account_id=None, expected_ids=[entry_revision]
+            for path in (CHECKING, SAVINGS):
+                account = resolve_account(session, path)
+                assert not matching.proposed_settlements(
+                    session, account_id=account.id, expected_ids=[entry_revision]
                 )
-                == {}
-            )
         _run()
         with get_sessionmaker()() as session:
             assert matching.get_match(session, proposal_id).state == "rejected"

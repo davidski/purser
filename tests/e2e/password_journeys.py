@@ -1,4 +1,4 @@
-"""Usability journeys for passwords, in a real browser (#1556).
+"""Usability journeys for passwords and access, in a real browser (#1556).
 
 ``run_setup_drill.py`` runs these on every release. Each one is what a person
 does, found the way a person finds it: it starts on Overview or on the sign-in
@@ -15,6 +15,9 @@ journey, however well its route works.
   J5  a browser that is already signed in opens the address and sees the form
   J6  Change password is in the Settings menu, under Your account, and on the
       administrator's own row under Users
+  J7  the administrator disables the member while the member's page is open:
+      that page returns to sign-in without a click and the password is
+      refused; enabled again, the member gets in with the code shown (#1711)
 
 On their own, against a Purser that is set up already (it adds a member):
 
@@ -34,7 +37,9 @@ from typing import Any
 
 CODE_RE = re.compile(r"\b[0-9A-HJKMNP-TV-Z]{4}(?:-[0-9A-HJKMNP-TV-Z]{4}){3}\b")
 ADDRESS_RE = re.compile(r"https?://\S+/reset-password")
-FIRST, SECOND, THIRD = (f"synthetic-member-password-{n}" for n in ("one", "two", "three"))
+FIRST, SECOND, THIRD, FOURTH = (
+    f"synthetic-member-password-{n}" for n in ("one", "two", "three", "four")
+)
 
 # (id, what, ok, detail): Report.add in run_setup_drill.py.
 Add = Callable[[str, str, bool, str], object]
@@ -90,7 +95,8 @@ def run(browser: Any, base: str, admin_email: str, admin_password: str, add: Add
     said: list[str] = []
     for page in pages.values():
         page.set_default_timeout(20000)
-        # The confirmation before a reset; J3 reads what it says.
+        # The confirmation before a reset, a disable or an enable; J3 and J7
+        # read what it says.
         page.on("dialog", lambda dialog: (said.append(dialog.message), dialog.accept()))
     shown: dict[str, str] = {}
 
@@ -155,6 +161,25 @@ def run(browser: Any, base: str, admin_email: str, admin_password: str, add: Add
         admin.get_by_role("menuitem", name="Change password…").click()
         admin.get_by_label("Current password", exact=True).wait_for()
 
+    def disabled_and_enabled_again() -> None:
+        _overview(member)  # signed in since J4
+        _open_users(admin)
+        row = admin.get_by_role("row").filter(has_text=member_email)
+        admin.get_by_role("button", name=f"More actions for {member_email}").click()
+        admin.get_by_role("menuitem", name="Disable…").click()
+        row.get_by_text("disabled", exact=True).wait_for()
+        assert "Everything they entered stays" in said[-1], f"the confirmation said {said[-1]!r}"
+        # Nobody touches the member's page.
+        member.get_by_role("heading", name="Sign in to Purser").wait_for()
+        _sign_in(member, member_email, THIRD)
+        member.get_by_text("invalid email or password").wait_for()
+        admin.get_by_role("button", name=f"More actions for {member_email}").click()
+        admin.get_by_role("menuitem", name="Enable…").click()
+        code, address = _shown_code(admin, member_email)
+        row.get_by_text("code not used yet", exact=True).wait_for()
+        member.goto(address)
+        _use_code(member, member_email, code, FOURTH)
+
     for id_, what, journey in (
         ("J1", "a new member chooses their password with the code and address shown", new_member),
         ("J2", "a member finds and changes their password from Overview", change_own_password),
@@ -169,6 +194,11 @@ def run(browser: Any, base: str, admin_email: str, admin_password: str, add: Add
             "J6",
             "the Settings menu and an administrator's own row lead to Change password",
             menu_and_own_row_lead_to_change_password,
+        ),
+        (
+            "J7",
+            "a disabled member is out at once, and in again with the code after Enable",
+            disabled_and_enabled_again,
         ),
     ):
         try:

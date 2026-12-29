@@ -329,7 +329,7 @@ describe("SuggestionCard — match (#246, #705)", () => {
       amount_match_offer: offer,
     });
 
-  it("shows the scheduled row against the bank row, the difference in words and a reason badge", async () => {
+  it("shows the scheduled row against the bank transaction, the difference in words and a reason badge", async () => {
     renderWithProviders(<SuggestionCard suggestion={matchSuggestion()} />);
     expect(screen.getByRole("heading", { name: "City Utilities" })).toBeInTheDocument();
     expect(await screen.findByText("Checking")).toBeInTheDocument();
@@ -818,7 +818,7 @@ describe("SuggestionCard — split (#590)", () => {
     const { user } = renderWithProviders(<SuggestionCard suggestion={splitSuggestion()} />);
     expect(screen.getByText(/like last time/)).toBeInTheDocument();
     expect(await screen.findByText("To Example 401(k)")).toBeInTheDocument();
-    expect(screen.getByText("1 bank row")).toBeInTheDocument();
+    expect(screen.getByText("1 bank transaction")).toBeInTheDocument();
     expect(screen.getByText("$4,050.00")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Split like this" }));
     await waitFor(() =>
@@ -833,7 +833,7 @@ describe("SuggestionCard — split (#590)", () => {
     names();
     const base = splitSuggestion();
     const card = splitSuggestion({
-      headline: "Split the 2550.00 row of 2026-11-14 on Checking into its schedule's lines",
+      headline: "Split the 2550.00 transaction of 2026-11-14 on Checking into its schedule's lines",
       draft: {
         ...(base.draft as Record<string, unknown>),
         template_id: null,
@@ -972,12 +972,12 @@ describe("SuggestionCard — split_backing (#627)", () => {
   it("names the split, its waiting line and the row, by name", async () => {
     renderWithProviders(<SuggestionCard suggestion={splitBackingSuggestion()} />);
     expect(
-      await screen.findByText(/has a split entry on Example 401\(k\) of \$600\.00, waiting for its bank row/),
+      await screen.findByText(/has a split entry on Example 401\(k\) of \$600\.00, waiting for its bank transaction/),
     ).toBeInTheDocument();
     expect(screen.getByText(/The split of Nov 24, 2026 on Checking \(EXAMPLE PAYROLL\)/)).toBeInTheDocument();
-    expect(screen.getByRole("columnheader", { name: "Bank row on Example 401(k)" })).toBeInTheDocument();
+    expect(screen.getByRole("columnheader", { name: "Bank transaction on Example 401(k)" })).toBeInTheDocument();
     expect(screen.getByText(/exactly the entry's/)).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Inspect the split and the row" })).toHaveAttribute(
+    expect(screen.getByRole("link", { name: "Inspect the split and the bank transaction" })).toHaveAttribute(
       "href",
       "/selection?id=tx-split&id=row-1",
     );
@@ -1030,7 +1030,7 @@ describe("SuggestionCard — split_backing (#627)", () => {
     };
     renderWithProviders(<SuggestionCard suggestion={splitBackingSuggestion({ draft })} />);
     expect(await screen.findByText(/arrived together and add up to the entry exactly/)).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Inspect the split and the rows" })).toHaveAttribute(
+    expect(screen.getByRole("link", { name: "Inspect the split and the bank transactions" })).toHaveAttribute(
       "href",
       "/selection?id=tx-split&id=row-a&id=row-b",
     );

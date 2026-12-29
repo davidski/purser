@@ -26,6 +26,7 @@ from purser import (
     audit,
     balances,
     events,
+    hand_entries,
     ledger,
     lineage,
     locks,
@@ -492,12 +493,15 @@ def _correct(
             **({"payee_selected": True} if edit and edit.payee is not None else {}),
         },
     )
+    legs = hand_entries.flat_category(head) if edit and edit.category else None
+    if legs is not None and not hand_entries.is_categorized(head):
+        # The person took the category back. A category this edit names is read
+        # from its audit row instead, which its Undo steps past.
+        hand_entries.keep_choice(session, head, legs[1].account)
     # The linked bank originals follow the corrected transfer/split, so the
     # existing unlink operation can still restore them on their bank dates.
     head.entered_on = row.entered_on
-    for child in children:
-        child.superseded_by = head.id
-    session.flush()
+    splits.carry_folded(session, children, head)
     return head
 
 
@@ -1168,7 +1172,7 @@ def _recreate_merge(session: Session, action: dict[str, Any], token: ApiToken) -
             legacy.append(candidates[0])
         refs.append(merges.EntryRef(row.id, candidates[0].line))
     if legacy:
-        # The upgrade kept each preexisting folded bank line separately.
+        # Each line settled the old way has a Keep of its own.
         for kept in legacy:
             merges.record_legacy_keep(
                 session, kept, actor_token_id=token.id, reason="undo_historical_edit"
@@ -1288,9 +1292,7 @@ def _undo(session: Session, edit_id: UID, token: ApiToken) -> dict[str, Any]:
                     audit_extra={"original_id": str(old.id)},
                 )
                 head.entered_on = old.entered_on
-                for child in children:
-                    child.superseded_by = head.id
-                session.flush()
+                splits.carry_folded(session, children, head)
                 if step["lines"]:
                     _record_lines(session, head, step["lines"])
                 if "void_id" in step:
@@ -1348,9 +1350,7 @@ def _undo(session: Session, edit_id: UID, token: ApiToken) -> dict[str, Any]:
                             origin=core.Origin(old.origin),
                             action="transaction.restore_transfer",
                         )
-                        for child in children:
-                            child.superseded_by = head.id
-                        session.flush()
+                        splits.carry_folded(session, children, head)
                     restored[step["id"]] = head.id
                 else:
                     head = _head(session, UID(step["id"]))
@@ -1424,7 +1424,7 @@ def edit_settled_split(
     impact = _inspect(session, tx.id, edit)
     if impact.remove:
         raise splits.SplitError(
-            f"this change affects a match: unmerge it first, or review and "
+            f"this change affects a match: undo it first, or review and "
             f"save it atomically with POST /transactions/{tx.id}/edit-preview"
         )
     own = splits.own_leg(tx)
