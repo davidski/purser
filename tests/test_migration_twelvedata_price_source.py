@@ -1,4 +1,4 @@
-"""Migration 0152: ``twelvedata`` is a price source.
+"""Migration 0159: ``twelvedata`` is a price source.
 
 Both source checks refuse it before the upgrade and accept it after; the
 downgrade deletes what that source wrote and keeps every other row.
@@ -76,19 +76,19 @@ def test_upgrade_accepts_the_source_and_downgrade_removes_only_its_rows(
     scratch_db: tuple[Config, sa.Engine],
 ) -> None:
     cfg, engine = scratch_db
-    command.upgrade(cfg, "0151")
+    command.upgrade(cfg, "0158")
     with pytest.raises(IntegrityError):
         _price(engine, "ACME", "twelvedata")
     with pytest.raises(IntegrityError):
         _answered(engine, "ACME", "twelvedata")
 
-    command.upgrade(cfg, "0152")
+    command.upgrade(cfg, "0159")
     for source in ("twelvedata", "tiingo", "coinbase"):
         _price(engine, "ACME", source)
         _answered(engine, "ACME", source)
     _price(engine, "ACME", "manual")
 
-    command.downgrade(cfg, "0151")
+    command.downgrade(cfg, "0158")
     assert _count(engine, "security_prices", "twelvedata") == 0
     assert _count(engine, "price_answered", "twelvedata") == 0
     assert _count(engine, "security_prices", "tiingo") == 1
@@ -98,5 +98,5 @@ def test_upgrade_accepts_the_source_and_downgrade_removes_only_its_rows(
     with pytest.raises(IntegrityError):
         _price(engine, "OTHR", "twelvedata")
 
-    command.upgrade(cfg, "0152")  # and up again
+    command.upgrade(cfg, "0159")  # and up again
     _price(engine, "OTHR", "twelvedata")

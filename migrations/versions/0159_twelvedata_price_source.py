@@ -4,8 +4,8 @@
 The downgrade deletes the rows that source wrote (closes and answered
 ranges), as 0064 did for ``eodhd``, so the narrower checks hold.
 
-Revision ID: 0152
-Revises: 0151
+Revision ID: 0159
+Revises: 0158
 Create Date: 2026-12-26
 
 """
@@ -14,8 +14,8 @@ from collections.abc import Sequence
 
 from alembic import op
 
-revision: str = "0152"
-down_revision: str | None = "0151"
+revision: str = "0159"
+down_revision: str | None = "0158"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
